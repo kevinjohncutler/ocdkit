@@ -79,7 +79,9 @@ def test_debounce_coalesces_rapid_edits(tmp_path, monkeypatch):
         SESSION_MANAGER.paint_sphere(state, 4, 0, 2, 0, _disk((30, 30), 22, cx, 3))
         time.sleep(0.05)                                  # faster than the debounce → coalesce
     assert not edited.exists()                            # not written yet (timer kept resetting)
-    time.sleep(0.5)
+    deadline = time.monotonic() + 10                      # the debounce, then the write (slow CI runners)
+    while not edited.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
     assert edited.exists()
     saved = np.asarray(imageio.imread(edited))
     assert int(saved[4, 22, 22]) != 0                     # the LAST stroke is present

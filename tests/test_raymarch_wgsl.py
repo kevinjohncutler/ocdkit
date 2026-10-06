@@ -29,7 +29,7 @@ def _angled_cam(yaw, pitch):
     out = subprocess.run([_NODE, _EMIT, str(yaw), str(pitch)], capture_output=True, text=True, check=True)
     return json.loads(out.stdout)
 
-WGSL_PATH = "/Volumes/DataDrive/ocdkit/src/ocdkit/viewer/web/js/raymarch.wgsl"
+WGSL_PATH = os.path.join(os.path.dirname(__file__), "..", "src", "ocdkit", "viewer", "web", "js", "raymarch.wgsl")
 pytestmark = pytest.mark.skipif(not os.path.exists(WGSL_PATH), reason="raymarch.wgsl missing")
 
 
@@ -173,7 +173,14 @@ class Harness:
 
 @pytest.fixture(scope="module")
 def hz():
-    return Harness()
+    # skip where there is no GPU adapter at all (e.g. a CI runner without Vulkan
+    # or GL drivers); any other device error still fails
+    try:
+        return Harness()
+    except RuntimeError as exc:
+        if "adapter" not in str(exc).lower():
+            raise
+        pytest.skip(f"no wgpu adapter available: {exc}")
 
 
 def test_mip_matches_numpy(hz):

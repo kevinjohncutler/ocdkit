@@ -38,6 +38,7 @@ def test_sample_volume_is_deterministic_with_matching_labels():
 
 def test_viewer_opens_the_3d_sample_with_labels(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))            # sample cache goes under ~/.ocdkit
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))     # (Windows: Path.home() reads USERPROFILE, not HOME)
     monkeypatch.setenv("OCDKIT_VIEWER_SAMPLE_IMAGE", "3d")
     path = si.get_preload_image_path()
     assert path.is_file() and path.with_name(path.stem + "_masks.tif").is_file()

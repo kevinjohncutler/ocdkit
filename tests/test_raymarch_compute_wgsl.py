@@ -27,7 +27,14 @@ BIG = 1000.0
 
 @pytest.fixture(scope="module")
 def dev():
-    return wgpu.utils.get_default_device()
+    # skip where there is no GPU adapter at all (e.g. a CI runner without Vulkan
+    # or GL drivers); any other device error still fails
+    try:
+        return wgpu.utils.get_default_device()
+    except RuntimeError as exc:
+        if "adapter" not in str(exc).lower():
+            raise
+        pytest.skip(f"no wgpu adapter available: {exc}")
 
 
 def _read(p):
