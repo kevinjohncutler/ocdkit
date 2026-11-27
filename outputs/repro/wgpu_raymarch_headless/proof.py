@@ -11,7 +11,7 @@ the camera/ray math (not just one axis) is verified.
 This is the CI-able test path for a WebGPU-first 3D ocdkit viewer: the WGSL
 below ports verbatim to the browser; only the host API differs.
 
-Run:  /Users/kcutler/.pyenv/shims/python proof.py
+Run:  python proof.py
 """
 import math
 import numpy as np

@@ -69,10 +69,12 @@ def test_manifest_advertises_capability():
 
 import os  # noqa: E402
 
-_SPACE_MASKS = "/Volumes/DataDrive/3D_spacetime/linked/a_baylii/dnaA_xy1_crop_masks.tif"
+# a local spacetime mask stack (*_masks.tif), when one is available
+_SPACE_MASKS = os.environ.get("OCDKIT_SPACETIME_MASKS", "")
 
 
-@pytest.mark.skipif(not os.path.exists(_SPACE_MASKS), reason="spacetime stack not mounted")
+@pytest.mark.skipif(not (_SPACE_MASKS and os.path.exists(_SPACE_MASKS)),
+                    reason="set OCDKIT_SPACETIME_MASKS to a spacetime mask stack")
 def test_route_end_to_end_with_omnipose_plugin():
     """Full chain: HTTP -> omnipose plugin -> Segmenter -> _volume3d bundle."""
     pytest.importorskip("omnipose")

@@ -14,7 +14,7 @@ import pytest
 wgpu = pytest.importorskip("wgpu")
 import wgpu.utils  # noqa: E402
 
-WGSL = "/Volumes/DataDrive/ocdkit/src/ocdkit/viewer/web/js/overlay.wgsl"
+WGSL = os.path.join(os.path.dirname(__file__), "..", "src", "ocdkit", "viewer", "web", "js", "overlay.wgsl")
 pytestmark = pytest.mark.skipif(not os.path.exists(WGSL), reason="overlay.wgsl missing")
 
 

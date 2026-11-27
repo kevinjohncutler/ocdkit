@@ -1,7 +1,7 @@
 # 3D segmentation + visualization for the omnipose / ocdkit viewer
 
-Scope + phased implementation plan. Test case: spacetime cells
-`/Volumes/DataDrive/3D_spacetime/linked/a_baylii/dnaA_xy1_crop.tif`
+Scope + phased implementation plan. Test case: a spacetime cell stack (a
+2D time-lapse stacked along time, `$OCDKIT_SPACETIME_STACK`)
 (133 time-frames × 302 × 302; masks have 40 labels = spacetime tubes;
 `_links.txt` = division lineage, e.g. `1,7 / 1,8` = cell 1 → daughters 7,8).
 

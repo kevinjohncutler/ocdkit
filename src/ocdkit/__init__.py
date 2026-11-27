@@ -22,13 +22,13 @@ _os.environ.setdefault(
 # ``omp`` (libgomp) had a 14–43 ms per-parallel-region launch cost — but
 # that turned out to be load contention from ~75 cores' worth of orphan
 # multiprocessing workers, not a libgomp pathology. With a clean machine,
-# omp on the same threadripper completes ncolor.label on a 109k-px image
+# omp on the same many-core workstation completes ncolor.label on a 109k-px image
 # in 1.07 ms vs workqueue's 5.86 ms (5× faster). Mac defaults to workqueue
 # because that's the only layer numba builds there. Windows defaults to omp
 # (5 µs prange launch). The earlier ``workqueue`` override is removed; users
 # who hit a real omp issue can still ``NUMBA_THREADING_LAYER=workqueue ...``
 # explicitly. (Note: ``OMP_PROC_BIND=spread OMP_PLACES=cores`` further
-# improves omp by ~15% on threadripper but is not set here because it can
+# improves omp by ~15% on that workstation but is not set here because it can
 # hurt non-OMP code paths sharing the process — leave it to invocation-time.)
 
 from .load import enable_submodules

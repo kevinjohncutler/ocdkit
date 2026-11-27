@@ -7,6 +7,7 @@ the real 2D canvas and 3D canvas in headless Chrome, and asserts:
 Saves the captures + a side-by-side under this directory. Rerunnable; no user.
 """
 import colorsys
+import os
 import subprocess
 import sys
 import time
@@ -21,7 +22,7 @@ PORT = 8804
 BASE = f"http://127.0.0.1:{PORT}"
 VOL = "/tmp/colormatch_vol.tif"
 MASKS = "/tmp/colormatch_vol_masks.tif"
-HERE = "/Volumes/DataDrive/ocdkit/outputs/repro/volume_color_match"
+HERE = os.path.dirname(os.path.abspath(__file__))
 
 
 def hue_buckets(img, n=8, nb=24):

@@ -1,15 +1,17 @@
 #!/usr/bin/env python
 """Empirically map omnipose's 3D core API + shapes on the spacetime masks.
 
-Run: /Users/kcutler/.pyenv/shims/python explore_3d_core.py
+Run: OCDKIT_SPACETIME_STACK=<stack>.tif python explore_3d_core.py
+(the stack, with <stack>_masks.tif and <stack>_links.txt beside it)
 """
 import inspect
+import os
 import numpy as np
 import tifffile
 
-MASKS = "/Volumes/DataDrive/3D_spacetime/linked/a_baylii/dnaA_xy1_crop_masks.tif"
-RAW = "/Volumes/DataDrive/3D_spacetime/linked/a_baylii/dnaA_xy1_crop.tif"
-LINKS = "/Volumes/DataDrive/3D_spacetime/linked/a_baylii/dnaA_xy1_crop_links.txt"
+RAW = os.environ["OCDKIT_SPACETIME_STACK"]
+MASKS = RAW[:-len(".tif")] + "_masks.tif"
+LINKS = RAW[:-len(".tif")] + "_links.txt"
 
 
 def sig(fn):

@@ -416,7 +416,7 @@ def run_server(
         try:
             ssl_cert, ssl_key = _tls.ensure_cert(hostnames, **kwargs)
             cert_path_obj = Path(ssl_cert)
-            cert_name = cert_path_obj.stem  # e.g. "mac-studio"
+            cert_name = cert_path_obj.stem  # e.g. "my-host"
             print(f"[viewer] auto-provisioned TLS cert for "
                   f"{hostnames or cert_name}: {ssl_cert}", flush=True)
         except _tls.TLSConfigError as exc:

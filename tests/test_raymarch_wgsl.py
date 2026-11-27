@@ -19,7 +19,7 @@ import shutil  # noqa: E402
 import subprocess  # noqa: E402
 
 _NODE = shutil.which("node") or "/opt/homebrew/bin/node"
-_EMIT = "/Volumes/DataDrive/ocdkit/tests/js/emit_camera.mjs"
+_EMIT = os.path.join(os.path.dirname(__file__), "js", "emit_camera.mjs")
 
 
 def _angled_cam(yaw, pitch):
