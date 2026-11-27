@@ -23,7 +23,7 @@
     supported: function () { return supported; }, isActive: function () { return this.active; } };
   window.OcdHdr = api;
   if (!supported) {
-    api.setImage = api.setColormap = api.setRange = api.setGamma = api.setInvert = api.draw = function () {};
+    api.setImage = api.setColormap = api.setRange = api.setGamma = api.setInvert = api.draw = api.setVisible = function () {};
     api.setActive = function () {};
     return;
   }
@@ -41,6 +41,7 @@
     canvas = document.createElement('canvas');
     canvas.id = 'hdrCanvas';
     canvas.style.cssText = 'position:absolute; inset:0; width:100%; height:100%; z-index:0; display:none; pointer-events:none;';
+    if (api.visible === false) canvas.style.visibility = 'hidden';
     viewer.insertBefore(canvas, viewer.firstChild);   // below #canvas (labels on top)
     return canvas;
   }
@@ -111,6 +112,12 @@
     this.transparent = !!on;
     if (!ready) { pending.transparent = !!on; return; }
     if (renderer.setTransparent) renderer.setTransparent(!!on);
+  };
+  // The image hidden (the panel's eye): the layer stays live, just not shown.
+  api.visible = true;
+  api.setVisible = function (on) {
+    this.visible = !!on;
+    if (canvas) canvas.style.visibility = on ? '' : 'hidden';
   };
   api.setActive = function (on) {
     this.active = !!on;

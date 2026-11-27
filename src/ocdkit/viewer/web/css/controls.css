@@ -1536,6 +1536,63 @@ button:not(:disabled):hover {
   background: var(--accent-color);
 }
 
+/* the label column: controls start a quarter of the way across the row, where a
+   half-width two-way toggle (2D / 3D) splits; normalizeLabelWidths (ui-utils.js)
+   sizes the row labels to match, these header grids use it directly */
+/* --unit (ui-utils.js normalizeLabelWidths): a fifth of a left-panel row. The
+   title column is unit 1 less the 10 px gap, so header bars start at unit 2 like
+   every slider; the two-way toggles are two units wide. Pane titles are icons
+   (.pane-icon), centered in unit 1 like the row icons (the negative margin gives
+   the gap back). */
+.panel-header { --panel-label-column: calc(var(--unit, 35px) - 10px); }
+/* the pane icon fills the pane's top-left corner: --pane-icon-size, set
+   --pane-icon-inset from the pane's outer edge (into its 12 px padding and 1 px
+   border); negative margins keep the header row from growing */
+:root { --pane-icon-size: 36px; --pane-icon-inset: 6px; }
+.pane-icon {
+  --pane-icon-pull: calc(var(--pane-icon-inset) - 13px);
+  display: flex; align-items: flex-start; justify-content: flex-start;
+  align-self: start;
+  margin-left: var(--pane-icon-pull);
+  margin-top: var(--pane-icon-pull);
+  margin-bottom: calc(var(--pane-icon-pull) - 2px);
+}
+.control-heading.control-heading--icon.pane-icon { height: auto; align-items: flex-start; }
+.control-heading.control-heading--icon.pane-icon svg { width: var(--pane-icon-size); height: var(--pane-icon-size); stroke-width: 1.25; }
+.panel-header > .pane-icon { margin-right: calc(-10px - var(--pane-icon-pull)); }
+.panel-header:has(> .spin-controls) > .pane-icon { flex: 0 0 auto; }
+/* a pane with no header row (Undo / Redo / Save): the icon sits in the corner
+   and the pane's controls start at grid unit 2, one row tall */
+.panel-section:has(> .pane-icon--solo) { position: relative; }
+.panel-section > .pane-icon--solo { position: absolute; left: var(--pane-icon-inset); top: var(--pane-icon-inset); margin: 0; }
+.panel-section:has(> .pane-icon--solo) > .history-panel { margin-left: var(--unit, 35px); }
+/* (the buttons are compact here: no side padding, and the icons keep their size
+   instead of being squeezed by it) */
+.panel-section:has(> .pane-icon--solo) .history-button { padding-left: 0; padding-right: 0; }
+.panel-section:has(> .pane-icon--solo) .history-icon { width: 16px; height: 16px; flex: 0 0 auto; }   /* (the tool selector's icon size) */
+/* the pane icon collapses its pane: the header row stays, the rest hides */
+.pane-icon { cursor: pointer; }
+.panel-section.panel-collapsed > :not(.panel-header):not(.pane-icon--solo) { display: none; }
+.panel-section.panel-collapsed:has(> .pane-icon--solo) { min-height: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset) - 2px); }
+/* the Image header: the view actions take units 2 to 4 (one unit each), the
+   eye (hide the image) unit 5 */
+/* the Image header: Home in unit 2, the eye (hide the image) in unit 5 */
+.panel-header--image { grid-template-columns: var(--panel-label-column) var(--unit, 35px) 1fr !important; }
+.panel-header--image > .view-actions-toggle { width: 100%; }
+.panel-header--image > .view-actions-toggle > .kernel-option { flex: 1 1 0; min-width: 0; }
+.panel-header--image > .image-hide-toggle { height: var(--slider-track-height); justify-self: end; width: calc(var(--unit, 35px) - 10px); }
+/* the View header: the axis (for rotate and spin, 3D only), rotate left and right,
+   one unit each from unit 2; the spin switch (3D only) in unit 5 */
+.panel-header.panel-header--view { display: grid; grid-template-columns: var(--panel-label-column) auto 1fr; align-items: center; column-gap: 10px; }
+.panel-header--view > .view-rotate-toggle { width: auto; justify-self: start; }
+.panel-header--view > .view-rotate-toggle > .kernel-option { flex: 0 0 var(--unit, 35px); min-width: 0; }
+.panel-header--view > .view-rotate-toggle > .kernel-option[hidden] { display: none; }
+.view-rotate-toggle > .spin-axis-button svg { width: 18px; height: 18px; }
+.view-rotate-toggle > .spin-axis-button svg[hidden] { display: none; }   /* (one icon per axis; the current one shows) */
+.panel-header--view > .spin-toggle { justify-self: end; flex: none; width: calc(var(--unit, 35px) - 10px); }   /* (unit 5, like the Image header's eye) */
+.panel-header--view > .spin-toggle[hidden] { display: none; }
+.panel-header > .control-heading { white-space: nowrap; }
+
 .panel-header {
   display: flex;
   align-items: center;
@@ -1545,7 +1602,7 @@ button:not(:disabled):hover {
 
 .panel-header--tools {
   display: grid;
-  grid-template-columns: var(--control-label-width) 1fr;
+  grid-template-columns: var(--panel-label-column) 1fr;
   align-items: center;
   column-gap: 10px;
 }
@@ -1559,7 +1616,7 @@ button:not(:disabled):hover {
 
 .panel-header--labels {
   display: grid;
-  grid-template-columns: var(--control-label-width) 1fr;
+  grid-template-columns: var(--panel-label-column) 1fr;
   align-items: center;
   column-gap: 10px;
 }
@@ -1572,7 +1629,7 @@ button:not(:disabled):hover {
 
 .panel-header--image {
   display: grid;
-  grid-template-columns: var(--control-label-width) 1fr auto;
+  grid-template-columns: var(--panel-label-column) 1fr auto;
   align-items: center;
   column-gap: 10px;
 }
@@ -2103,13 +2160,13 @@ button:not(:disabled):hover {
 .ncolor-swatches {
   flex: 1 1 auto;
   min-width: 0;
-  /* Allow 5 swatches per row: 5 * 24px + 4 * 8px gap = 152px */
-  max-width: calc(5 * var(--slider-track-height) + 4 * 8px);
 }
 
 .ncolor-stepper {
   flex: 0 0 auto;
-  /* Keep buttons at top when swatches wrap */
+  /* at the row's right edge, like the label value stepper above it; at the top
+     when the swatches wrap */
+  margin-left: auto;
   align-self: flex-start;
 }
 
@@ -2534,7 +2591,12 @@ button:not(:disabled):hover {
 .kernel-option > .seg-icon { position: relative; z-index: 1; width: 20px; height: 20px; display: block; margin: 0 auto; }
 /* brush options: the 2D / 3D brush segments and the snap button share a row */
 .brush-options-row { flex-direction: row; align-items: center; gap: 6px; }
-.brush-options-row .brush-dim-toggle { flex: 0 0 calc(50% - 3px); width: auto; }
+.brush-options-row .brush-dim-toggle { flex: 0 0 calc(2 * var(--unit, 54px)); width: auto; }
+/* two-way toggles split exactly in half (the label column lines up with the split) */
+#viewDimToggle > .kernel-option, .brush-dim-toggle > .kernel-option { flex: 1 1 0; min-width: 0; }
+/* (the brush toggle's buttons had 14 px side padding, which squeezed a 20 px icon
+   once the segments narrowed to the title column) */
+.brush-dim-toggle > .kernel-option { padding-left: 4px; padding-right: 4px; }
 .brush-options-row .brush-dim-toggle[hidden] { display: none; }
 .brush-options-row .icon-toggle { flex: 1 1 auto; }
 .brush-options-row .icon-toggle > svg { width: 18px; height: 18px; }
@@ -2550,7 +2612,7 @@ button:not(:disabled):hover {
 /* view row: the 2D / 3D toggle on the left half; the axis buttons (2D) or the
    projection dropdown (3D) on the right */
 .view-dim-row { flex-direction: row; align-items: center; gap: 6px; }
-.view-dim-row > #viewDimToggle { flex: 0 0 calc(50% - 3px); width: auto; }
+.view-dim-row > #viewDimToggle { flex: 0 0 calc(2 * var(--unit, 54px)); width: auto; }
 .view-dim-row > .view-mode-row, .view-dim-row > .view-proj { flex: 1 1 0; min-width: 0; }
 .view-dim-row > .view-mode-row > .view-mode-btn { flex: 1; }
 .view-proj { display: flex; }

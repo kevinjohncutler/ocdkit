@@ -295,7 +295,8 @@
       this._eaExposure = 1.0;                      // set from the data (_updateExposure)
       this._lutPeakAll = 1.0;                      // brightest colormap channel, as stored
       this.labelOpacity = 1.0;                             // opaque labels by default
-      this.showImage = (decoded.image || decoded.imageF16) ? 1.0 : 0.0;   // grayscale intensity layer
+      this._hasImage = !!(decoded.image || decoded.imageF16);
+      this.showImage = this._hasImage ? 1.0 : 0.0;   // grayscale intensity layer
       this.showLabels = decoded.mask ? 1.0 : 0.0;          // coloured labels, composited on top
       this.shadeLabels = 1.0;                              // diffuse-light the label surfaces
       this.gamma = opts.gamma != null ? opts.gamma : 1.0;  // intensity gamma (matches the 2D slider)
@@ -759,6 +760,19 @@
       const near = Math.max(d * 0.05, d - diag * 0.6);
       const far = d + diag * 0.6;
       const proj = Mat4.perspective(this.fovy, this.canvas.width / Math.max(1, this.canvas.height), near, far);
+      // Off-axis: the orbit center (target) lands on the center of the area the
+      // side panels leave visible (as the 2D view centers its image), not on the
+      // center of the full-window canvas. A shift in clip space (x += dx·w,
+      // y += dy·w): perspective is unchanged, and picking, overlays and the rays
+      // all use this same matrix.
+      const vc = (typeof window !== "undefined" && typeof window.__viewerVisibleCenter === "function") ? window.__viewerVisibleCenter() : null;
+      if (vc) {
+        const r = this.canvas.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) {
+          const dx = 2 * (vc.x - r.left) / r.width - 1, dy = 1 - 2 * (vc.y - r.top) / r.height;
+          for (let j = 0; j < 4; j++) { proj[j * 4] += dx * proj[j * 4 + 3]; proj[j * 4 + 1] += dy * proj[j * 4 + 3]; }
+        }
+      }
       const viewProj = Mat4.multiply(proj, view);
       return { eye, viewProj, invViewProj: Mat4.invert(viewProj) };
     }
@@ -1174,6 +1188,31 @@
       };
       this._spinRaf = requestAnimationFrame(tick);
     }
+    /** Turn the view `deg` degrees about volume axis `a` (0 x, 1 y, 2 z) through the
+     *  volume's center, eased over ~250 ms (the same sense as spin). The camera and
+     *  its pan point turn together, so the volume turns in place. */
+    rotateAbout(a, deg) {
+      const axis = [a === 0 ? 1 : 0, a === 1 ? 1 : 0, a === 2 ? 1 : 0];
+      const total = (deg * Math.PI) / 180;
+      if (this._rotRaf) { cancelAnimationFrame(this._rotRaf); this._rotRaf = 0; if (this._rotEnd) this._rotEnd(); }
+      const o0 = this.orient.slice(), t0 = this.target.slice();
+      const apply = (f) => {
+        const q = Mat4.quatFromAxisAngle(axis, total * f);
+        this.orient = Mat4.quatNormalize(Mat4.quatMul(q, o0));
+        this.target = Mat4.quatRotate(q, t0);
+        this.render();
+      };
+      this._rotEnd = () => { apply(1); this._rotEnd = null; if (this._onCam) this._onCam(); };
+      if (typeof requestAnimationFrame !== "function") { this._rotEnd(); return; }
+      const start = performance.now(), dur = 250;
+      const tick = (t) => {
+        const u = Math.min(1, (t - start) / dur);
+        if (u >= 1) { this._rotRaf = 0; this._rotEnd(); return; }
+        apply(u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2);   // ease in-out
+        this._rotRaf = requestAnimationFrame(tick);
+      };
+      this._rotRaf = requestAnimationFrame(tick);
+    }
     isSpinning() { return !!this._spin; }
     setSpinAxis(a) { this._spinAxis = (a === 0 || a === 1) ? a : 2; }
 
@@ -1332,6 +1371,8 @@
 
     setMode(m) { this.mode = m | 0; this._requestRender(); }
     setShowImage(on) { this.showImage = on ? 1 : 0; this._requestRender(); }
+    // the image hidden from the panel's eye (only when the volume has one)
+    setImageVisible(on) { this.showImage = (on && this._hasImage) ? 1 : 0; this._requestRender(); }
     setShadeLabels(on) { this.shadeLabels = on ? 1 : 0; this._requestRender(); }
     setGamma(g) { this.gamma = +g > 0 ? +g : 1.0; this._requestRender(); }
 

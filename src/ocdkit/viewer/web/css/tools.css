@@ -269,7 +269,7 @@
   --tool-icon-draw: url('/static/icons/pencil.svg');
   --tool-icon-erase: url('/static/icons/eraser.svg');
   --tool-icon-fill: url('/static/icons/droplet-half-2.svg');
-  --tool-icon-picker: url('/static/icons/palette.svg');
+  --tool-icon-picker: url('/static/icons/current-location.svg');   /* (Tabler current-location: a reticle, for picking a color) */
 }
 
 .tool-icon {
@@ -329,7 +329,7 @@
   top: 1px;
 }
 */
-#intensityPanel {
+#intensityPanel, #viewModePanel {   /* (the rotate buttons live in the View pane) */
   --history-icon-home: url('/static/icons/home-2.svg');
   --history-icon-rotate-left: url('/static/icons/rotate-rectangle.svg');
   --history-icon-rotate-right: url('/static/icons/rotate-rectangle.svg');

@@ -173,6 +173,30 @@
     } else {
       panel.classList.remove('panel-collapsed');
     }
+    var icon = panel.querySelector('.pane-icon');
+    if (icon) { icon.setAttribute('aria-expanded', collapsed ? 'false' : 'true'); }
+  }
+  // A pane's corner icon collapses and expands the pane (its header row stays);
+  // it does nothing else.
+  function wirePaneIcons() {
+    document.querySelectorAll('.pane-icon').forEach(function (icon) {
+      if (icon.dataset.paneWired) { return; }
+      icon.dataset.paneWired = '1';
+      var panel = icon.closest('.panel-section');
+      icon.setAttribute('role', 'button');
+      icon.setAttribute('tabindex', '0');
+      icon.setAttribute('aria-expanded', panel && panel.classList.contains('panel-collapsed') ? 'false' : 'true');
+      icon.title = (icon.getAttribute('aria-label') || icon.title || '') .split(':')[0] + ': click to collapse or expand';
+      var toggle = function () { setPanelCollapsed(panel, !panel.classList.contains('panel-collapsed')); };
+      icon.addEventListener('click', toggle);
+      icon.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+      });
+    });
+  }
+  if (typeof document !== 'undefined') {
+    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', wirePaneIcons); }
+    else { wirePaneIcons(); }
   }
 
   function showConfirmDialog(message, opts) {
@@ -908,18 +932,89 @@
   // Within each panel section, every row label gets the width of the section's
   // widest visible label, so the sliders and dropdowns after them start (and end)
   // at the same x. Re-run when rows are shown or hidden.
+  // The left panel is a grid of five equal units per row (--unit on the root).
+  // Unit 1 is the label column: titles sit left-justified in it and row icons are
+  // centered in it. Sliders, dropdowns and the four-way header toggles fill units
+  // 2 to 5; the two-way toggles (2D / 3D) are units 1 and 2, so their first icon
+  // is centered with the row icons and they split exactly where the sliders
+  // start. A unit is --grid-unit (layout.css), widened if a pane title or a row
+  // label needs more (its width plus UNIT_GAP), and the panel sizes itself
+  // (--left-panel-width) to five units plus its padding.
+  var UNIT_GAP = 10;
+  function textWidth(el) {
+    var range = document.createRange();
+    range.selectNodeContents(el);
+    var w = range.getBoundingClientRect().width;
+    // browsers add the letter spacing after the last letter too: not ink
+    var ls = parseFloat(getComputedStyle(el).letterSpacing) || 0;
+    return w - (el.textContent.trim() ? ls : 0);
+  }
+  function panelLabelHeads(sec) {
+    // rows that hold a slider, a dropdown, a group of icon toggles or a stepper,
+    // and icon rows with a switch; text rows with a switch keep their own width
+    return Array.from(sec.querySelectorAll(
+      '.slider-inline > .control-heading--lower, .label-style-row > .control-heading--lower'))
+      .filter(function (h) {
+        var row = h.parentElement;
+        return !!row.querySelector('.slider, .dropdown, .icon-toggle-group, .label-stepper')
+          || (h.classList.contains('control-heading--icon') && !!row.querySelector('.toggle'));
+      });
+  }
   function normalizeLabelWidths() {
+    // sections outside the left panel (plugin panels with long text labels) keep
+    // one label width per section: their widest label
     document.querySelectorAll('.panel-section').forEach(function (sec) {
-      // rows that hold a slider or a dropdown (or are explicitly aligned, like the
-      // toggle row under the colormap); switch rows keep their own label width
-      var heads = Array.from(sec.querySelectorAll(
-        '.slider-inline > .control-heading--lower, .label-style-row > .control-heading--lower'))
-        .filter(function (h) { var row = h.parentElement; return !!row.querySelector('.slider, .dropdown, .icon-toggle-group'); });
-      heads.forEach(function (h) { h.style.minWidth = ''; });
-      var vis = heads.filter(function (h) { return h.offsetParent !== null && h.getBoundingClientRect().width > 0; });
+      if (sec.closest('#leftPanel')) { return; }
+      var heads = panelLabelHeads(sec);
+      heads.forEach(function (h) { h.style.minWidth = '0px'; });
       var w = 0;
-      vis.forEach(function (h) { w = Math.max(w, Math.ceil(h.getBoundingClientRect().width)); });
-      if (w > 0) { heads.forEach(function (h) { h.style.minWidth = w + 'px'; }); }
+      heads.forEach(function (h) { if (h.offsetParent !== null) { w = Math.max(w, Math.ceil(h.getBoundingClientRect().width)); } });
+      heads.forEach(function (h) { h.style.minWidth = w > 0 ? w + 'px' : ''; });
+    });
+    var left = document.getElementById('leftPanel');
+    if (!left) { return; }
+    var all = [];
+    left.querySelectorAll('.panel-section').forEach(function (sec) {
+      panelLabelHeads(sec).forEach(function (h) { all.push(h); });
+    });
+    // measure each label at its own content width (0 overrides the stylesheet's
+    // --control-label-width floor, which would otherwise win every time)
+    all.forEach(function (h) { h.style.minWidth = '0px'; h.style.marginRight = ''; });
+    var widest = 0;
+    all.forEach(function (h) {
+      if (h.offsetParent !== null) { widest = Math.max(widest, h.getBoundingClientRect().width); }
+    });
+    // the column titles (the UNDO / REDO / SAVE header is a sentence, not one)
+    var titles = Array.from(left.querySelectorAll('.panel-header > .control-heading')).filter(function (t) {
+      return t.offsetParent !== null && t.parentElement.querySelector(':scope > .kernel-toggle, :scope > .spin-controls') !== null;
+    });
+    // (a pane icon fills the pane's corner on purpose and does not size the unit)
+    var inks = titles.map(function (t) { return t.classList.contains('pane-icon') ? 0 : textWidth(t); });
+    var widestTitle = Math.max.apply(null, [0].concat(inks));
+    widest = Math.max(widest, widestTitle);
+    if (!(widest > 0)) { all.forEach(function (h) { h.style.minWidth = ''; }); return; }
+    var root = document.documentElement;
+    var base = parseFloat(getComputedStyle(root).getPropertyValue('--grid-unit')) || 35;
+    var unit = Math.round(Math.max(base, widestTitle + UNIT_GAP, widest) * 100) / 100;
+    root.style.setProperty('--unit', unit + 'px');
+    // the panel: five units per row plus its padding (the padding measured: the
+    // panel's width minus a full-width row's)
+    var refRow = left.querySelector('.panel-header');
+    if (refRow && refRow.offsetParent !== null) {
+      var paneW = left.getBoundingClientRect().width;
+      var target = Math.round((5 * unit + (paneW - refRow.getBoundingClientRect().width)) * 100) / 100;
+      if (Math.abs(target - paneW) > 0.25) {
+        root.style.setProperty('--left-panel-width', target + 'px');
+        // (the viewer lays its canvas out against the panel's width)
+        requestAnimationFrame(function () { window.dispatchEvent(new Event('resize')); });
+      }
+    }
+    // row labels span unit 1 (their row gap given back by a negative margin), so
+    // a centered icon sits on the unit's center, as the toggles' first icon does
+    all.forEach(function (h) {
+      var g = parseFloat(getComputedStyle(h.parentElement).columnGap) || 0;
+      h.style.minWidth = unit + 'px';
+      h.style.marginRight = (-g) + 'px';
     });
   }
   var normalizePending = false;
@@ -936,6 +1031,8 @@
     };
     if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', startNormalize); }
     else { startNormalize(); }
+    // the titles' widths change once the web font arrives
+    if (document.fonts && document.fonts.ready) { document.fonts.ready.then(scheduleNormalizeLabelWidths); }
   }
 
   // A small right-click menu of switches, styled like the histogram's: items are
@@ -1055,9 +1152,11 @@
     var R = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--slider-knob-radius')) || 8;
     // whole-pixel thickness and spacing, so all three bars render equally thick
     var t = Math.max(1, Math.round(0.25 * R)), o = Math.round(0.625 * R), r = t / 2;
-    var cap = function (off) {                            // a bar `off` from the center, ends tangent to the circle
+    // a bar `off` from the center: its right end (round) tangent to the knob's
+    // circle, its left end square and flush with the others at the circle's left
+    var cap = function (off) {
       var a = Math.sqrt(Math.max(0, (R - r) * (R - r) - off * off));
-      return { left: R - a - r, width: 2 * (a + r), top: R + off - r };
+      return { left: 0, width: R + a + r, top: R + off - r };
     };
     var ring = document.createElement('span');
     ring.className = 'moon-ring';
@@ -1071,12 +1170,15 @@
       var px = function (v) { return v.toFixed(3) + 'px'; };
       b.style.cssText = '--t:' + px(c.top) + ';--l:' + px(c.left) + ';--w:' + px(c.width) + ';--h:' + px(t) +
         ';--to:' + px(R - tOpen / 2) + ';--lo:' + px(mid.left) + ';--wo:' + px(mid.width) + ';--ho:' + px(tOpen) + ';';
+      b.style.borderRadius = '0 999px 999px 0';   // (square left end; the right end stays round, open or closed)
       m.appendChild(b);
     });
     // the closed bars as a mask image (for cutout bars, see .accent-light in CSS)
     var rects = [-o, 0, o].map(function (off) {
       var c = cap(off);
-      return "<rect x='" + c.left.toFixed(3) + "' y='" + c.top.toFixed(3) + "' width='" + c.width.toFixed(3) + "' height='" + t + "' rx='" + r + "'/>";
+      // a rounded bar, plus a square left half (the square left end)
+      return "<rect x='" + c.left.toFixed(3) + "' y='" + c.top.toFixed(3) + "' width='" + c.width.toFixed(3) + "' height='" + t + "' rx='" + r + "'/>" +
+             "<rect x='" + c.left.toFixed(3) + "' y='" + c.top.toFixed(3) + "' width='" + (c.width / 2).toFixed(3) + "' height='" + t + "'/>";
     }).join('');
     m.dataset.maskUrl = 'url("data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 " + 2 * R + ' ' + 2 * R + "'>" + rects + '</svg>') + '")';
     return m;

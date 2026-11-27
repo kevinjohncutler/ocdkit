@@ -3,25 +3,14 @@
       <div id="leftPanel" class="side-panel side-panel--left">
         <div class="panel-section" id="intensityPanel">
           <div class="panel-header panel-header--image">
-            <div class="control-heading" title="lookup table">Image</div>
+            <div class="control-heading control-heading--icon pane-icon" title="Image" aria-label="Image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3.5 17 9 11.5l4 4 2.5-2.5 5 4.5"/><circle cx="16" cy="9" r="1.7"/></svg></div>
             <div class="kernel-toggle segmented-toggle view-actions-toggle" role="group" aria-label="View controls">
               <button type="button" id="resetViewButton" class="kernel-option" aria-label="Recenter view" title="Home">
                 <span class="view-icon view-icon-home" aria-hidden="true"></span>
                 <span class="sr-only">Recenter</span>
               </button>
-              <button type="button" id="rotateLeftButton" class="kernel-option" aria-label="Rotate left 90 degrees" title="Rotate left">
-                <span class="view-icon view-icon-rotate-left" aria-hidden="true"></span>
-                <span class="sr-only">Rotate left</span>
-              </button>
-              <button type="button" id="rotateRightButton" class="kernel-option" aria-label="Rotate right 90 degrees" title="Rotate right">
-                <span class="view-icon view-icon-rotate-right" aria-hidden="true"></span>
-                <span class="sr-only">Rotate right</span>
-              </button>
             </div>
-            <label class="toggle panel-toggle" title="Show image">
-              <input type="checkbox" id="imageVisibilityToggle" checked />
-              <span class="toggle-switch"></span>
-            </label>
+            <label class="icon-toggle image-hide-toggle" title="Hide the image (2D and 3D)"><input type="checkbox" id="imageHideToggle" aria-label="Hide image" /><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/></svg></label>
           </div>
           <div class="panel-body">
             <div class="control slider-inline">
@@ -85,15 +74,20 @@
         </div>
 
         <div class="panel-section" id="viewModePanel" hidden>
-          <div class="panel-header">
-            <div class="control-heading">View</div>
-            <div class="spin-controls" id="spinRow" hidden>
-              <button type="button" id="spinAxisButton" class="control-heading control-heading--lower control-heading--icon spin-axis-button" title="Spin axis: Z. Click to cycle X, Y, Z." aria-label="Spin axis Z"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-spin-axis="0" hidden><path d="M12,10H14.91C14.57,6.55 13.4,4 12,4C10.42,4 9.12,7.27 9,11.42L7,12.57V12C7,6.5 9.24,2 12,2C14.42,2 16.44,5.44 16.9,10H20L16,14L12,10M12,22C10.12,22 8.47,19.92 7.62,16.84L9.37,15.83C9.87,18.31 10.86,20 12,20C13.27,20 14.36,17.89 14.79,14.92L16,16.12L16.7,15.42C16,19.26 14.16,22 12,22M2.11,18.87L1.11,17.13L1.06,17.06L11.12,11.25L12.72,12.84L2.15,18.94L2.11,18.87M21.89,5.13L22.89,6.87L19.2,9H17.77L17.5,7.66L21.89,5.13Z"/></svg><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-spin-axis="1" hidden><path d="M12,10L16,14L20,10H16.9C16.44,5.44 14.42,2 12,2C10.12,2 8.47,4.08 7.62,7.16L9.37,8.17C9.87,5.69 10.86,4 12,4C13.4,4 14.57,6.55 14.91,10H12M1.11,6.87L13.89,14.25L13.96,13.46L10.5,10H10.54L2.11,5.13L1.11,6.87M21.89,18.87L22.89,17.13L17.88,14.24C17.79,14.97 17.67,15.67 17.5,16.34L21.89,18.87M12,22C14.3,22 16.23,18.9 16.82,14.68L16,15.5L14.87,14.37C14.5,17.63 13.35,20 12,20C10.42,20 9.12,16.73 9,12.58L7,11.43V12C7,17.5 9.24,22 12,22Z"/></svg><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-spin-axis="2"><path d="M14,12L10,16L14,20V16.9C18.56,16.44 22,14.42 22,12C22,9.58 18.56,7.56 14,7.1V9.09C17.45,9.43 20,10.6 20,12C20,13.4 17.45,14.57 14,14.91V12M4,12C4,10.6 6.55,9.43 10,9.09V7.1C5.44,7.56 2,9.58 2,12C2,14.16 4.74,16 8.58,16.7L7.88,16L9.08,14.79C6.11,14.36 4,13.27 4,12M13,2H11V13L13,11V2M13,22V21L11,19V22H13Z"/></svg></button>
-              <label class="toggle panel-toggle" title="Spin: rotate the volume continuously about the chosen axis (click the icon to change it)">
-                <input type="checkbox" id="spinToggle" />
-                <span class="toggle-switch"></span>
-              </label>
+          <div class="panel-header panel-header--view">
+            <div class="control-heading control-heading--icon pane-icon" title="View" aria-label="View"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg></div>
+            <div class="kernel-toggle segmented-toggle view-actions-toggle view-rotate-toggle" role="group" aria-label="Rotate">
+              <button type="button" id="spinAxisButton" class="kernel-option spin-axis-button" hidden title="Axis: Z (for rotate and spin). Click to cycle X, Y, Z." aria-label="Spin axis Z"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-spin-axis="0" hidden><path d="M12,10H14.91C14.57,6.55 13.4,4 12,4C10.42,4 9.12,7.27 9,11.42L7,12.57V12C7,6.5 9.24,2 12,2C14.42,2 16.44,5.44 16.9,10H20L16,14L12,10M12,22C10.12,22 8.47,19.92 7.62,16.84L9.37,15.83C9.87,18.31 10.86,20 12,20C13.27,20 14.36,17.89 14.79,14.92L16,16.12L16.7,15.42C16,19.26 14.16,22 12,22M2.11,18.87L1.11,17.13L1.06,17.06L11.12,11.25L12.72,12.84L2.15,18.94L2.11,18.87M21.89,5.13L22.89,6.87L19.2,9H17.77L17.5,7.66L21.89,5.13Z"/></svg><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-spin-axis="1" hidden><path d="M12,10L16,14L20,10H16.9C16.44,5.44 14.42,2 12,2C10.12,2 8.47,4.08 7.62,7.16L9.37,8.17C9.87,5.69 10.86,4 12,4C13.4,4 14.57,6.55 14.91,10H12M1.11,6.87L13.89,14.25L13.96,13.46L10.5,10H10.54L2.11,5.13L1.11,6.87M21.89,18.87L22.89,17.13L17.88,14.24C17.79,14.97 17.67,15.67 17.5,16.34L21.89,18.87M12,22C14.3,22 16.23,18.9 16.82,14.68L16,15.5L14.87,14.37C14.5,17.63 13.35,20 12,20C10.42,20 9.12,16.73 9,12.58L7,11.43V12C7,17.5 9.24,22 12,22Z"/></svg><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-spin-axis="2"><path d="M14,12L10,16L14,20V16.9C18.56,16.44 22,14.42 22,12C22,9.58 18.56,7.56 14,7.1V9.09C17.45,9.43 20,10.6 20,12C20,13.4 17.45,14.57 14,14.91V12M4,12C4,10.6 6.55,9.43 10,9.09V7.1C5.44,7.56 2,9.58 2,12C2,14.16 4.74,16 8.58,16.7L7.88,16L9.08,14.79C6.11,14.36 4,13.27 4,12M13,2H11V13L13,11V2M13,22V21L11,19V22H13Z"/></svg></button>
+              <button type="button" id="rotateLeftButton" class="kernel-option" aria-label="Rotate left 90 degrees" title="Rotate left">
+                <span class="view-icon view-icon-rotate-left" aria-hidden="true"></span>
+                <span class="sr-only">Rotate left</span>
+              </button>
+              <button type="button" id="rotateRightButton" class="kernel-option" aria-label="Rotate right 90 degrees" title="Rotate right">
+                <span class="view-icon view-icon-rotate-right" aria-hidden="true"></span>
+                <span class="sr-only">Rotate right</span>
+              </button>
             </div>
+            <label class="icon-toggle spin-toggle" id="spinRow" hidden title="Spin: rotate the volume continuously about the chosen axis (the axis button sets it)"><input type="checkbox" id="spinToggle" aria-label="Spin" /><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16h4v4"/><path d="M19.458 11.042c.86 -2.366 .722 -4.58 -.6 -5.9c-2.272 -2.274 -7.185 -1.045 -10.973 2.743c-3.788 3.788 -5.017 8.701 -2.744 10.974c2.227 2.226 6.987 1.093 10.74 -2.515"/></svg></label>
           </div>
           <div class="control view-dim-row">
             <div id="viewDimToggle" class="kernel-toggle segmented-toggle proj-mode-toggle" role="group" aria-label="View">
@@ -145,7 +139,7 @@
           </div>
           <div class="control slider-inline" id="eaDensityRow" hidden
                title="Density (absorption): 0 = every voxel glows and nothing blocks; higher = nearer structures hide what is behind them">
-            <span class="control-heading control-heading--lower" id="eaDensityLabel">density</span>
+            <span class="control-heading control-heading--lower control-heading--icon" id="eaDensityLabel" title="Density"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><linearGradient id="eaDensityGrad"><stop offset="0" stop-color="currentColor" stop-opacity="0"/><stop offset="1" stop-color="currentColor"/></linearGradient></defs><rect x="3" y="6" width="18" height="12" rx="3" fill="url(#eaDensityGrad)" stroke="currentColor" stroke-opacity="0.5" stroke-width="1.2"/></svg></span>
             <div class="slider-row">
               <div class="slider" id="eaDensitySliderRoot" data-slider-type="single">
                 <input type="range" id="eaDensitySlider" min="0" max="1" step="0.01" value="0" />
@@ -157,7 +151,7 @@
           </div>
           <div class="control slider-inline" id="faceVoxelRow" hidden
                title="Voxel shading (EA and MIDA): 0 weights each voxel by how much of it a ray crosses (a cube looks brightest in its middle), 1 counts every voxel a ray crosses the same (voxel faces); values between blend the two">
-            <span class="control-heading control-heading--lower">shading</span>
+            <span class="control-heading control-heading--lower control-heading--icon" title="Shading"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7.5 12 12v9l-8-4.5Z" fill="currentColor" fill-opacity="0.5" stroke="none"/><path d="M12 3 20 7.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg></span>
             <div class="slider-row">
               <div class="slider" id="faceMixSliderRoot" data-slider-type="single">
                 <input type="range" id="faceMixSlider" min="0" max="1" step="0.01" value="0" />
@@ -198,7 +192,7 @@
             </div>
           </div>
           <div class="control label-style-row" id="voxelWindowRow" hidden>
-            <span class="control-heading control-heading--lower" title="Window per voxel (EA and MIDA): apply the display window to each voxel before compositing, so values below its low end are empty space and the voxel in front hides what is behind it. Off: the whole range composites and the window acts on the result, so dragging it only changes brightness and color.">per voxel</span>
+            <span class="control-heading control-heading--lower control-heading--icon" title="Window per voxel (EA and MIDA): apply the display window to each voxel before compositing, so values below its low end are empty space and the voxel in front hides what is behind it. Off: the whole range composites and the window acts on the result, so dragging it only changes brightness and color."><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 4H3.5v16H6M18 4h2.5v16H18" /><path d="M12 7l4 2.25v4.5L12 16l-4-2.25v-4.5Z"/><path d="M8 9.25 12 11.5l4-2.25M12 11.5V16" stroke-opacity="0.7"/></svg></span>
             <label class="toggle toggle-left" title="Window per voxel: values below the window's low end are empty space">
               <input type="checkbox" id="voxelWindowToggle" />
               <span class="toggle-switch"></span>
@@ -210,7 +204,7 @@
         </div>
 
         <div class="panel-section">
-          <div class="control-heading">Undo / Redo / Save</div>
+          <div class="control-heading control-heading--icon pane-icon pane-icon--solo" title="Undo / Redo / Save" aria-label="Undo, redo and save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3.5h11l4.5 4.5v11A1.5 1.5 0 0 1 19 20.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5Z"/><path d="M7.5 3.5v5h8v-5M7 20.5v-6h10v6"/></svg></div>
           <div class="control history-panel">
             <div class="history-controls" role="group" aria-label="Undo, Redo, and Recenter">
               <button type="button" id="undoButton" class="history-button" aria-label="Undo" disabled>
@@ -230,7 +224,7 @@
         </div>
         <div class="panel-section" id="brushPanel">
           <div class="panel-header panel-header--tools">
-            <div class="control-heading">Tool</div>
+            <div class="control-heading control-heading--icon pane-icon" title="Tool" aria-label="Tool"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.4 0 2-1 1.6-2.2-.5-1.5.3-2.8 1.9-2.8H18a3.5 3.5 0 0 0 3.5-3.5c0-4.7-4.3-8.5-9.5-8.5Z"/><circle cx="7.5" cy="11" r="1.2" fill="currentColor"/><circle cx="10" cy="7" r="1.2" fill="currentColor"/><circle cx="15" cy="7.5" r="1.2" fill="currentColor"/></svg></div>
             <div class="kernel-toggle segmented-toggle tool-toggle tool-toggle--compact" role="group" aria-label="Tools" title="Shortcuts: Cmd/Ctrl+1..4">
               <button type="button" class="tool-stop kernel-option" data-mode="draw" title="Brush (B)">
                 <span class="tool-icon tool-icon-draw" aria-hidden="true"></span>
@@ -285,7 +279,7 @@
         </div>
 <div class="panel-section label-panel" id="labelStylePanel">
           <div class="panel-header panel-header--labels">
-            <div class="control-heading">Label</div>
+            <div class="control-heading control-heading--icon pane-icon" title="Label" aria-label="Label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12.6V4.5A1.5 1.5 0 0 1 4.5 3h8.1a1.5 1.5 0 0 1 1.06.44l7 7a1.5 1.5 0 0 1 0 2.12l-8.1 8.1a1.5 1.5 0 0 1-2.12 0l-7-7A1.5 1.5 0 0 1 3 12.6Z"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/></svg></div>
             <div id="maskStyleToggle" class="kernel-toggle segmented-toggle mask-style-toggle mask-style-toggle--compact" role="group" aria-label="Mask style">
               <button type="button" class="kernel-option" data-mask-style="outlined" aria-label="Outline+fill masks" title="outline+fill">
                 <span class="mask-style-icon"></span>
@@ -303,7 +297,7 @@
           </div>
           <div class="panel-body">
           <div class="control label-style-row">
-            <span class="control-heading control-heading--lower">alpha</span>
+            <span class="control-heading control-heading--lower control-heading--icon" title="Label opacity"><svg viewBox="0 0 24 24" aria-hidden="true"><defs><clipPath id="maskAlphaClip"><rect x="3" y="3" width="18" height="18" rx="3"/></clipPath><pattern id="maskAlphaChecker" width="6" height="6" patternUnits="userSpaceOnUse"><rect width="3" height="3" fill="currentColor" fill-opacity="0.45"/><rect x="3" y="3" width="3" height="3" fill="currentColor" fill-opacity="0.45"/></pattern></defs><g clip-path="url(#maskAlphaClip)"><rect x="3" y="3" width="18" height="18" fill="url(#maskAlphaChecker)"/><path d="M21 3V21H3Z" fill="currentColor"/></g><rect x="3" y="3" width="18" height="18" rx="3" fill="none" stroke="currentColor" stroke-width="1.2"/></svg></span>
             <div class="slider-row">
               <div class="slider" data-slider-id="maskOpacity" data-slider-type="single">
                 <input type="range" id="maskOpacity" min="0" max="1" step="0.01" value="0.8" />
@@ -314,7 +308,7 @@
             </div>
           </div>
           <div class="control label-style-row">
-            <span class="control-heading control-heading--lower">value</span>
+            <span class="control-heading control-heading--lower control-heading--icon" title="Label value (the label number to paint with)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" aria-hidden="true"><path d="M9.5 4 7.5 20M16.5 4l-2 16M4.5 9h16M3.5 15h16"/></svg></span>
             <div class="label-panel-row label-stepper">
               <input type="number" id="labelValueInput" min="0" step="1" value="" placeholder="—" />
               <div class="label-stepper-buttons action-tray action-tray--compact">
@@ -332,7 +326,7 @@
           <!-- Cmap section (merged into Labels panel) -->
           <div class="cmap-section" id="cmapPanel">
             <div class="control slider-inline">
-              <span class="control-heading control-heading--lower">cmap</span>
+              <span class="control-heading control-heading--lower control-heading--icon" title="Label colormap"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2" fill="currentColor"/><rect x="13" y="3" width="8" height="8" rx="2" fill="currentColor" fill-opacity="0.6"/><rect x="3" y="13" width="8" height="8" rx="2" fill="currentColor" fill-opacity="0.35"/><rect x="13" y="13" width="8" height="8" rx="2" fill="currentColor" fill-opacity="0.8"/></svg></span>
               <div class="dropdown dropdown--compact" data-dropdown-id="cmapSelect" data-loop="true">
                 <select id="cmapSelect"></select>
               </div>
@@ -340,7 +334,7 @@
             <!-- Colormap preview/offset - shown for sinebow-type colormaps -->
             <div class="cmap-offset-section" id="cmapOffsetSection">
               <div class="control slider-inline">
-                <span class="control-heading control-heading--lower">offset</span>
+                <span class="control-heading control-heading--lower control-heading--icon" title="Hue offset (shift the label colors around the colormap)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19.5 12A7.5 7.5 0 1 1 15.8 5.5"/><path d="M15.5 2.5 16 5.6 12.9 6.3"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/></svg></span>
                 <div class="slider slider--gradient-track" data-slider-id="cmapHueOffset" data-slider-type="single">
                   <input type="range" id="cmapHueOffset" min="0" max="100" value="0" />
                 </div>

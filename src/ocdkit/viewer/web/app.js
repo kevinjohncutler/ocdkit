@@ -332,6 +332,13 @@ function getRightPanelWidthPx() {
   return Number.isFinite(w) && w > 0 ? w : rightPanelWidthDefault;
 }
 
+// The center of the area between the side panels (client pixels): where the 2D
+// view centers its image, and where the 3D view centers its orbit.
+window.__viewerVisibleCenter = () => {
+  const m = getViewportSize();
+  return { x: m.leftInset + m.visibleWidth / 2, y: m.height / 2 };
+};
+
 function getViewportSize() {
   // Use the true viewport size to avoid layout effects from scrolling sidebar
   const baseWidth = Math.max(1, Math.floor(window.innerWidth || document.documentElement.clientWidth || 1));
@@ -2279,7 +2286,7 @@ function _resolveOverlayToggles() {
   if (!vectorOverlayToggle) vectorOverlayToggle = document.getElementById('vectorOverlayToggle');
   if (!vectorOverlayRow) vectorOverlayRow = document.getElementById('vectorOverlayRow');
 }
-const imageVisibilityToggle = document.getElementById('imageVisibilityToggle');
+const imageHideToggle = document.getElementById('imageHideToggle');   // (the eye: on = image hidden)
 const maskVisibilityToggle = document.getElementById('maskVisibilityToggle');
 const intensityPanel = document.getElementById('intensityPanel');
 const labelStylePanel = document.getElementById('labelStylePanel');
@@ -2400,6 +2407,9 @@ if (redoButton) {
 }
 if (resetViewButton) {
   resetViewButton.addEventListener('click', () => {
+    // in 3D, Home resets the 3D camera (rotation, zoom and pan: the orbit center
+    // back on the volume), as the H key does; in 2D, the 2D view
+    if (typeof window.__viewerVolumeResetView === 'function' && window.__viewerVolumeResetView()) return;
     resetView();
   });
 }
@@ -2408,13 +2418,17 @@ if (saveStateButton) {
     saveViewerState({ immediate: true }).catch(() => {});
   });
 }
+// rotate: in 3D, 90 degrees about the chosen axis (the View pane's axis button);
+// in 2D, the image in its plane
 if (rotateLeftButton) {
   rotateLeftButton.addEventListener('click', () => {
+    if (typeof window.__viewerVolumeRotate === 'function' && window.__viewerVolumeRotate(-90)) return;
     rotateView(-Math.PI / 2);
   });
 }
 if (rotateRightButton) {
   rotateRightButton.addEventListener('click', () => {
+    if (typeof window.__viewerVolumeRotate === 'function' && window.__viewerVolumeRotate(90)) return;
     rotateView(Math.PI / 2);
   });
 }
@@ -3721,10 +3735,15 @@ function setImageVisible(value, { silent = false } = {}) {
     return;
   }
   imageVisible = next;
-  if (imageVisibilityToggle) {
-    imageVisibilityToggle.checked = imageVisible;
+  if (imageHideToggle) {
+    imageHideToggle.checked = !imageVisible;
   }
-  setPanelCollapsed(intensityPanel, !imageVisible);
+  // the image hides everywhere: the 2D WebGL path (u_imageVisible), the HDR
+  // image layer and the 3D view; the pane stays as it is (its icon collapses it)
+  if (window.OcdHdr && OcdHdr.setVisible) OcdHdr.setVisible(imageVisible);
+  if (typeof window.__viewerOnImageVisible === 'function') {
+    try { window.__viewerOnImageVisible(imageVisible); } catch (e) {}
+  }
   if (!silent) {
     draw();
     scheduleStateSave();
@@ -11205,9 +11224,10 @@ if (sidebarEl) {
     }
   });
 }
-if (imageVisibilityToggle) {
-  imageVisibilityToggle.addEventListener('change', (evt) => {
-    const visible = Boolean(evt.target.checked);
+window.__viewerGetImageVisible = () => imageVisible;   // (the 3D view, when it opens)
+if (imageHideToggle) {
+  imageHideToggle.addEventListener('change', (evt) => {
+    const visible = !evt.target.checked;   // (the eye's "on" is hidden)
     if (visible === imageVisible) {
       return;
     }
@@ -11780,10 +11800,9 @@ if (maskVisibilityToggle) {
   maskVisibilityToggle.checked = maskVisible;
 }
 setImageVisible(imageVisible, { silent: true });
-if (imageVisibilityToggle) {
-  imageVisibilityToggle.checked = imageVisible;
+if (imageHideToggle) {
+  imageHideToggle.checked = !imageVisible;
 }
-setPanelCollapsed(intensityPanel, !imageVisible);
 setPanelCollapsed(labelStylePanel, !maskVisible);
 syncMaskOpacityControls();
 updateMaskStyleControls();

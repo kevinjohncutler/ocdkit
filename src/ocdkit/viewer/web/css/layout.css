@@ -1,5 +1,10 @@
 :root {
   --sidebar-width: 260px;
+  /* the left panel's grid unit (ui-utils.js normalizeLabelWidths): each row is
+     five of them, the panel sizes itself to fit */
+  --grid-unit: 35px;
+  /* (ui-utils.js sizes the left panel to five grid units once it has measured
+     the titles; this is the width before that) */
   --left-panel-width: var(--sidebar-width);
   --control-blur: 20px;
   --accent-color: #d8a200;

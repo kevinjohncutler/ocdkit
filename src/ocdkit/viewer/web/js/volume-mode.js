@@ -616,6 +616,8 @@
         if (camState && vgpu.setCamera) vgpu.setCamera(camState);   // restore saved rotation/zoom
         // labels as opaque as the label alpha slider says (as in 2D)
         if (window.__viewerGetMaskOpacity && vgpu.setLabelOpacity) vgpu.setLabelOpacity(window.__viewerGetMaskOpacity());
+        // the image hidden or shown as the panel's eye says (as in 2D)
+        if (window.__viewerGetImageVisible && vgpu.setImageVisible) vgpu.setImageVisible(window.__viewerGetImageVisible());
         window.__volumeGPU = vgpu;
         // how long 3D took to appear, shown briefly in the status readout
         vgpu.device.queue.onSubmittedWorkDone().then(() => {
@@ -717,6 +719,12 @@
     window.__viewerOnWindow = (lo, hi) => { if (vgpu) vgpu.setWindow(lo, hi); };
     // ...and the Invert toggle
     window.__viewerOnInvert = (on) => { if (vgpu) vgpu.setInvert(on); };
+    // ...and the Home button: in 3D it resets the 3D camera (returns whether it did)
+    window.__viewerVolumeResetView = () => { if (vgpu && mode === "3d") { vgpu.resetView(); return true; } return false; };
+    // ...and the rotate buttons: in 3D, 90 degrees about the axis the axis button shows
+    window.__viewerVolumeRotate = (deg) => { if (vgpu && mode === "3d" && vgpu.rotateAbout) { vgpu.rotateAbout(curSpinAxis, deg); return true; } return false; };
+    // ...and the panel's eye (hide the image)
+    window.__viewerOnImageVisible = (on) => { if (vgpu && vgpu.setImageVisible) vgpu.setImageVisible(on); };
 
     function setProj(p) {
       curProj = p | 0;
@@ -757,8 +765,8 @@
           svg.toggleAttribute("hidden", Number(svg.dataset.spinAxis) !== curSpinAxis);   // SVG has no .hidden property
         });
         const name = "XYZ"[curSpinAxis];
-        spinAxisButton.title = "Spin axis: " + name + ". Click to cycle X, Y, Z.";
-        spinAxisButton.setAttribute("aria-label", "Spin axis " + name);
+        spinAxisButton.title = "Axis: " + name + " (rotate and spin). Click to cycle X, Y, Z.";
+        spinAxisButton.setAttribute("aria-label", "Axis " + name);
       }
       if (vgpu) vgpu.setSpinAxis(curSpinAxis);
     }
@@ -775,6 +783,7 @@
     });
     function syncSpinRow() {
       if (spinRow) spinRow.hidden = mode !== "3d";
+      if (spinAxisButton) spinAxisButton.hidden = mode !== "3d";   // (the axis is 3D's: in 2D, rotate turns the image in its plane)
       if (mode !== "3d" && spinToggle && spinToggle.checked) {       // leaving 3D stops the spin
         spinToggle.checked = false;
         if (vgpu) vgpu.setSpin(false);
@@ -1020,7 +1029,7 @@
       const wasHidden = densRow.hidden;
       densRow.hidden = !show;
       const densLabel = document.getElementById("eaDensityLabel");
-      if (densLabel) densLabel.textContent = curProj === 3 ? "opacity" : "density";
+      if (densLabel) densLabel.title = curProj === 3 ? "Opacity" : "Density";   // (an icon: the name is its tooltip)
       densRow.title = curClassify
         ? "Density: how solid each voxel inside the window is (0 shows nothing, 1 is solid); the voxel in front hides what is behind it"
         : curProj === 3
