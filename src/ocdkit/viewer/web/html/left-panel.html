@@ -9,6 +9,7 @@
                 <span class="view-icon view-icon-home" aria-hidden="true"></span>
                 <span class="sr-only">Recenter</span>
               </button>
+              <button type="button" id="themeToggle" class="kernel-option theme-toggle-button" aria-label="Switch theme"></button>
             </div>
             <label class="icon-toggle image-hide-toggle" title="Hide the image (2D and 3D)"><input type="checkbox" id="imageHideToggle" aria-label="Hide image" /><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/></svg></label>
           </div>
@@ -62,7 +63,8 @@
                 </div>
               </div>
               <div class="control slider-inline icon-toggles" id="imageTogglesRow">
-                <span class="control-heading control-heading--lower" aria-hidden="true"></span>
+                <!-- (Tabler "brightness-up", MIT) -->
+                <span class="control-heading control-heading--lower control-heading--icon image-toggles-icon" title="Display: alpha (transparent low end), invert, and HDR"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/><path d="M12 5v-2M17 7l1.4 -1.4M19 12h2M17 17l1.4 1.4M12 19v2M7 17l-1.4 1.4M6 12h-2M7 7l-1.4 -1.4"/></svg></span>
                 <div class="icon-toggle-group">
                 <label class="icon-toggle" id="cmapTransparentRow" title="Alpha: make the colormap's dark end transparent (opacity follows lightness), in 2D and 3D"><input type="checkbox" id="cmapTransparentToggle" aria-label="Transparent low end" /><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M18.08,17.8C17.62,17.93 17.21,18 16.85,18C15.65,18 14.84,17.12 14.43,15.35H14.38C13.39,17.26 12,18.21 10.25,18.21C8.94,18.21 7.89,17.72 7.1,16.73C6.31,15.74 5.92,14.5 5.92,13C5.92,11.25 6.37,9.85 7.26,8.76C8.15,7.67 9.36,7.12 10.89,7.12C11.71,7.12 12.45,7.35 13.09,7.8C13.73,8.26 14.22,8.9 14.56,9.73H14.6L15.31,7.33H17.87L15.73,12.65C15.97,13.89 16.22,14.74 16.5,15.19C16.74,15.64 17.08,15.87 17.5,15.87C17.74,15.87 17.93,15.83 18.1,15.76L18.08,17.8M13.82,12.56C13.61,11.43 13.27,10.55 12.81,9.95C12.36,9.34 11.81,9.04 11.18,9.04C10.36,9.04 9.7,9.41 9.21,10.14C8.72,10.88 8.5,11.79 8.5,12.86C8.5,13.84 8.69,14.65 9.12,15.31C9.54,15.97 10.11,16.29 10.82,16.29C11.42,16.29 11.97,16 12.46,15.45C12.96,14.88 13.37,14.05 13.7,12.96L13.82,12.56Z"/></svg></label>
                 <label class="icon-toggle" id="imageInvertRow" title="Invert: show dark objects as bright (phase contrast, brightfield), in 2D and 3D. Display only; segmentation still uses the original image. Remembered per image."><input type="checkbox" id="imageInvertToggle" aria-label="Invert" /><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12,19.58V19.58C10.4,19.58 8.89,18.96 7.76,17.83C6.62,16.69 6,15.19 6,13.58C6,12 6.62,10.47 7.76,9.34L12,5.1M17.66,7.93L12,2.27V2.27L6.34,7.93C3.22,11.05 3.22,16.12 6.34,19.24C7.9,20.8 9.95,21.58 12,21.58C14.05,21.58 16.1,20.8 17.66,19.24C20.78,16.12 20.78,11.05 17.66,7.93Z"/></svg></label>
@@ -90,14 +92,15 @@
             <label class="icon-toggle spin-toggle" id="spinRow" hidden title="Spin: rotate the volume continuously about the chosen axis (the axis button sets it)"><input type="checkbox" id="spinToggle" aria-label="Spin" /><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16h4v4"/><path d="M19.458 11.042c.86 -2.366 .722 -4.58 -.6 -5.9c-2.272 -2.274 -7.185 -1.045 -10.973 2.743c-3.788 3.788 -5.017 8.701 -2.744 10.974c2.227 2.226 6.987 1.093 10.74 -2.515"/></svg></label>
           </div>
           <div class="control view-dim-row">
+            <span class="control-heading control-heading--lower control-heading--icon view-dim-icon" title="Dimensions: 2D slices or the 3D volume, and how the volume is drawn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke-width="1.1" d="M12 3 20 7.5v9L12 21l-8-4.5v-9ZM4 7.5 12 12l8-4.5M12 12v9"/><path d="M4 7.5 12 12v9l-8-4.5Z" fill="currentColor" fill-opacity=".28" stroke="none"/><path stroke-width="2.4" d="M4 16.5 12 21"/><circle cx="4" cy="16.5" r="2.1" fill="currentColor" stroke="none"/></svg></span>
             <div id="viewDimToggle" class="kernel-toggle segmented-toggle proj-mode-toggle" role="group" aria-label="View">
-              <button type="button" class="kernel-option" data-view="2d" data-active="true" title="2D slices along one axis, with the slice slider" aria-label="2D slices"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M3 15.5 12 19.5 21 15.5"/><path d="M3 11.5 12 15.5 21 11.5"/><path d="M12 3.5 21 7.5 12 11.5 3 7.5Z"/></svg></button>
+              <button type="button" class="kernel-option" data-view="2d" data-active="true" title="2D slices along one axis, with the slice slider" aria-label="2D slices"><svg class="seg-icon slice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 3 20 7.5 12 12 4 7.5Z"/><path d="M4 12 12 16.5 20 12M4 16.5 12 21 20 16.5"/></svg></button>
               <button type="button" class="kernel-option" data-view="3d" title="3D volume rendering (drag to rotate)" aria-label="3D volume"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 7.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg></button>
             </div>
-            <div class="view-mode-row" id="sliceAxisRow">
-              <button type="button" class="view-mode-btn is-active" data-axis="0">Z</button>
-              <button type="button" class="view-mode-btn" data-axis="1">Y</button>
-              <button type="button" class="view-mode-btn" data-axis="2">X</button>
+            <div class="kernel-toggle segmented-toggle view-axis-toggle" id="sliceAxisRow" role="group" aria-label="Slice axis">
+              <button type="button" class="kernel-option is-active" data-axis="0" data-active="true" title="Slice along Z (Y-X planes)"><span>Z</span></button>
+              <button type="button" class="kernel-option" data-axis="1" title="Slice along Y (Z-X planes)"><span>Y</span></button>
+              <button type="button" class="kernel-option" data-axis="2" title="Slice along X (Z-Y planes)"><span>X</span></button>
             </div>
             <div class="view-proj" id="projModeRow" hidden>
               <div class="dropdown dropdown--compact" data-dropdown-id="projModeSelect" data-option-tooltips="true">
@@ -247,6 +250,7 @@
           <div class="panel-body">
             <div class="tool-options tool-options--brush" data-tool="draw,erase">
               <div class="control brush-options-row">
+                <span class="control-heading control-heading--lower control-heading--icon brush-row-icon" title="Brush: 2D or 3D, and snap to the pixel grid"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v19M2.5 12h19" stroke-opacity="0.6"/></svg></span>
                 <div class="kernel-toggle segmented-toggle brush-dim-toggle" id="brushDimRow" role="group" aria-label="Brush dimension" hidden>
                   <button type="button" class="kernel-option" data-brush="2" data-active="true" title="2D brush: paint in the current slice only" aria-label="2D brush"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/></svg></button>
                   <button type="button" class="kernel-option" data-brush="3" title="3D brush: paint a ball through neighboring slices (3D data)" aria-label="3D brush"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8"/><ellipse cx="12" cy="12" rx="8" ry="3" stroke-opacity="0.75"/><ellipse cx="12" cy="12" rx="3" ry="8" stroke-opacity="0.75"/></svg></button>
@@ -344,14 +348,23 @@
             <div class="cmap-preview-section" id="cmapPreviewSection">
               <div class="cmap-preview-pill" id="cmapPreviewPill"></div>
             </div>
-            <!-- Ncolor subsection -->
-            <div class="subsection" id="ncolorSubsection">
-              <div class="subsection-header">
-                <span class="control-heading control-heading--lower">ncolor</span>
-                <label class="toggle toggle-left" title="Enable N-color mask display">
-                  <input type="checkbox" id="autoNColorToggle" checked />
-                  <span class="toggle-switch"></span>
-                </label>
+            <!-- Label coloring: one three-way switch (N-color, shuffled, sequential) with
+                 clear in unit 5. Below it, what that mode needs: the N-color swatches, or
+                 the shuffle seed. The two checkboxes stay as the state the app reads. -->
+            <div class="subsection" id="ncolorSubsection" data-mode="ncolor">
+              <input type="checkbox" id="autoNColorToggle" checked hidden />
+              <input type="checkbox" id="labelShuffleToggle" checked hidden />
+              <div class="control label-mode-row">
+                <span class="control-heading control-heading--lower control-heading--icon label-row-icon" title="Label coloring: how label numbers map to colors"><!-- label numbers, each with an arrow to its color --><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><text x="3.8" y="7" font-size="8.6" font-family="system-ui, -apple-system, Helvetica, sans-serif" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none">1</text><path d="M7 7H9.4"/><path d="M9.4 4.8 11.8 7 9.4 9.2Z" fill="currentColor"/><rect x="13" y="3" width="8" height="8" rx="2" fill="currentColor" stroke="none"/><text x="3.8" y="17" font-size="8.6" font-family="system-ui, -apple-system, Helvetica, sans-serif" font-weight="700" text-anchor="middle" dominant-baseline="central" fill="currentColor" stroke="none">2</text><path d="M7 17H9.4"/><path d="M9.4 14.8 11.8 17 9.4 19.2Z" fill="currentColor"/><rect x="13" y="13" width="8" height="8" rx="2" fill="currentColor" fill-opacity="0.6" stroke="none"/></svg></span>
+                <div class="kernel-toggle segmented-toggle label-mode-toggle" id="labelColorMode" role="group" aria-label="Label coloring">
+                  <button type="button" class="kernel-option is-active" data-mode="ncolor" data-active="true" title="N-color: a few colors, no two touching cells alike (N)" aria-label="N-color"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><clipPath id="labelNcolorClip"><rect x="3" y="3" width="18" height="18" rx="3"/></clipPath><g clip-path="url(#labelNcolorClip)" stroke="none"><path d="M12 3H3V17.2L12 12.4Z" fill="currentColor" fill-opacity="0.62"/><path d="M12 3H21V17.2L12 12.4Z" fill="currentColor" fill-opacity="0.38"/><path d="M3 17.2 12 12.4 21 17.2V21H3Z" fill="currentColor" fill-opacity="0.18"/></g><rect x="8.00" y="8.00" width="8" height="8" rx="2" fill="currentColor" stroke="none"/></svg></button>
+                  <button type="button" class="kernel-option" data-mode="shuffle" title="Shuffled: the colormap's colors in a random order, set by the seed" aria-label="Shuffled"><!-- two swatches trading places --><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="8" height="8" rx="2" fill="currentColor" stroke="none"/><rect x="13" y="13" width="8" height="8" rx="2" fill="currentColor" fill-opacity="0.6" stroke="none"/><g opacity=".6"><path d="M11.6 5H14A4 4 0 0 1 18 9V9.6"/><path d="M15.8 9.6H20.2L18 11.9Z" fill="currentColor"/></g><path d="M12.4 19H10A4 4 0 0 1 6 15V14.4"/><path d="M3.8 14.4H8.2L6 12.1Z" fill="currentColor"/></svg></button>
+                  <button type="button" class="kernel-option" data-mode="sequential" title="Sequential: the colormap's colors in label order" aria-label="Sequential"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 5.5V14.2"/><path d="M4.8 14.2H9.2L7 17.2Z" fill="currentColor"/><path d="M17 3a2 2 0 0 1 2 2v3a2 2 0 1 1 -4 0v-3a2 2 0 0 1 2 -2z"/><path d="M17 16m-2 0a2 2 0 1 0 4 0a2 2 0 1 0 -4 0"/><path d="M19 16v3a2 2 0 0 1 -2 2h-1.5"/></svg></button>
+                </div>
+                <div class="kernel-toggle segmented-toggle view-actions-toggle label-clear-toggle" role="group" aria-label="Clear masks">
+                  <!-- (Tabler "trash", MIT) -->
+                  <button type="button" class="kernel-option" id="labelClearButton" title="Clear all masks (Cmd/Ctrl-click skips the confirm)" aria-label="Clear all masks"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7l16 0"/><path d="M10 11l0 6"/><path d="M14 11l0 6"/><path d="M5 7l1 12a2 2 0 0 0 2 2h8a2 2 0 0 0 2 -2l1 -12"/><path d="M9 7v-3a1 1 0 0 1 1 -1h4a1 1 0 0 1 1 1v3"/></svg></button>
+                </div>
               </div>
               <div class="ncolor-on">
                 <div class="ncolor-row">
@@ -368,20 +381,12 @@
                   </div>
                 </div>
               </div>
-              <!-- Instance mode controls (shown when Ncolor is off) -->
-              <div class="ncolor-off">
-                <div class="control slider-inline">
-                  <span class="control-heading control-heading--lower">shuffle</span>
-                  <label class="toggle toggle-left" title="Shuffle label colors">
-                    <input type="checkbox" id="labelShuffleToggle" checked />
-                    <span class="toggle-switch"></span>
-                  </label>
-                </div>
-                <div class="control slider-inline">
-                  <span class="control-heading control-heading--lower">seed</span>
-                  <div class="number-field" data-number-id="labelShuffleSeed">
-                    <input type="number" id="labelShuffleSeed" step="1" value="0" />
-                  </div>
+              <!-- the shuffle seed: shown only in shuffled mode -->
+              <div class="control label-seed-row">
+                <!-- the seed: a sprouting die with a number sign -->
+                <span class="control-heading control-heading--lower control-heading--icon label-row-icon" title="Shuffle seed: which random order"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4.5" y="8.5" width="13" height="13" rx="2.4"/><path stroke-width="1.4" d="M9.77 11.96 9.01 18.04M12.99 11.96 12.23 18.04M7.77 13.86H14.42M7.58 16.14H14.23"/><path d="M11 8.5V4.9"/><path d="M11 5.9C9.6 5.9 8 5.0 7.5 2.9000000000000004 9.6 2.9000000000000004 10.8 4.2 11 5.9Z" fill="currentColor"/><path d="M11 4.9C11.3 3.0 12.8 1.5999999999999996 15 1.5999999999999996 14.6 3.8 13 4.9 11 4.9Z"/></svg></span>
+                <div class="number-field" data-number-id="labelShuffleSeed">
+                  <input type="number" id="labelShuffleSeed" step="1" value="0" aria-label="Shuffle seed" />
                 </div>
               </div>
             </div>

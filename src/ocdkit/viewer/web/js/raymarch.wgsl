@@ -98,6 +98,18 @@ fn hsv(h : f32, s : f32, v : f32) -> vec3<f32> {
 // Colormap color (rgb) and alpha (a). Alpha is 1 unless the transparent-low-end
 // option is on, in which case it follows the colormap's lightness, so dark values
 // fade out instead of drawing as black (and, in EA, stop dimming what's behind).
+// A pixel's image color (premultiplied) and opacity from its value v (0..1, after
+// the window and gamma). On the dark backdrop the colormap at v glows over black
+// (its dark end adds nothing). On a light backdrop (u.boxMin.w = 1, the light
+// theme) the colormap is reversed and laid over the backdrop with opacity v: dense,
+// bright material comes out dark and opaque, empty space stays clear. Invert is a
+// different thing (it flips the data: which values are the signal).
+fn imagePixel(v : f32) -> vec4<f32> {
+  let c4 = lutRGBA(v);
+  if (u.boxMin.w > 0.5) { let a = v * c4.a; return vec4<f32>(lutRGBA(1.0 - v).rgb * a, a); }
+  return vec4<f32>(c4.rgb * c4.a, v * c4.a);
+}
+
 fn lutRGBA(v : f32) -> vec4<f32> {
   let f = clamp(v, 0.0, 1.0) * 255.0;
   let i0 = i32(floor(f));
@@ -220,14 +232,14 @@ fn fs(in : VOut) -> @location(0) vec4<f32> {
         if (vox.z < 0.0 || vox.z >= res.z) { break; }
       }
     }
-    if (mode == 1) { let v = pow(clamp((imgMip - u.win.x) * u.win.y, 0.0, 1.0), gamma); let c4 = lutRGBA(v); imgA = v * c4.a; imgPC = c4.rgb * c4.a; }
-    else if (mode == 2) { let m = pow(clamp((imgSum / max(imgCnt, 1.0) - u.win.x) * u.win.y, 0.0, 1.0), gamma); let c4 = lutRGBA(m); imgA = m * c4.a; imgPC = c4.rgb * c4.a; }
+    if (mode == 1) { let px = imagePixel(pow(clamp((imgMip - u.win.x) * u.win.y, 0.0, 1.0), gamma)); imgA = px.a; imgPC = px.rgb; }
+    else if (mode == 2) { let px = imagePixel(pow(clamp((imgSum / max(imgCnt, 1.0) - u.win.x) * u.win.y, 0.0, 1.0), gamma)); imgA = px.a; imgPC = px.rgb; }
     else {                                                    // EA / MIDA: then window, gamma, colormap (a LUT)
       var raw = imgAcc.x;                                      // MIDA: the accumulated light
       if (mode == 0) { raw = 1.0 - exp(-u.win.z * imgAcc.x); }
       let v = pow(clamp((raw - u.win.x) * u.win.y, 0.0, 1.0), gamma);
-      let c4 = lutRGBA(v);
-      imgA = v * c4.a; imgPC = c4.rgb * c4.a;
+      let px = imagePixel(v);
+      imgA = px.a; imgPC = px.rgb;
     }
   }
 

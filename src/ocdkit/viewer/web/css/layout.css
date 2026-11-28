@@ -1,5 +1,7 @@
 :root {
   --sidebar-width: 260px;
+  /* the backdrop behind the image (2D and 3D both draw over it) */
+  --viewer-bg: #111;
   /* the left panel's grid unit (ui-utils.js normalizeLabelWidths): each row is
      five of them, the panel sizes itself to fit */
   --grid-unit: 35px;
@@ -65,8 +67,13 @@ html.accent-live {
 /* Light theme overrides */
 
 @media (prefers-color-scheme: light) {
-  :root {
+  :root:not([data-theme="dark"]) {
     color-scheme: light;
+    --viewer-bg: #e8e8e8;
+    /* tracks (sliders, switches, button trays): a 15% white track vanishes on a
+       light panel, so a light gray one with a visible edge */
+    --slider-track-bg: rgba(0, 0, 0, 0.07);
+    --slider-track-border: rgba(0, 0, 0, 0.14);
     --panel-text-color: #1a1a1a;
     --control-surface: rgba(245, 245, 245, 0.88);
     --panel-surface: rgba(245, 245, 245, 0.88);
@@ -78,6 +85,25 @@ html.accent-live {
     --accent-hover: #c49500;
     --histogram-window-color: rgba(128, 128, 128, 0.1);
   }
+}
+/* (the same, when the light theme is chosen with the theme toggle) */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --viewer-bg: #e8e8e8;
+  /* tracks (sliders, switches, button trays): a 15% white track vanishes on a
+     light panel, so a light gray one with a visible edge */
+  --slider-track-bg: rgba(0, 0, 0, 0.07);
+  --slider-track-border: rgba(0, 0, 0, 0.14);
+  --panel-text-color: #1a1a1a;
+  --control-surface: rgba(245, 245, 245, 0.88);
+  --panel-surface: rgba(245, 245, 245, 0.88);
+  --control-input-surface: rgba(255, 255, 255, 0.54);
+  --control-input-hover-surface: rgba(255, 255, 255, 0.76);
+  --control-hover-surface: rgba(228, 228, 228, 0.96);
+  --control-border: rgba(0, 0, 0, 0.16);
+  --panel-border: rgba(0, 0, 0, 0.16);
+  --accent-hover: #c49500;
+  --histogram-window-color: rgba(128, 128, 128, 0.1);
 }
 
 * {
@@ -135,7 +161,7 @@ html[data-ui="desktop"] body {
   left: 0;
   bottom: 0;
   right: 0;
-  background: #111;
+  background: var(--viewer-bg, #111);
   overflow: hidden;
   z-index: 0;
   touch-action: none;
@@ -230,60 +256,89 @@ html[data-ui="desktop"] body {
 }
 
 @media (prefers-color-scheme: light) {
-
-  .tool-panel-heading {
+  :where(:root:not([data-theme="dark"])) .tool-panel-heading {
     color: rgba(0, 0, 0, 0.62);
     opacity: 1;
   }
-
-  .tool-stop {
+  :where(:root:not([data-theme="dark"])) .tool-stop {
     border-color: rgba(0, 0, 0, 0.12);
     background: rgba(0, 0, 0, 0.08);
     color: #1a1a1a;
   }
-
-  .tool-stop[data-active="true"] {
+  :where(:root:not([data-theme="dark"])) .tool-stop[data-active="true"] {
     background: rgba(216, 162, 0, 0.24);
   }
-
-  #fpsDisplay {
+  :where(:root:not([data-theme="dark"])) #fpsDisplay {
     background: rgba(255, 255, 255, 0.65);
     color: #1a1a1a;
   }
-
-  button {
+  :where(:root:not([data-theme="dark"])) button {
     background: var(--accent-color);
     color: #1a1a1a;
   }
-
-  .hint {
+  :where(:root:not([data-theme="dark"])) .hint {
     color: rgba(0, 0, 0, 0.55);
   }
-
-
-
-
-
-  .number-field {
+  :where(:root:not([data-theme="dark"])) .number-field {
     background: var(--control-surface);
     border: none;
     box-shadow: none;
   }
-
-  .number-field input[type='number'] {
+  :where(:root:not([data-theme="dark"])) .number-field input[type='number'] {
     color: var(--panel-text-color);
   }
-  .toggle-switch {
+  :where(:root:not([data-theme="dark"])) .toggle-switch {
     background: rgba(0, 0, 0, 0.12);
     border-color: rgba(0, 0, 0, 0.2);
   }
-
-  .toggle input:checked + .toggle-switch {
+  :where(:root:not([data-theme="dark"])) .toggle input:checked + .toggle-switch {
     background: var(--accent-color);
     border-color: var(--accent-color);
   }
-
-  .toggle input:checked + .toggle-switch::after {
+  :where(:root:not([data-theme="dark"])) .toggle input:checked + .toggle-switch::after {
     background: #1a1a1a;
   }
+}
+/* (the same, when the light theme is chosen with the theme toggle) */
+:where(:root[data-theme="light"]) .tool-panel-heading {
+  color: rgba(0, 0, 0, 0.62);
+  opacity: 1;
+}
+:where(:root[data-theme="light"]) .tool-stop {
+  border-color: rgba(0, 0, 0, 0.12);
+  background: rgba(0, 0, 0, 0.08);
+  color: #1a1a1a;
+}
+:where(:root[data-theme="light"]) .tool-stop[data-active="true"] {
+  background: rgba(216, 162, 0, 0.24);
+}
+:where(:root[data-theme="light"]) #fpsDisplay {
+  background: rgba(255, 255, 255, 0.65);
+  color: #1a1a1a;
+}
+:where(:root[data-theme="light"]) button {
+  background: var(--accent-color);
+  color: #1a1a1a;
+}
+:where(:root[data-theme="light"]) .hint {
+  color: rgba(0, 0, 0, 0.55);
+}
+:where(:root[data-theme="light"]) .number-field {
+  background: var(--control-surface);
+  border: none;
+  box-shadow: none;
+}
+:where(:root[data-theme="light"]) .number-field input[type='number'] {
+  color: var(--panel-text-color);
+}
+:where(:root[data-theme="light"]) .toggle-switch {
+  background: rgba(0, 0, 0, 0.12);
+  border-color: rgba(0, 0, 0, 0.2);
+}
+:where(:root[data-theme="light"]) .toggle input:checked + .toggle-switch {
+  background: var(--accent-color);
+  border-color: var(--accent-color);
+}
+:where(:root[data-theme="light"]) .toggle input:checked + .toggle-switch::after {
+  background: #1a1a1a;
 }

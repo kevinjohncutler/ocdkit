@@ -23,7 +23,7 @@
     supported: function () { return supported; }, isActive: function () { return this.active; } };
   window.OcdHdr = api;
   if (!supported) {
-    api.setImage = api.setColormap = api.setRange = api.setGamma = api.setInvert = api.draw = api.setVisible = function () {};
+    api.setImage = api.setColormap = api.setRange = api.setGamma = api.setInvert = api.draw = api.setVisible = api.setOnLight = function () {};
     api.setActive = function () {};
     return;
   }
@@ -59,6 +59,7 @@
     if (pending.gamma != null) api.setGamma(pending.gamma);
     if (pending.invert) api.setInvert(true);
     if (pending.transparent) api.setTransparent(true);
+    if (pending.onLight) api.setOnLight(true);
     if (pending.matrix) api.draw(pending.matrix);
   })().catch(function (e) { console.warn('[OcdHdr] init failed:', e); });
 
@@ -112,6 +113,12 @@
     this.transparent = !!on;
     if (!ready) { pending.transparent = !!on; return; }
     if (renderer.setTransparent) renderer.setTransparent(!!on);
+  };
+  // A light backdrop (the light theme): reversed colormap, opacity from the value.
+  api.setOnLight = function (on) {
+    this.onLight = !!on;
+    if (!ready) { pending.onLight = !!on; return; }
+    if (renderer.setOnLight) renderer.setOnLight(!!on);
   };
   // The image hidden (the panel's eye): the layer stays live, just not shown.
   api.visible = true;

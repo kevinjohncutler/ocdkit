@@ -378,7 +378,7 @@
   height: var(--slider-track-height);
   /* Extra right padding reserves room for the absolutely-positioned chevron so
      the label truncates before it instead of running underneath. */
-  padding: 0 24px 0 12px;
+  padding: 0 24px 0 var(--dropdown-text-inset, 12px);
   border-radius: var(--slider-track-radius);
   color: var(--accent-ink, #161616);
   /* Transparent so ::before accent/gradient shows through clearly */
@@ -505,8 +505,11 @@
   margin-top: calc(-1 * var(--slider-track-height) + 1px);
 }
 
+/* The open menu lines up with the collapsed pill: no inset, so the options
+   (1 px inside the menu's border, like the pill's accent fill) start their
+   text at the same x as the toggle's label (--dropdown-text-inset) */
 .dropdown[data-open='true'] .dropdown-menu {
-  padding: 6px;
+  padding: 0;
   overflow: visible;
   pointer-events: auto;
 }
@@ -515,7 +518,7 @@
   height: var(--slider-track-height);
   display: flex;
   align-items: center;
-  padding: 0 14px;
+  padding: 0 14px 0 calc(var(--dropdown-text-inset, 12px) - 1px);   /* (1 px: the menu's border) */
   border-radius: var(--slider-track-radius);
   font-size: 0.9rem;
   color: var(--panel-text-color);
@@ -841,7 +844,7 @@ button:not(:disabled):hover {
 .hint {
   margin-top: auto;
   font-size: 0.8rem;
-  color: rgba(255, 255, 255, 0.65);
+  color: color-mix(in srgb, var(--panel-text-color) 65%, transparent);   /* (follows the theme) */
   line-height: 1.35;
 }
 
@@ -1382,12 +1385,25 @@ button:not(:disabled):hover {
   gap: 12px;
 }
 
-.system-label {
+.system-icon {
+  /* Bare static indicator (no pill background). */
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
   color: var(--panel-text-color);
-  opacity: 0.75;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  font-size: 0.72rem;
+  opacity: 0.85;
+}
+.system-icon svg {
+  width: 17px;
+  height: 17px;
+  display: block;
+}
+/* GPU state shown by the icon: dimmed when absent or unusable by torch. */
+.system-icon[data-state='off'] {
+  opacity: 0.38;
+}
+.system-icon[data-state='ok'] {
+  opacity: 1;
 }
 
 .system-value {
@@ -1404,32 +1420,6 @@ button:not(:disabled):hover {
   word-break: break-word;
   min-width: 0;
   flex: 1 1 auto;
-}
-
-/* Inline status indicator — checkmark sits next to the row's label
-   (e.g. "GPU ✔"). Drives off `data-state` on any ancestor so the same
-   mark element can be placed in the label or the value depending on the
-   row's design. */
-.system-status-mark {
-  display: inline-block;
-  margin-left: 4px;
-  line-height: 1;
-}
-.system-status-mark::before {
-  content: '';
-  display: inline-block;
-  font-weight: 700;
-  font-size: 1em;
-  line-height: 1;
-}
-[data-state='ok'] .system-status-mark::before {
-  content: '✔';
-  color: var(--accent-color);
-}
-[data-state='off'] .system-status-mark::before {
-  content: '—';
-  color: var(--panel-text-color);
-  opacity: 0.45;
 }
 
 #systemInfoPanel .toggle {
@@ -1577,7 +1567,9 @@ button:not(:disabled):hover {
 /* the Image header: the view actions take units 2 to 4 (one unit each), the
    eye (hide the image) unit 5 */
 /* the Image header: Home in unit 2, the eye (hide the image) in unit 5 */
-.panel-header--image { grid-template-columns: var(--panel-label-column) var(--unit, 35px) 1fr !important; }
+/* (Home and the theme toggle share one pill over units 2 and 3, like the View
+   pane's rotate pair and the 2D / 3D toggle below them) */
+.panel-header--image { grid-template-columns: var(--panel-label-column) calc(2 * var(--unit, 35px) - 3px) 1fr !important; }
 .panel-header--image > .view-actions-toggle { width: 100%; }
 .panel-header--image > .view-actions-toggle > .kernel-option { flex: 1 1 0; min-width: 0; }
 .panel-header--image > .image-hide-toggle { height: var(--slider-track-height); justify-self: end; width: calc(var(--unit, 35px) - 10px); }
@@ -2133,13 +2125,15 @@ button:not(:disabled):hover {
   box-sizing: border-box;
 }
 
-.ncolor-swatch::before {
-  content: '';
-  width: 100%;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--swatch-color, transparent);
+/* the color fills the swatch inside its border (padding box), so the fill's
+   corners follow the border's inner radius exactly, with no gap at the corners */
+#ncolorSwatches .ncolor-swatch,
+#ncolorSwatches .ncolor-swatch:hover,
+#ncolorSwatches .ncolor-swatch:active {   /* (hover keeps the color; the border shows the hover) */
+  background: var(--swatch-color, var(--panel-surface));
+  background-clip: padding-box;
 }
+#ncolorSwatches .ncolor-swatch:hover { border-color: var(--accent-color); }
 
 .ncolor-swatch input[type='color'] {
   position: absolute;
@@ -2306,6 +2300,29 @@ button:not(:disabled):hover {
 #ncolorSubsection.ncolor-active .ncolor-off {
   display: none;
 }
+
+/* Label coloring row: its icon in unit 1, the three-way mode switch (N-color,
+   shuffled, sequential) in units 2-4, clear in unit 5. The seed row below shows
+   only in shuffled mode (data-mode on the subsection, set by app.js). */
+.label-mode-row, .label-seed-row { flex-direction: row; align-items: center; gap: 0; }
+.label-mode-row > .label-row-icon, .label-seed-row > .label-row-icon {
+  flex: 0 0 var(--unit, 35px); min-width: 0; margin: 0; height: var(--slider-track-height);
+  display: flex; align-items: center; justify-content: center;
+}
+.label-row-icon > svg { width: 20px; height: 20px; display: block; }
+.label-mode-row > .label-mode-toggle { flex: 0 0 calc(3 * var(--unit, 35px) - 3px); width: auto; }
+.label-mode-toggle > .kernel-option { flex: 1 1 0; min-width: 0; padding: 0; }
+.label-mode-toggle > .kernel-option > .seg-icon { width: 18px; height: 18px; }
+.label-mode-row > .label-clear-toggle { flex: 0 0 calc(var(--unit, 35px) - 3px); width: auto; margin-left: auto; }
+.label-clear-toggle .kernel-option .seg-icon { width: 16px; height: 16px; }
+/* clear is destructive: red, not the accent, on hover */
+.label-clear-toggle .kernel-option:hover::before { background: #e5484d; }
+.label-clear-toggle .kernel-option:hover { color: #fff; }
+.label-seed-row > .number-field { flex: 0 0 calc(2 * var(--unit, 35px) - 3px); min-width: 0; }
+#ncolorSubsection .label-seed-row { display: none; margin-top: 8px; }
+#ncolorSubsection[data-mode='shuffle'] .label-seed-row { display: flex; }
+#ncolorSubsection.ncolor-active .ncolor-on { margin-top: 8px; }
+#ncolorSubsection[data-mode='shuffle'] .ncolor-on, #ncolorSubsection[data-mode='sequential'] .ncolor-on { display: none; }
 
 /* Image colormap section - no extra gap, parent handles spacing */
 .image-cmap-section {
@@ -2590,15 +2607,18 @@ button:not(:disabled):hover {
 /* icon segments (2D / 3D view, 2D / 3D brush) */
 .kernel-option > .seg-icon { position: relative; z-index: 1; width: 20px; height: 20px; display: block; margin: 0 auto; }
 /* brush options: the 2D / 3D brush segments and the snap button share a row */
-.brush-options-row { flex-direction: row; align-items: center; gap: 6px; }
-.brush-options-row .brush-dim-toggle { flex: 0 0 calc(2 * var(--unit, 54px)); width: auto; }
+/* the brush row on the panel grid: its icon in unit 1, the 2D / 3D toggle in
+   units 2 and 3, the snap button in units 4 and 5 (6 px apart) */
+.brush-options-row { flex-direction: row; align-items: center; gap: 0; }
+.brush-options-row > .brush-row-icon { flex: 0 0 var(--unit, 35px); display: flex; justify-content: center; }
+.brush-options-row .brush-dim-toggle { flex: 0 0 calc(2 * var(--unit, 35px) - 3px); width: auto; }
 /* two-way toggles split exactly in half (the label column lines up with the split) */
 #viewDimToggle > .kernel-option, .brush-dim-toggle > .kernel-option { flex: 1 1 0; min-width: 0; }
 /* (the brush toggle's buttons had 14 px side padding, which squeezed a 20 px icon
    once the segments narrowed to the title column) */
 .brush-dim-toggle > .kernel-option { padding-left: 4px; padding-right: 4px; }
 .brush-options-row .brush-dim-toggle[hidden] { display: none; }
-.brush-options-row .icon-toggle { flex: 1 1 auto; }
+.brush-options-row .icon-toggle { flex: 0 0 calc(2 * var(--unit, 35px) - 3px); margin-left: auto; }
 .brush-options-row .icon-toggle > svg { width: 18px; height: 18px; }
 /* row labels keep their width (normalizeLabelWidths sets one width per panel) */
 .slider-inline > .control-heading--lower, .label-style-row > .control-heading--lower { flex-shrink: 0; }
@@ -2611,10 +2631,20 @@ button:not(:disabled):hover {
 .icon-toggle-group #hdrToggleChip { flex: 1 1 auto; }
 /* view row: the 2D / 3D toggle on the left half; the axis buttons (2D) or the
    projection dropdown (3D) on the right */
-.view-dim-row { flex-direction: row; align-items: center; gap: 6px; }
-.view-dim-row > #viewDimToggle { flex: 0 0 calc(2 * var(--unit, 54px)); width: auto; }
-.view-dim-row > .view-mode-row, .view-dim-row > .view-proj { flex: 1 1 0; min-width: 0; }
-.view-dim-row > .view-mode-row > .view-mode-btn { flex: 1; }
+.view-dim-row { flex-direction: row; align-items: center; gap: 0; }
+/* on the panel grid, like the brush row: the icon in unit 1, the slices / 3D
+   toggle in units 2 and 3, the axis buttons (2D) or the projection dropdown (3D)
+   in units 4 and 5 (6 px apart) */
+.view-dim-row > .view-dim-icon { flex: 0 0 var(--unit, 35px); height: var(--slider-track-height); display: flex; align-items: center; justify-content: center; }
+.view-dim-row > #viewDimToggle { flex: 0 0 calc(2 * var(--unit, 35px) - 3px); width: auto; }
+.view-dim-row > .view-axis-toggle, .view-dim-row > .view-proj { flex: 0 0 calc(2 * var(--unit, 35px) - 3px); min-width: 0; margin-left: auto; }
+/* the slice axis: one three-way toggle (Z / Y / X) */
+.view-dim-row > .view-axis-toggle { width: auto; }
+.view-axis-toggle > .kernel-option { flex: 1 1 0; min-width: 0; padding: 0; font-size: 0.8rem; }
+.view-axis-toggle > .kernel-option > span { position: relative; }
+.view-axis-toggle[hidden] { display: none; }
+/* (two units hold the longest short name, "Mean" / "MIDA", beside the indicator) */
+.view-dim-row > .view-proj .dropdown { --dropdown-text-inset: 8px; }
 .view-proj { display: flex; }
 .view-proj[hidden] { display: none; }
 /* a wide icon toggle (self dimming): icon and text, spanning the track's extent */
@@ -2729,5 +2759,30 @@ button:not(:disabled):hover {
    the accent, its text / icon takes the accent's ink, as when selected. */
 .segmented-toggle .kernel-option:hover,
 .icon-toggle:hover { color: var(--accent-ink, #161616); }
+/* Hover consistency for single toggle chips (alpha, invert, HDR, snap, hide, spin, self dimming).
+   An off chip already lit up on hover, but the "on" rule (:has(input:checked)::before) is declared
+   earlier with equal specificity and then loses to nothing, so an ON chip showed no hover at all.
+   Mirror the segmented toggle: hovering an active chip lightens the accent to --accent-hover, so it
+   still reads as on. Disabled or suspended chips (#hdrToggleChip.is-suspended) never light up.
+   --accent-hover is defined per theme in layout.css, so this holds in dark and light. */
+.icon-toggle:has(input:checked:not(:disabled)):hover::before { background: var(--accent-hover); }
+.icon-toggle:has(input:disabled) { cursor: default; }
+.icon-toggle:has(input:disabled):hover::before { background: transparent; }
+.icon-toggle:has(input:disabled:checked):hover::before { background: var(--accent-color); }
+#hdrToggleChip.is-suspended:hover::before { background: transparent; }
+#hdrToggleChip.is-suspended:hover { color: var(--panel-text-color); }
+/* the active tool (Draw, Fill, ...) is an "on" option too: its fill (::before) kept the plain accent
+   on hover, so only a faint ring changed. Lighten it like a hovered active segmented option. */
+.tool-toggle .kernel-option[data-active='true']:hover::before { background: var(--accent-hover); }
 /* the spin-axis button: the accent on hover, like the folder headings' indicator */
 .control-heading.spin-axis-button:hover { background: none; color: var(--accent-color); }
+
+/* the light / dark theme toggle: in the Image header, Home's pill partner */
+.view-actions-toggle .theme-toggle-button svg { position: relative; z-index: 1; width: var(--view-icon-size, 16px); height: var(--view-icon-size, 16px); display: block; }   /* (above the hover pill, like Home's icon) */
+
+/* HDR on the light theme: suspended (hdr_ui.js), so the chip reads as off and
+   unavailable while the switch keeps the choice for the dark theme */
+#hdrToggleChip.is-suspended { opacity: 0.4; cursor: default; }
+#hdrToggleChip.is-suspended::before { background: transparent; }
+#hdrToggleChip.is-suspended { color: var(--panel-text-color); }
+

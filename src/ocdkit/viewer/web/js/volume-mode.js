@@ -18,8 +18,12 @@
 
     const panel = document.getElementById("viewModePanel");
     const sliceBar = document.getElementById("sliceBar");
-    const slider = document.getElementById("sliceSlider");
-    const sliceLabel = document.getElementById("sliceLabel");
+    // the scrubber is a panel pill slider (ui-utils registerSlider), which takes
+    // its range input out of the DOM: get it from the registry. The handle is the
+    // number field (1-based slice) with its " / depth" suffix.
+    const slider = (window.ViewerUI && ViewerUI.getSliderInputs && (ViewerUI.getSliderInputs("sliceSlider") || [])[0])
+      || document.getElementById("sliceSlider");
+    const sliceInput = document.getElementById("sliceInput");
     const vcanvas = document.getElementById("volumeViewer");
     const canvas2d = document.getElementById("canvas");
     const brush = document.getElementById("brushPreview");
@@ -62,6 +66,20 @@
     const btn3d = panel.querySelector('[data-view="3d"]');
     const projRow = document.getElementById("projModeRow");
     const axisRow = document.getElementById("sliceAxisRow");
+    // The 2D button's slices turn with the slice axis, drawn on the 3D button's
+    // isometric cube (vertices T 12,3  R 20,7.5  C 12,12  L 4,7.5  BL 4,16.5
+    // B 12,21  BR 20,16.5): the nearest plane whole, the two behind it by their
+    // visible edges. Z: horizontal planes (the cube's top); Y: planes like its
+    // left face; X: planes like its right face.
+    const SLICE_ICONS = [
+      '<path d="M12 3 20 7.5 12 12 4 7.5Z"/><path d="M4 12 12 16.5 20 12M4 16.5 12 21 20 16.5"/>',
+      '<path d="M4 7.5 12 12v9l-8-4.5Z"/><path d="M8 5.25 16 9.75v9M12 3 20 7.5v9"/>',
+      '<path d="M12 12 20 7.5v9L12 21Z"/><path d="M16 5.25 8 9.75v9M12 3 4 7.5v9"/>',
+    ];
+    function paintSliceIcon(a) {
+      const svg = btn2d && btn2d.querySelector("svg.slice-icon");
+      if (svg && SLICE_ICONS[a]) svg.innerHTML = SLICE_ICONS[a];
+    }
     const loadMasksBtn = document.getElementById("loadMasksButton");
 
     panel.hidden = false;
@@ -214,7 +232,14 @@
     slider.max = String(Math.max(0, depthOf(curAxis) - 1));
     slider.value = String(slice);
     function paintLabel() {
-      sliceLabel.textContent = AXES[curAxis] + " " + (slice + 1) + " / " + depthOf(curAxis);
+      const dep = depthOf(curAxis);
+      if (sliceInput) {
+        sliceInput.max = String(dep);
+        sliceInput.value = String(slice + 1);
+        sliceInput.dataset.suffix = " / " + dep;
+        sliceInput.setAttribute("aria-label", AXES[curAxis] + " slice (of " + dep + ")");
+      }
+      if (window.ViewerUI && ViewerUI.refreshSlider) ViewerUI.refreshSlider("sliceSlider");
     }
     paintLabel();
 
@@ -243,7 +268,17 @@
     // reload the mask whenever the 2D image (re)loads (axis switch). Skipped during
     // the initial restore, which loads image+mask together in lockstep.
     let _restoring = true;
-    window.__onViewerImageReady = function () { if (!_restoring && hasMask) updateMaskSlice(slice); };
+    // After an axis switch the slice has new dimensions, and the per-name saved
+    // state can carry the old axis's pan and zoom: re-home (fit and center) once
+    // the new image is in.
+    let rehomeOnReady = false;
+    window.__onViewerImageReady = function () {
+      if (!_restoring && hasMask) updateMaskSlice(slice);
+      if (rehomeOnReady) {
+        rehomeOnReady = false;
+        if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
+      }
+    };
 
     // Edits persist via __onViewerStroke (which writes LABELS to the volume).
     // maskValues holds group IDs, so we must NOT post it back as labels.
@@ -288,6 +323,16 @@
       }
     }
     slider.addEventListener("input", () => showSlice(parseInt(slider.value, 10)));
+    if (sliceInput) {
+      // typed in the handle (1-based)
+      sliceInput.addEventListener("change", () => {
+        const v = parseInt(sliceInput.value, 10);
+        if (Number.isFinite(v)) showSlice(v - 1); else paintLabel();
+      });
+      if (window.ViewerUI && ViewerUI.attachNumberInputStepper) {
+        ViewerUI.attachNumberInputStepper(sliceInput, (d) => showSlice(slice + (d > 0 ? 1 : -1)));
+      }
+    }
 
     // ── 2D / 3D brush ────────────────────────────────────────────────────────
     // 2D brush = paint the current slice only. 3D brush = extrude the stroke into
@@ -496,10 +541,12 @@
       paintLabel();
       if (axisRow) axisRow.querySelectorAll("[data-axis]").forEach((x) =>
         setSegActive(x, parseInt(x.getAttribute("data-axis"), 10) === a));
+      paintSliceIcon(a);
       const dim = sliceDims(a);
       const url = "/api/volume_slice/" + encodeURIComponent(cfg.sessionId) +
                   "?z=" + slice + "&axis=" + a + "&t=" + Date.now();
       if (typeof window.__viewer_reinitialize === "function") {
+        rehomeOnReady = true;
         window.__viewer_reinitialize({
           width: dim.width, height: dim.height, imageUrl: url,
           imageName: (cfg.imageName || "volume") + " [" + AXES[a] + "]",
@@ -605,7 +652,7 @@
           // Inherit the current (persisted) HDR toggle state so the volume opens
           // lifted if HDR is on. Gate on `available` too so we don't lift before
           // the display-capability probe has resolved.
-          hdr: !!(window.OcdHdrUI && window.OcdHdrUI.enabled && window.OcdHdrUI.available),
+          hdr: !!(window.OcdHdrUI && window.OcdHdrUI.enabled && window.OcdHdrUI.available && !window.OcdHdrUI.light),
           gain: (window.OcdHdrUI && window.OcdHdrUI.gain) || 1,
           transparent: !!(window.OcdHdrUI && window.OcdHdrUI.transparent),   // transparent low end
           onCameraChange: () => { if (vgpu) camState = vgpu.getCamera(); saveVolState(); },
@@ -618,6 +665,8 @@
         if (window.__viewerGetMaskOpacity && vgpu.setLabelOpacity) vgpu.setLabelOpacity(window.__viewerGetMaskOpacity());
         // the image hidden or shown as the panel's eye says (as in 2D)
         if (window.__viewerGetImageVisible && vgpu.setImageVisible) vgpu.setImageVisible(window.__viewerGetImageVisible());
+        // the theme's backdrop: on a light one the image is drawn dark on light
+        if (window.__viewerIsLightTheme && vgpu.setOnLight) vgpu.setOnLight(window.__viewerIsLightTheme());
         window.__volumeGPU = vgpu;
         // how long 3D took to appear, shown briefly in the status readout
         vgpu.device.queue.onSubmittedWorkDone().then(() => {
@@ -664,6 +713,10 @@
       // 3D → solid (or the remembered 3D style); 2D → the remembered 2D style.
       if (window.__viewerSetMaskDisplayMode) {
         window.__viewerSetMaskDisplayMode(is3d ? (saved3dMode || "solid") : (saved2dMode || "outline"));
+      }
+      if (!is3d) {
+        if (window.ViewerUI && ViewerUI.refreshSlider) ViewerUI.refreshSlider("sliceSlider");   // (measured 0 while hidden)
+        if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
       }
       if (is3d) {
         if (mask3dStale && vgpu) {
@@ -725,6 +778,8 @@
     window.__viewerVolumeRotate = (deg) => { if (vgpu && mode === "3d" && vgpu.rotateAbout) { vgpu.rotateAbout(curSpinAxis, deg); return true; } return false; };
     // ...and the panel's eye (hide the image)
     window.__viewerOnImageVisible = (on) => { if (vgpu && vgpu.setImageVisible) vgpu.setImageVisible(on); };
+    // ...and the theme (light or dark backdrop)
+    window.__viewerOnTheme = (light) => { if (vgpu && vgpu.setOnLight) vgpu.setOnLight(light); };
 
     function setProj(p) {
       curProj = p | 0;

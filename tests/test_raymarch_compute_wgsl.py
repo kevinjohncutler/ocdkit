@@ -198,6 +198,42 @@ def test_mip_and_mean_exact_axis_aligned(dev):
         np.testing.assert_allclose(out[..., 3], ref, atol=2e-3)
 
 
+def test_light_backdrop_reverses_the_colormap_and_keeps_opacity(dev):
+    """The light theme (boxMin.w = 1): a pixel's opacity is still its value v, and
+    its color is the colormap at 1 - v over the backdrop (premultiplied by v), so
+    dense material comes out dark and empty space clear. Exact for MIP and mean."""
+    vol, lab = _sparse_scene()
+    NZ, NY, NX = vol.shape
+    n = 32
+    vol, lab = vol[:, :n, :n], lab[:, :n, :n]
+    s = Scene(dev, np.ascontiguousarray(vol), np.ascontiguousarray(lab))
+    inv, *_ = _ortho(0.0, 0.0, n / 2)
+    ref_img = vol.astype(np.float32)[:, ::-1, :]
+    for mode, v in ((1, ref_img.max(axis=0)), (2, ref_img.mean(axis=0))):
+        u = _uniform(inv, (n, n, NZ), mode, show_lab=0)
+        dark = s.compute(u, mode, 1, 0, n, n)
+        u[23] = 1.0
+        light = s.compute(u, mode, 1, 0, n, n)
+        np.testing.assert_allclose(light[..., 3], v, atol=2e-3)                 # opacity: v, as on dark
+        np.testing.assert_allclose(light[..., 3], dark[..., 3], atol=1e-3)
+        np.testing.assert_allclose(light[..., 0], (1 - v) * v, atol=3e-3)       # gray ramp: (1 - v), premultiplied
+        np.testing.assert_allclose(dark[..., 0], v, atol=3e-3)                  # (dark: the ramp at v, unchanged)
+
+
+@pytest.mark.parametrize("mode", [0, 1, 2, 3])
+def test_light_backdrop_compute_matches_fragment(dev, mode):
+    vol, lab = _sparse_scene(seed=3)
+    s = Scene(dev, vol, lab)
+    NZ, NY, NX = vol.shape
+    W = H = 160
+    inv, *_ = _ortho(0.4, 0.3, max(NX, NY, NZ) * 0.8)
+    u = _uniform(inv, (NX, NY, NZ), mode)
+    u[23] = 1.0
+    a, b = s.compute(u, mode, 1, 1, W, H), s.fragment(u, W, H)
+    frac = float((np.abs(a - b).max(axis=-1) > 1 / 255).mean())
+    assert frac < 0.005, f"{frac:.4%} of pixels differ"
+
+
 @pytest.mark.parametrize("mode", [0, 1, 2, 3])
 @pytest.mark.parametrize("layers", ["img", "imglab", "lab", "imglab50"])
 def test_compute_matches_fragment_reference(dev, mode, layers):

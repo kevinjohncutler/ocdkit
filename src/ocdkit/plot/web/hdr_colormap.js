@@ -246,6 +246,23 @@
     return out;
   }
 
+  // On a light backdrop (the viewer's light theme) a colormap is drawn reversed,
+  // with its opacity from the value: entry i takes the color of entry N-1-i and
+  // the alpha t_i * alpha_i (t_i = i / (N-1)). Over the backdrop that is
+  // lut(1-t) * a + backdrop * (1-a): dense, bright material comes out dark and
+  // opaque and empty space stays clear. The 3D shaders' imagePixel does the same
+  // per sample. Any RGBA LUT works (float or uint8): the scale does not matter.
+  function onLightLut(lut) {
+    const n = lut.length / 4, out = new lut.constructor(lut.length);
+    const round = !(lut instanceof Float32Array || lut instanceof Float64Array);
+    for (let i = 0; i < n; i += 1) {
+      const j = n - 1 - i, t = n > 1 ? i / (n - 1) : 1, a = t * lut[4 * i + 3];
+      out[4 * i] = lut[4 * j]; out[4 * i + 1] = lut[4 * j + 1]; out[4 * i + 2] = lut[4 * j + 2];
+      out[4 * i + 3] = round ? Math.round(a) : a;
+    }
+    return out;
+  }
+
   // Gamma-encoded uint8 SDR colormap LUT (256*4 RGBA, Display-P3 transfer) — the
   // unlifted colormap for the WebGL2 SDR backend, matching the WebGPU colours at
   // SDR brightness (same lift source). Written directly to a display-p3 canvas.
@@ -448,12 +465,16 @@
     // Transparent low end: the colormap's alpha follows its lightness.
     setTransparent(on) { this._transparent = !!on; this._uploadLut(); this.requestRedraw(); }
 
+    // A light backdrop (onLightLut): reversed colormap, opacity from the value,
+    // and never the HDR lift (it brightens the end that is now the clear one).
+    setOnLight(on) { on = !!on; if (on === !!this._onLight) return; this._onLight = on; this._uploadLut(); this.requestRedraw(); }
+
     // Manual HDR gain — scales the lift's peak target (× the live headroom). 1 =
     // the auto/adaptive behavior; <1 dimmer, >1 brighter (clamped by the display).
     setGain(g) { this._gain = g > 0 ? g : 1; this._uploadLut(); this.requestRedraw(); }
 
     _uploadLut() {
-      const lut = this._hdr
+      let lut = (this._hdr && !this._onLight)
         ? hdrLutForHeadroom(this._cmap, this._headroomVal, this._gain || 1)
         : generateImageCmapLutHdr(this._cmap, { lift: false });
       this._lutPeak = lutPeak(lut);                      // brightest channel (x SDR white)
@@ -461,6 +482,7 @@
         const a = transparentAlpha(this._cmap);
         for (let i = 0; i < a.length; i += 1) lut[4 * i + 3] = a[i];
       }
+      if (this._onLight) lut = onLightLut(lut);
       this.device.queue.writeBuffer(this.lutBuf, 0, lut);
     }
 
@@ -492,7 +514,7 @@
 
   return {
     IMAGE_CMAP_LUT_SIZE, HDR_SDR_WHITE_NITS, HDR_PEAK_NITS_DEFAULT, COLORMAP_STOPS,
-    generateImageCmapLutHdr, computeOptimalHdrJz, hdrCmapStats, sdrLutU8, lutPeak, hdrLutForHeadroom, transparentAlpha,
+    generateImageCmapLutHdr, computeOptimalHdrJz, hdrCmapStats, sdrLutU8, lutPeak, hdrLutForHeadroom, transparentAlpha, onLightLut,
     getDevice, HdrColormapRenderer,
   };
 }));

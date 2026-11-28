@@ -27,7 +27,7 @@ canvas {
 }
 
 #canvas {
-  background: #111;
+  background: var(--viewer-bg, #111);
   display: block;
   position: relative;
   z-index: 0;
@@ -91,7 +91,7 @@ canvas.histogram {
   width: 100%;
   height: 100%;
   z-index: 5;            /* above #canvas / #brushPreview */
-  background: #0b0d10;   /* dark canvas for the volume render */
+  background: var(--viewer-bg, #111);   /* the same backdrop as 2D (light in the light theme) */
   touch-action: none;
 }
 #volumeViewer[hidden] { display: none; }
@@ -120,32 +120,22 @@ canvas.histogram {
 }
 .view-mode-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 
-/* slice scrubber overlaid along the bottom of the field of view */
+/* slice scrubber: a panel pill slider floating along the bottom of the field of
+   view, the slice ("33 / 64") in its handle. Its own pill of the pane surface
+   (blurred) behind the track, so the track reads over any image. */
 #sliceBar {
   position: absolute;
   left: 50%;
-  bottom: 10px;
+  bottom: 14px;
   transform: translateX(-50%);
   z-index: 11;
-  display: flex;
-  align-items: center;
-  gap: 8px;
   width: min(60%, 520px);
-  padding: 6px 12px;
-  /* same surface as the side panels (was a hard-coded blue-tinted dark) */
-  background: var(--control-surface);
-  border: 1px solid var(--panel-border);
-  border-radius: var(--control-inset-radius);
+  gap: 0;
+  border-radius: var(--slider-track-radius);
+  background: var(--panel-surface);
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
   backdrop-filter: blur(var(--control-blur));
   -webkit-backdrop-filter: blur(var(--control-blur));
 }
 #sliceBar[hidden] { display: none; }
-#sliceBar input[type="range"] { flex: 1; }
-#sliceLabel {
-  color: var(--panel-text-color);
-  font-size: 12px;
-  min-width: 70px;
-  text-align: right;
-  font-variant-numeric: tabular-nums;
-}
+#sliceBar > .slider { flex: 1 1 auto; }

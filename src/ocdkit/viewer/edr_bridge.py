@@ -27,9 +27,39 @@ import threading
 import time
 
 
+# The last live (in-use) headroom seen, per process: the fallback while nothing
+# on screen is using EDR (then the live value reads 1.0).
+_last_live = None
+
+
+def _headroom_from(scr):
+    """``(headroom, potential, current)`` for one NSScreen.
+
+    ``current`` (maximumExtendedDynamicRangeColorComponentValue) is what the
+    display delivers right now: Apple's documented ceiling, above which content
+    is clipped. It reads 1.0 until something on screen uses EDR, so a page that
+    sized its output from it alone would render SDR and keep it at 1.0 (a
+    deadlock). ``potential`` breaks that, but it is NOT brightness-dependent on
+    every display: a Studio Display XDR reports a fixed 16.0 while delivering
+    about 7x at moderate brightness and less at maximum, so rendering up to the
+    potential clips everything above the live value. So: the live value whenever
+    EDR is in use, else the last live value seen, else the potential (the first
+    frame only; the page re-reads within a poll)."""
+    global _last_live
+    pot = float(scr.maximumPotentialExtendedDynamicRangeColorComponentValue())
+    cur = float(scr.maximumExtendedDynamicRangeColorComponentValue())
+    if cur > 1.001:
+        _last_live = cur
+        hr = cur
+    else:
+        hr = _last_live if _last_live else pot
+    return min(hr, pot) if pot > 1.0 else hr, pot, cur
+
+
 def read_edr_headroom():
-    """Current EDR headroom of the main screen as a multiple of SDR white, or
-    ``None`` if unavailable (non-macOS, no PyObjC, or no EDR display)."""
+    """EDR headroom of the main screen to render up to, as a multiple of SDR
+    white, or ``None`` if unavailable (non-macOS, no PyObjC, or no EDR
+    display). See :func:`_headroom_from` for which value and why."""
     try:
         from AppKit import NSScreen
     except Exception:
@@ -38,25 +68,19 @@ def read_edr_headroom():
         scr = NSScreen.mainScreen()
         if scr is None:
             return None
-        # POTENTIAL, not current: the current value is 1.0 whenever nothing on
-        # screen is using EDR and only rises once HDR content is shown, so a page
-        # that sized its HDR output from it would render SDR, which keeps it at
-        # 1.0 (a deadlock). The potential value is what the display can reach at
-        # its present brightness, i.e. the limit to render up to.
-        return float(scr.maximumPotentialExtendedDynamicRangeColorComponentValue())
+        return _headroom_from(scr)[0]
     except Exception:
         return None
 
 
 def read_edr_headroom_info():
     """``{"headroom", "current", "potential"}`` of the main screen (multiples of
-    SDR white), or ``None`` if unavailable. ``potential`` is what the display can
-    reach at its present brightness (it drops as brightness rises); ``current``
-    is what is in use right now (1.0 while nothing shows EDR content).
-    ``headroom`` is the value to render up to: the potential (see
-    :func:`read_edr_headroom` for why never the current value).
-    Works from a process with no window (e.g. the viewer server), so a browser
-    on the same Mac can be told the real value that it is not allowed to read."""
+    SDR white), or ``None`` if unavailable. ``headroom`` is the value to render
+    up to (:func:`_headroom_from`); ``current`` is what is in use right now
+    (1.0 while nothing shows EDR content); ``potential`` is the display's stated
+    maximum. Works from a process with no window (e.g. the viewer server), so a
+    browser on the same Mac can be told the real value that it is not allowed
+    to read."""
     try:
         from AppKit import NSScreen
     except Exception:
@@ -65,9 +89,8 @@ def read_edr_headroom_info():
         scr = NSScreen.mainScreen()
         if scr is None:
             return None
-        pot = float(scr.maximumPotentialExtendedDynamicRangeColorComponentValue())
-        return {"headroom": pot, "potential": pot,
-                "current": float(scr.maximumExtendedDynamicRangeColorComponentValue())}
+        hr, pot, cur = _headroom_from(scr)
+        return {"headroom": hr, "potential": pot, "current": cur}
     except Exception:
         return None
 

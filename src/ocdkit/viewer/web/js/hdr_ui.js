@@ -16,7 +16,11 @@
   'use strict';
   const root = document.documentElement;
   const HC = window.HdrColormap, CI = window.ColormapImage, HH = window.HdrHeadroom;
-  const api = { available: false, enabled: true, gain: 1.0, transparent: false };
+  const api = { available: false, enabled: true, gain: 1.0, transparent: false, light: false };
+  // HDR in effect: available, switched on, and not the light theme. On the light
+  // theme the image is dark on light (the colormap reversed), so a lift would
+  // only brighten the clear end past the page; HDR waits for the dark theme.
+  function hdrOn() { return api.available && api.enabled && !api.light; }
   window.OcdHdrUI = api;
 
   function available() {
@@ -112,41 +116,43 @@
     return (n === 'gray' || n === 'gray-clip') ? null : n;
   }
   function updatePreview() {
+    const on = hdrOn();
     ensurePreview();
     const n = cmapName();
     // Show the HDR canvas only while HDR is on; otherwise the toggle's SDR
     // ::before gradient shows through.
-    if (pCanvas) pCanvas.style.display = (n && api.available && api.enabled) ? 'block' : 'none';
+    if (pCanvas) pCanvas.style.display = (n && hdrOn()) ? 'block' : 'none';
     // the histogram curve: HDR canvas while HDR is on, else its CSS gradient
     const host = ensureHistCurve();
     if (host) {
-      const live = !!(n && api.available && api.enabled && hR);
+      const live = !!(n && hdrOn() && hR);
       host.classList.toggle('hdr-live', live);
       hCanvas.style.display = live ? 'block' : 'none';
       if (live) {
         hR.setColormap(n);
         if (hR.setTransparent) hR.setTransparent(api.transparent);
-        if (hR.setHdr) hR.setHdr(api.enabled);
-        if (hR.setGain) hR.setGain(api.enabled ? api.gain : 1);
+        if (hR.setHdr) hR.setHdr(on);
+        if (hR.setGain) hR.setGain(on ? api.gain : 1);
         hR.requestRedraw();
       }
     }
     if (!pR || !n) return;
     pR.setColormap(n);
     if (pR.setTransparent) pR.setTransparent(api.transparent);
-    if (pR.setHdr) pR.setHdr(api.enabled);
-    if (pR.setGain) pR.setGain(api.enabled ? api.gain : 1);
+    if (pR.setHdr) pR.setHdr(on);
+    if (pR.setGain) pR.setGain(on ? api.gain : 1);
     pR.requestRedraw();
   }
 
   function apply() {
-    root.style.setProperty('--hdr-gain', api.enabled ? String(api.gain) : '1');
-    root.classList.toggle('hdr-ui', api.enabled);
+    const on = hdrOn();
+    root.style.setProperty('--hdr-gain', on ? String(api.gain) : '1');
+    root.classList.toggle('hdr-ui', on);
     refreshAccentLinear();
     updatePreview();
     if (window.OcdHdr) {
-      if (OcdHdr.setHdr) OcdHdr.setHdr(api.enabled);
-      if (OcdHdr.setGain) OcdHdr.setGain(api.enabled ? api.gain : 1);
+      if (OcdHdr.setHdr) OcdHdr.setHdr(on);
+      if (OcdHdr.setGain) OcdHdr.setGain(on ? api.gain : 1);
     }
     if (window.OcdHdr && OcdHdr.setTransparent) OcdHdr.setTransparent(api.transparent);
     try {
@@ -162,20 +168,30 @@
     // Drive the 3D volume too (same lift as the 2D image layer) when it's live.
     try {
       const vg = window.__volumeMode && window.__volumeMode.gpu && window.__volumeMode.gpu();
-      if (vg && vg.setHdr) { vg.setGain(api.enabled ? api.gain : 1); vg.setHdr(api.enabled); }
+      if (vg && vg.setHdr) { vg.setGain(on ? api.gain : 1); vg.setHdr(on); }
     } catch (e) { /* volume not in 3D mode */ }
     const sw = document.getElementById('hdrToggle');
-    if (sw) sw.checked = api.enabled;
+    if (sw) {
+      sw.checked = api.enabled;                  // (the choice, kept while the light theme suspends it)
+      sw.disabled = api.light;
+      const chip = document.getElementById('hdrToggleChip');
+      if (chip) {
+        chip.classList.toggle('is-suspended', api.light);
+        chip.title = api.light
+          ? 'HDR is off on the light theme (the image is dark on light there); it comes back on the dark theme'
+          : 'HDR: render the image in HDR, up to the display\'s measured headroom';
+      }
+    }
     // gain + measured headroom only matter while HDR is on
     // gain + headroom: shown while HDR is on and the gain slider is switched on
     // in the image panel's right-click menu
     for (const id of ['hdrGainRow', 'hdrHeadroomVal']) {
       const el = document.getElementById(id);
-      if (el) el.style.display = (api.enabled && api.gainVisible) ? '' : 'none';
+      if (el) el.style.display = (on && api.gainVisible) ? '' : 'none';
     }
     if (window.ViewerUI && ViewerUI.normalizeLabelWidths) ViewerUI.normalizeLabelWidths();
     // re-measure the gain slider once visible (measured while hidden it is 0 wide)
-    if (api.enabled && window.ViewerUI && ViewerUI.refreshSlider) {
+    if (on && window.ViewerUI && ViewerUI.refreshSlider) {
       requestAnimationFrame(function () { ViewerUI.refreshSlider('hdrGainSlider'); });
     }
     // (the range input is detached once the slider component registers it, so
@@ -184,7 +200,7 @@
       gainSliderEl.value = String(api.gain);
       if (window.ViewerUI && ViewerUI.refreshSlider) ViewerUI.refreshSlider('hdrGainSlider');
     }
-    if (gainNumEl) { gainNumEl.value = api.gain.toFixed(2); gainNumEl.disabled = !api.enabled; }
+    if (gainNumEl) { gainNumEl.value = api.gain.toFixed(2); gainNumEl.disabled = !on; }
 
   }
 
@@ -212,9 +228,11 @@
     if (window.__refreshCmapIcon) window.__refreshCmapIcon();   // the colormap icon shows the transparency too
   };
   api.refresh = function () { refreshAccentLinear(); updatePreview(); };
+  api.setLight = function (on) { on = !!on; if (on === api.light) return; api.light = on; apply(); };
+  try { api.light = !!(window.__viewerIsLightTheme && window.__viewerIsLightTheme()); } catch (e) {}
   api.setHistogramRamp = function (ramp) {
     hRamp = ramp;
-    if (hR) { setHistRamp(); if (api.available && api.enabled) hR.requestRedraw(); }
+    if (hR) { setHistRamp(); if (hdrOn()) hR.requestRedraw(); }
   };
   // The gain slider is hidden unless switched on (image panel, right-click).
   const GAIN_VIS_STORE = 'ocdkit-hdr-gain-visible';

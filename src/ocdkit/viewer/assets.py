@@ -217,6 +217,14 @@ CAPTURE_LOG_SCRIPT = """<script>
 RESTORE_ACCENT_SCRIPT = """<script>
 (function(){
   try {
+    // the theme chosen with the viewer's theme toggle (app.js), before first paint
+    var th = localStorage.getItem('ocdkit-theme');
+    if (th === 'light' || th === 'dark') {
+      document.documentElement.setAttribute('data-theme', th);
+      document.documentElement.style.colorScheme = th;
+    }
+  } catch(_){}
+  try {
     var raw = localStorage.getItem('__viewer_accent');
     if (raw) {
       var a = JSON.parse(raw);

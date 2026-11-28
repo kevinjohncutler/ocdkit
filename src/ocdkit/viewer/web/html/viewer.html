@@ -4,10 +4,13 @@
         <canvas id="canvas"></canvas>
         <canvas id="brushPreview"></canvas>
         <canvas id="volumeViewer" hidden></canvas>
-        <div id="sliceBar" hidden>
-          <input type="range" id="sliceSlider" min="0" max="0" value="0" step="1"
-                 aria-label="Volume slice" />
-          <span id="sliceLabel">z 1 / 1</span>
+        <div id="sliceBar" class="slider-row" hidden>
+          <div class="slider" data-slider-id="sliceSlider" data-slider-type="single">
+            <input type="range" id="sliceSlider" min="0" max="0" value="0" step="1" aria-label="Volume slice" />
+          </div>
+          <div class="number-field" data-number-id="sliceInput">
+            <input type="number" id="sliceInput" min="1" max="1" step="1" value="1" data-compact="false" data-suffix=" / 1" aria-label="Slice" />
+          </div>
         </div>
         <div id="dropOverlay" aria-hidden="true">Drop image to load</div>
       </div>

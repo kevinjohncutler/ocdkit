@@ -399,8 +399,80 @@ function updateAccentCutout() {
     rootStyleWrite.removeProperty('--accent-cutout');
   }
 }
+// Light / dark: follows the OS until a theme is chosen with the toggle in the
+// bottom-left corner (stored; right-click it to follow the OS again). The
+// choice sets data-theme on the root (layout.css) and the color-scheme the
+// browser uses for its own controls.
+const THEME_KEY = 'ocdkit-theme';
+function storedTheme() {
+  try { const t = localStorage.getItem(THEME_KEY); return t === 'light' || t === 'dark' ? t : null; } catch (e) { return null; }
+}
+function effectiveTheme() {
+  const t = storedTheme();
+  if (t) return t;
+  return window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+}
+window.__viewerIsLightTheme = () => effectiveTheme() === 'light';
+// The image backdrop (--viewer-bg) as 0..1 rgb, for the native shader's light path.
+let viewerBackdropCache = null;
+function viewerBackdropRgb() {
+  if (viewerBackdropCache) return viewerBackdropCache;
+  const el = document.getElementById('viewer');
+  const m = el && /rgba?\(([^)]+)\)/.exec(getComputedStyle(el).backgroundColor || '');
+  const p = m ? m[1].split(',').map((x) => parseFloat(x) / 255) : [0.91, 0.91, 0.91];
+  viewerBackdropCache = [p[0], p[1], p[2]];
+  return viewerBackdropCache;
+}
+// Tell every image renderer which backdrop it is on: the 2D image layer, the 3D
+// volume, the HDR controls (suspended on light) and the native WebGL image.
+function applyThemeToImage() {
+  const light = effectiveTheme() === 'light';
+  viewerBackdropCache = null;
+  if (typeof window.__viewerOnTheme === 'function') { try { window.__viewerOnTheme(light); } catch (e) {} }
+  if (window.OcdHdr && OcdHdr.setOnLight) { try { OcdHdr.setOnLight(light); } catch (e) {} }
+  if (window.OcdHdrUI && OcdHdrUI.setLight) { try { OcdHdrUI.setLight(light); } catch (e) {} }
+  try { scheduleDraw(); } catch (e) { /* not ready */ }
+}
+function onThemeChanged() {
+  applyThemeToImage();
+  requestAnimationFrame(() => {
+    updateAccentCutout();
+    try { renderHistogram(); } catch (e) { /* not ready */ }
+    if (typeof window.__refreshCmapIcon === 'function') { try { window.__refreshCmapIcon(); } catch (e) {} }
+    syncThemeToggle();
+  });
+}
+function applyTheme(t) {
+  const root = document.documentElement;
+  if (t) { root.dataset.theme = t; root.style.colorScheme = t; } else { delete root.dataset.theme; root.style.colorScheme = ''; }
+  try { if (t) localStorage.setItem(THEME_KEY, t); else localStorage.removeItem(THEME_KEY); } catch (e) {}
+  onThemeChanged();
+}
+const SUN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7"/></svg>';
+const MOON_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
+  + '<path d="M12 3c.132 0 .263 0 .393 0a7.5 7.5 0 0 0 7.92 12.446a9 9 0 1 1 -8.313 -12.454l0 .008"/></svg>';
+let themeToggle = null;
+function syncThemeToggle() {
+  if (!themeToggle) return;
+  const t = effectiveTheme();
+  themeToggle.innerHTML = t === 'light' ? SUN_ICON : MOON_ICON;   // (the theme in use)
+  const follows = !storedTheme();
+  themeToggle.title = (t === 'light' ? 'Light' : 'Dark') + ' theme' + (follows ? ' (following the system)' : '')
+    + '. Click for ' + (t === 'light' ? 'dark' : 'light') + '; right-click to follow the system.';
+  themeToggle.setAttribute('aria-label', 'Switch to ' + (t === 'light' ? 'dark' : 'light') + ' theme');
+}
+(function initThemeToggle() {
+  const t = storedTheme();
+  if (t) { document.documentElement.dataset.theme = t; document.documentElement.style.colorScheme = t; }
+  themeToggle = document.getElementById('themeToggle');   // (the Image header, beside Home)
+  if (!themeToggle) return;
+  themeToggle.addEventListener('click', () => applyTheme(effectiveTheme() === 'light' ? 'dark' : 'light'));
+  themeToggle.addEventListener('contextmenu', (e) => { e.preventDefault(); applyTheme(null); });
+  syncThemeToggle();
+})();
 try {
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => requestAnimationFrame(updateAccentCutout));
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () => { if (!storedTheme()) onThemeChanged(); });
 } catch (_) { /* old browsers */ }
 requestAnimationFrame(updateAccentCutout);   // (also when the saved accent was restored before this ran)
 
@@ -1058,6 +1130,8 @@ uniform float u_colorOffset;
 uniform float u_paletteSize;
 uniform float u_usePalette;
 uniform float u_imageCmapType;
+uniform float u_onLight;     // the light theme: colormap reversed, opacity from the value
+uniform vec3 u_lightBg;      // ...over this backdrop (--viewer-bg)
 
 vec3 sinebow(float t) {
   float angle = 6.28318530718 * fract(t);
@@ -1099,15 +1173,27 @@ vec3 applyImageCmap(float intensity) {
   return texture(u_imageCmapSampler, vec2(intensity, 0.5)).rgb;
 }
 
+// The image color at a value. On the light theme the colormap is reversed and laid
+// over the backdrop with opacity = value (HdrColormap.onLightLut, the 3D shaders'
+// imagePixel): bright material dark and opaque, empty space the backdrop.
+vec3 imageColor(float intensity) {
+  if (u_onLight < 0.5) return applyImageCmap(intensity);
+  if (u_imageCmapType > 0.5 && u_imageCmapType < 1.5 && intensity > 0.999) return vec3(1.0, 0.0, 0.0);
+  vec3 rev = u_imageCmapType < 1.5 ? vec3(1.0 - intensity) : texture(u_imageCmapSampler, vec2(1.0 - intensity, 0.5)).rgb;
+  return mix(u_lightBg, rev, intensity);
+}
+
 void main() {
   vec2 baseCoord = vec2(v_texCoord.x, 1.0 - v_texCoord.y);
-  vec4 baseColor = vec4(0.0, 0.0, 0.0, 1.0);
+  // (premultiplied: the light backdrop only where the base is opaque, so it does
+  // not add over the image layer when that paints the image underneath)
+  vec4 baseColor = vec4(u_onLight > 0.5 ? u_lightBg * u_baseAlpha : vec3(0.0), 1.0);
   if (u_imageVisible > 0.5) {
     vec4 rawColor = texture(u_baseSampler, baseCoord);
     // Convert to grayscale intensity (use luminance for color images, or just R for grayscale)
     float intensity = dot(rawColor.rgb, vec3(0.299, 0.587, 0.114));
     // Apply colormap
-    baseColor = vec4(applyImageCmap(intensity), rawColor.a);
+    baseColor = vec4(imageColor(intensity), rawColor.a);
   }
   vec3 color = baseColor.rgb;
   float outA = u_baseAlpha;     // coverage; 1 keeps the canvas opaque (unchanged)
@@ -1300,6 +1386,8 @@ const texCoords = new Float32Array([
     usePalette: gl.getUniformLocation(program, 'u_usePalette'),
     imageCmapSampler: gl.getUniformLocation(program, 'u_imageCmapSampler'),
     imageCmapType: gl.getUniformLocation(program, 'u_imageCmapType'),
+    onLight: gl.getUniformLocation(program, 'u_onLight'),
+    lightBg: gl.getUniformLocation(program, 'u_lightBg'),
   };
   gl.useProgram(program);
   gl.uniform1i(uniforms.baseSampler, 0);
@@ -1621,6 +1709,9 @@ function drawWebglFrame() {
   if (!isWebglPipelineActive() || !webglPipeline) {
     return;
   }
+  // the colormap LUT, if it was chosen before the pipeline existed (a page that
+  // opened in 3D): built here, before any texture is bound for this frame
+  if (imageCmapLutDirty && imageColormap !== 'gray' && imageColormap !== 'gray-clip') updateImageCmapTexture();
   const {
     gl: pipelineGl,
     program,
@@ -1667,6 +1758,9 @@ function drawWebglFrame() {
   pipelineGl.uniform1f(uniforms.pointsOpacity, 0);
   pipelineGl.uniform1f(uniforms.usePalette, 1);
   pipelineGl.uniform1f(uniforms.imageCmapType, getImageCmapTypeValue());
+  const onLight = effectiveTheme() === 'light';
+  pipelineGl.uniform1f(uniforms.onLight, onLight ? 1 : 0);
+  if (onLight) { const bg = viewerBackdropRgb(); pipelineGl.uniform3f(uniforms.lightBg, bg[0], bg[1], bg[2]); }
 
   pipelineGl.activeTexture(pipelineGl.TEXTURE0);
   pipelineGl.bindTexture(pipelineGl.TEXTURE_2D, baseTexture || webglPipeline.emptyTexture);
@@ -2311,6 +2405,8 @@ const instanceColormapPreview = cmapPreviewPill;
 const labelColormapSelect = cmapSelect;
 const labelShuffleToggle = document.getElementById('labelShuffleToggle');
 const labelShuffleSeedInput = document.getElementById('labelShuffleSeed');
+const labelColorModeToggle = document.getElementById('labelColorMode');   // N-color / shuffled / sequential
+const labelClearButton = document.getElementById('labelClearButton');
 const brushKernelToggle = document.getElementById('brushKernelToggle');
 const systemRamEl = document.getElementById('systemRam');
 const systemCpuEl = document.getElementById('systemCpu');
@@ -4507,6 +4603,7 @@ function restoreViewerState(saved) {
     }
     updateImageCmapPanelUI();
     updateImageCmapTexture();
+    syncHdrImageLayer();   // (the restored colormap on the image layer too)
     if (labelShuffleToggle) labelShuffleToggle.checked = labelShuffle;
     if (labelShuffleSeedInput) labelShuffleSeedInput.value = String(labelShuffleSeed);
     if (ncolorHueOffsetSlider) {
@@ -7562,6 +7659,18 @@ function cmapIconCutoutMask(d) {
     + `</mask></defs><rect width="24" height="24" fill="white" mask="url(#m)"/></svg>`;
   return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
 }
+// The colormap as the image shows it at display value v (0..1): an rgb (0..255)
+// and an opacity (alpha: the transparent low end's ramp, or null). On the light
+// theme the colormap is reversed and its opacity follows the value, like the
+// image (HdrColormap.onLightLut), so the icon and histogram curve read the same.
+function imageDisplayColor(v, alpha) {
+  const light = effectiveTheme() === 'light';
+  const u = light ? 1 - v : v;
+  const c = (ViewerColormap.getColormapColorAtT && ViewerColormap.getColormapColorAtT(u, imageColormap)) || [255 * u, 255 * u, 255 * u];
+  let a = alpha ? alpha[Math.round(v * (alpha.length - 1))] : 1;
+  if (light) a *= v;
+  return [c, a];
+}
 function updateCmapIconCurve() {
   const curve = document.getElementById('imageCmapIconCurve');
   const grid = document.getElementById('imageCmapIconPill');
@@ -7588,8 +7697,7 @@ function updateCmapIconCurve() {
     const n = 32, stops = [];
     for (let i = 0; i <= n; i += 1) {
       const v = i / n;
-      const c = ViewerColormap.getColormapColorAtT(v, imageColormap) || [255 * v, 255 * v, 255 * v];
-      const a = alpha ? alpha[Math.round(v * (alpha.length - 1))] : 1;
+      const [c, a] = imageDisplayColor(v, alpha);
       stops.push(`rgba(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])},${a.toFixed(3)}) ${(12.5 + 75 * v).toFixed(2)}%`);
     }
     grid.style.setProperty('--cmap-icon-gradient', `linear-gradient(to top, ${stops.join(', ')})`);
@@ -7655,7 +7763,7 @@ function syncHdrImageLayer() {
   // lifts gray); otherwise gray stays on the native path. gray-clip never does:
   // its red/blue clip markers are an SDR diagnostic.
   const realCmap = imageColormap !== 'gray' && imageColormap !== 'gray-clip';
-  const hdrOn = !!(window.OcdHdrUI && OcdHdrUI.available && OcdHdrUI.enabled);
+  const hdrOn = !!(window.OcdHdrUI && OcdHdrUI.available && OcdHdrUI.enabled && !OcdHdrUI.light);
   // the transparent low end is drawn by this layer too (the native path is opaque)
   const transparentOn = !!(window.OcdHdrUI && OcdHdrUI.transparent);
   const grayLayer = imageColormap === 'gray' && (hdrOn || transparentOn);
@@ -7669,6 +7777,18 @@ function syncHdrImageLayer() {
 }
 // hdr_ui.js re-evaluates the gate when HDR is switched on/off.
 window.__viewerSyncHdrImageLayer = syncHdrImageLayer;
+// Back in 2D from 3D (volume-mode.js): the image colormap re-applied to both 2D
+// paths (the WebGL LUT and the image layer), and the view re-homed (fit and
+// centered), since the 2D view was hidden while 3D was up.
+window.__viewerOnEnter2D = function () {
+  imageCmapLutDirty = true;
+  updateImageCmapTexture();
+  syncHdrImageLayer();
+  resetView();
+};
+// (the theme's backdrop, from the start)
+if (window.OcdHdr && OcdHdr.setOnLight) OcdHdr.setOnLight(effectiveTheme() === 'light');
+if (window.OcdHdrUI && OcdHdrUI.setLight) OcdHdrUI.setLight(effectiveTheme() === 'light');
 function colormapHasOffset(cmapValue) {
   return ViewerColormap.colormapHasOffset(cmapValue);
 }
@@ -8191,8 +8311,7 @@ function updateHistogramCurve(pts, width, height) {
   const n = 48, stops = [];
   for (let k = 0; k <= n; k += 1) {
     const ex = (k / n) * EW, v = valueAtElementX(ex);
-    const c = (ViewerColormap.getColormapColorAtT && ViewerColormap.getColormapColorAtT(v, imageColormap)) || [255 * v, 255 * v, 255 * v];
-    const a = alpha ? alpha[Math.round(v * (alpha.length - 1))] : 1;
+    const [c, a] = imageDisplayColor(v, alpha);
     stops.push(`rgba(${Math.round(c[0])},${Math.round(c[1])},${Math.round(c[2])},${a.toFixed(3)}) ${((k / n) * 100).toFixed(2)}%`);
   }
   el.style.setProperty('--hist-curve-gradient', `linear-gradient(to right, ${stops.join(', ')})`);
@@ -8316,10 +8435,11 @@ function renderHistogramTop(width, height, lowX, highX) {
   const iconStyle = iconEl ? getComputedStyle(iconEl) : null;
   ctx.save();
   ctx.globalAlpha = iconStyle ? (parseFloat(iconStyle.opacity) || 1) : 1;
-  ctx.fillStyle = (iconStyle && iconStyle.color) || panelTextColor;
+  const liveText = (getComputedStyle(document.documentElement).getPropertyValue('--panel-text-color') || '').trim() || panelTextColor;
+  ctx.fillStyle = (iconStyle && iconStyle.color) || liveText;
   ctx.fillRect(0, height - 1, width, 1);
   ctx.restore();
-  ctx.strokeStyle = panelTextColor || '#ffffff';
+  ctx.strokeStyle = liveText || '#ffffff';
   ctx.lineWidth = 1;
   ctx.beginPath();
   ctx.moveTo(lowX, 0);
@@ -8665,10 +8785,31 @@ function updateColorModeLabel() {
 }
 
 
+// The label coloring switch shows one of three modes, from the two states the app
+// keeps: N-color on; or off with the labels shuffled; or off in label order.
+function labelColorMode() {
+  return nColorActive ? 'ncolor' : (labelShuffle ? 'shuffle' : 'sequential');
+}
+function syncLabelColorMode() {
+  const mode = labelColorMode();
+  if (ncolorSubsection) {
+    ncolorSubsection.dataset.mode = mode;
+    ncolorSubsection.classList.toggle('ncolor-active', mode === 'ncolor');   // (the swatches row)
+  }
+  if (!labelColorModeToggle) return;
+  labelColorModeToggle.querySelectorAll('[data-mode]').forEach((b) => {
+    const on = b.getAttribute('data-mode') === mode;
+    b.classList.toggle('is-active', on);
+    if (on) b.setAttribute('data-active', 'true'); else b.removeAttribute('data-active');
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
+}
+
 function updateNColorPanel() {
   if (!cmapPanel || typeof nColorActive === 'undefined') {
     return;
   }
+  syncLabelColorMode();
   cmapPanel.classList.toggle('ncolor-active', Boolean(nColorActive));
   // Also update the subsection visibility
   if (ncolorSubsection) {
@@ -8765,6 +8906,7 @@ function updatePaletteTextureIfNeeded() {
 }
 
 function updateLabelShuffleControls() {
+  syncLabelColorMode();
   if (!labelShuffleToggle) {
     return;
   }
@@ -11318,10 +11460,15 @@ function updateSystemInfo(info) {
       systemGpuEl.textContent = 'Not available';
       systemGpuEl.dataset.tooltip = 'Torch could not reach a GPU device';
     }
-    // Inline ✔ lives next to the "GPU" label on the left side of the row.
+    // The GPU icon itself carries the state: full strength when torch can
+    // use a GPU, dimmed otherwise (see .system-icon[data-state] in controls.css).
     if (systemGpuLabelEl) {
       systemGpuLabelEl.dataset.state = ok ? 'ok' : 'off';
-      systemGpuLabelEl.dataset.tooltip = ok ? 'Torch can use GPU' : 'Torch cannot reach a GPU';
+      const gpuLabel = ok
+        ? 'GPU: ' + (info.gpu_name || info.gpu_label || 'available') + (info.gpu_backend ? ' (' + String(info.gpu_backend).toUpperCase() + ')' : '') + ', usable by PyTorch'
+        : (info.gpu_available ? 'GPU: detected but not usable by PyTorch' : 'GPU: not available (PyTorch cannot reach a GPU)');
+      systemGpuLabelEl.title = gpuLabel;
+      systemGpuLabelEl.setAttribute('aria-label', gpuLabel);
     }
   }
   // The Use-GPU toggle is now a plugin widget rendered inside the
@@ -11718,6 +11865,25 @@ if (labelShuffleToggle) {
     // ``updateAccentColorsFromRgb(...)`` off the current label's palette entry.
     updateLabelControls();
     scheduleStateSave();
+  });
+}
+// The mode switch drives the two checkboxes (and so their existing handlers).
+if (labelColorModeToggle) {
+  labelColorModeToggle.addEventListener('click', (evt) => {
+    const b = evt.target instanceof Element ? evt.target.closest('[data-mode]') : null;
+    if (!b) return;
+    const mode = b.getAttribute('data-mode');
+    const setBox = (box, on) => {
+      if (box && box.checked !== on) { box.checked = on; box.dispatchEvent(new Event('change', { bubbles: true })); }
+    };
+    if (mode !== 'ncolor') setBox(labelShuffleToggle, mode === 'shuffle');
+    setBox(autoNColorToggle, mode === 'ncolor');
+    syncLabelColorMode();
+  });
+}
+if (labelClearButton) {
+  labelClearButton.addEventListener('click', (evt) => {
+    promptClearMasks({ skipConfirm: Boolean(evt.metaKey || evt.ctrlKey) });
   });
 }
 if (labelShuffleSeedInput) {

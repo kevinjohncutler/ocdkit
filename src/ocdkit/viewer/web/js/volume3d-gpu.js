@@ -391,7 +391,7 @@
       const CM = (typeof window !== "undefined") ? window.ViewerColormap : null;
       let filled = false;
       const HCM = (typeof window !== "undefined") ? window.HdrColormap : null;
-      if (this._hdr && HCM && HCM.hdrLutForHeadroom) {
+      if (this._hdr && !this._onLight && HCM && HCM.hdrLutForHeadroom) {   // (no lift on a light backdrop)
         try {
           // brightest channel = headroom x gain exactly (shared with the 2D image)
           const lin = HCM.hdrLutForHeadroom(name, this._headroomVal, this._gain || 1);
@@ -1233,7 +1233,7 @@
       const u = new Float32Array(60);
       u.set(cam.invViewProj, 0);
       u.set([cam.eye[0], cam.eye[1], cam.eye[2], 1], 16);
-      u.set([box.min[0], box.min[1], box.min[2], 0], 20);
+      u.set([box.min[0], box.min[1], box.min[2], this._onLight ? 1 : 0], 20);   // w: a light backdrop (imagePixel)
       u.set([box.max[0], box.max[1], box.max[2], 0], 24);
       u.set([this.NX, this.NY, this.NZ, this.mode], 28);
       const steps = this._interacting ? (this.nstepsInteract || this.nsteps) : this.nsteps;
@@ -1371,6 +1371,10 @@
 
     setMode(m) { this.mode = m | 0; this._requestRender(); }
     setShowImage(on) { this.showImage = on ? 1 : 0; this._requestRender(); }
+    /** A light backdrop (the light theme): the image is drawn with the colormap
+     *  reversed and opacity from the value, so dense material is dark and empty
+     *  space stays clear (the shaders' imagePixel). */
+    setOnLight(on) { on = !!on; if (on === !!this._onLight) return; this._onLight = on; if (this._hdr) this._uploadLut(this.colormap); this._requestRender(); }
     // the image hidden from the panel's eye (only when the volume has one)
     setImageVisible(on) { this.showImage = (on && this._hasImage) ? 1 : 0; this._requestRender(); }
     setShadeLabels(on) { this.shadeLabels = on ? 1 : 0; this._requestRender(); }

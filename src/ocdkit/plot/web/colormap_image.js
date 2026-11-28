@@ -52,7 +52,8 @@
     float t = clamp((val - u_vmin) / max(u_vmax - u_vmin, 1e-9), 0.0, 1.0);
     if (u_invert > 0.5) t = 1.0 - t;
     t = pow(t, u_gamma);
-    o = vec4(texture(u_lut, vec2(t, 0.5)).rgb, 1.0);
+    vec4 c = texture(u_lut, vec2(t, 0.5));
+    o = vec4(c.rgb * c.a, c.a);        // premultiplied (alpha is 1 unless on a light backdrop)
   }`;
 
   function _compile(gl, type, src) {
@@ -104,7 +105,8 @@
 
     _setLut(name) {
       const gl = this.gl;
-      const u8 = this.HC ? this.HC.sdrLutU8(name) : new Uint8Array(256 * 4).fill(255);
+      let u8 = this.HC ? this.HC.sdrLutU8(name) : new Uint8Array(256 * 4).fill(255);
+      if (this._onLight && this.HC && this.HC.onLightLut) u8 = this.HC.onLightLut(u8);
       gl.bindTexture(gl.TEXTURE_2D, this.lutTex);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
@@ -120,6 +122,7 @@
     setHdr() { /* WebGL2 is SDR-only; no-op for interface parity */ }
     setGain() { /* SDR can't exceed white; no-op for interface parity */ }
     setTransparent() { /* WebGL2 fallback draws opaque; no-op for interface parity */ }
+    setOnLight(on) { on = !!on; if (on === !!this._onLight) return; this._onLight = on; this._setLut(this._cmap); this.requestRedraw(); }
     setTransform(mat3col9) { this._matrix = mat3col9 || null; this.requestRedraw(); }
     _fillMatrix() { const W = this._w || 1, H = this._h || 1; return [2 / W, 0, 0, 0, -2 / H, 0, -1, 1, 1]; }
 
