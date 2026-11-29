@@ -979,6 +979,16 @@
     document.querySelectorAll('.panel-section').forEach(function (sec) {
       if (sec.closest('#leftPanel')) { return; }
       var heads = panelLabelHeads(sec);
+      // a pane labeled by icons (a plugin pane with a corner icon) uses the left
+      // panel's grid: each icon spans unit 1, centered, like the host rows
+      if (sec.querySelector(':scope > .pane-icon')) {
+        heads.forEach(function (h) {
+          var g = parseFloat(getComputedStyle(h.parentElement).columnGap) || 0;
+          h.style.minWidth = 'var(--unit, 35px)';
+          h.style.marginRight = (-g) + 'px';
+        });
+        return;
+      }
       heads.forEach(function (h) { h.style.minWidth = '0px'; });
       var w = 0;
       heads.forEach(function (h) { if (h.offsetParent !== null) { w = Math.max(w, Math.ceil(h.getBoundingClientRect().width)); } });

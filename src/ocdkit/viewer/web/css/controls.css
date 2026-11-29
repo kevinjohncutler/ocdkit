@@ -1398,12 +1398,51 @@ button:not(:disabled):hover {
   height: 17px;
   display: block;
 }
-/* GPU state shown by the icon: dimmed when absent or unusable by torch. */
-.system-icon[data-state='off'] {
-  opacity: 0.38;
+/* Each icon carries its resource's state: the accent color when it is in use
+   (RAM and CPU once the server reports them, the GPU when torch can use it),
+   gray with a small red X over its lower right corner when it is not usable
+   (e.g. PyTorch cannot reach the GPU). */
+.system-icon { position: relative; }
+.system-icon[data-state='off'] > svg {
+  opacity: 0.45;
+}
+.system-icon[data-state='off']::after {
+  content: '';
+  position: absolute;
+  right: -4px;
+  bottom: -4px;
+  width: 10px;
+  height: 10px;
+  /* the most saturated red the screen can show: sRGB red, then the display's
+     wider gamut where it reports one (P3 on Apple displays, Rec. 2020 rarely) */
+  background: #f00;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2.5 2.5l5 5M7.5 2.5l-5 5' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'%3E%3Cpath d='M2.5 2.5l5 5M7.5 2.5l-5 5' stroke='black' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E") center / 10px 10px no-repeat;
+}
+@media (color-gamut: p3) {
+  .system-icon[data-state='off']::after { background: color(display-p3 1 0 0); }
+}
+@media (color-gamut: rec2020) {
+  .system-icon[data-state='off']::after { background: color(rec2020 1 0 0); }
 }
 .system-icon[data-state='ok'] {
+  color: var(--accent-color);
   opacity: 1;
+}
+
+/* the text label (RAM / CPU / GPU), then its icon, on the left of each row */
+.system-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+.system-label {
+  color: var(--panel-text-color);
+  opacity: 0.75;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-size: 0.72rem;
 }
 
 .system-value {
@@ -1421,6 +1460,10 @@ button:not(:disabled):hover {
   min-width: 0;
   flex: 1 1 auto;
 }
+
+/* a plugin pane with a corner icon whose first widget cannot share its row:
+   one empty row beside the icon */
+.plugin-pane-spacer { height: var(--slider-track-height); }
 
 #systemInfoPanel .toggle {
   margin-top: 6px;
@@ -2108,7 +2151,9 @@ button:not(:disabled):hover {
 .ncolor-swatches {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  /* 5 px between swatches keeps the default four on one line between the row
+     icon's left edge and the stepper */
+  gap: 8px 5px;
 }
 
 .ncolor-swatch {
@@ -2149,6 +2194,9 @@ button:not(:disabled):hover {
   display: flex;
   align-items: flex-start;
   gap: 10px;
+  /* the swatches start where the row icons above them start (a 20 px icon
+     centered in the first grid unit), not at the panel's padding edge */
+  padding-left: calc((var(--unit, 35px) - 20px) / 2);
 }
 
 .ncolor-swatches {
@@ -2333,7 +2381,8 @@ button:not(:disabled):hover {
 #intensityPanel .slider-inline {
   min-width: 0;
 }
-#intensityPanel .dropdown--compact {
+#intensityPanel .dropdown--compact,
+#segmentationPanel .slider-inline > .dropdown--compact {   /* (an icon-labeled plugin dropdown: to the row's end, like the sliders) */
   flex: 1;
   min-width: 0;
   max-width: none;

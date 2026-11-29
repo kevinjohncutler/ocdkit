@@ -204,6 +204,11 @@ class SegmentationPlugin:
     progress_target: str = ""
     description: str = ""
     homepage: str = ""
+    # Optional pane icon (inline SVG markup, 24 x 24 viewBox) and its tooltip
+    # title. With an icon, the pane takes the host panes' layout: the icon in
+    # the corner, rows labeled by their widgets' SVG icons, no text subheadings.
+    icon: Optional[str] = None
+    title: str = ""
 
     def __post_init__(self) -> None:
         if not self.name:
@@ -235,6 +240,8 @@ class SegmentationPlugin:
             "models": list(self.load_models()) if self.load_models else [],
             "displayOverlays": list(self.display_overlays),
             "progressTarget": self.progress_target,
+            "icon": self.icon,
+            "title": self.title,
             "capabilities": {
                 "warmup": self.warmup is not None,
                 "set_use_gpu": self.set_use_gpu is not None,

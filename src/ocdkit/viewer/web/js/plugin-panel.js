@@ -63,6 +63,27 @@
     return node;
   }
 
+  // A widget (or plugin) `icon` given as inline SVG markup makes an icon row like
+  // the host's own: the icon fills grid unit 1 in place of the text label, and
+  // the label moves to the tooltip. (Plugin markup comes from the server's
+  // registered plugin, which is trusted code.)
+  function isSvgIcon(icon) {
+    return typeof icon === 'string' && /^\s*<svg[\s>]/i.test(icon);
+  }
+  function iconHeading(svg, title) {
+    var h = el('span', {
+      class: 'control-heading control-heading--lower control-heading--icon plugin-row-icon',
+      title: title || null,
+    });
+    if (svg) h.innerHTML = svg;
+    return h;
+  }
+  // The row tooltip names the setting first when its label is an icon.
+  function rowTooltip(spec) {
+    if (!isSvgIcon(spec.icon)) return spec.help || null;
+    return spec.help ? spec.label + ': ' + spec.help : spec.label;
+  }
+
   function safeId(name) {
     return 'plug-' + String(name).replace(/[^A-Za-z0-9_-]/g, '_');
   }
@@ -165,7 +186,8 @@
     });
 
     return el('div', { class: 'control slider-inline' }, [
-      el('span', { class: 'control-heading control-heading--lower' }, spec.label),
+      isSvgIcon(spec.icon) || spec.icon === '' ? iconHeading(spec.icon)
+        : el('span', { class: 'control-heading control-heading--lower' }, spec.label),
       el('div', { class: 'slider-row' }, [slider, inputBox]),
     ]);
   }
@@ -202,6 +224,16 @@
       evalVisibleWhen();
       notifyChange();
     });
+    if (isSvgIcon(spec.icon)) {
+      // an icon row with a switch: the icon in unit 1, the switch after it
+      return el('div', { class: 'control slider-inline' }, [
+        iconHeading(spec.icon),
+        el('label', { class: 'toggle', 'aria-label': spec.label }, [
+          input,
+          el('span', { class: 'toggle-switch' }),
+        ]),
+      ]);
+    }
     return el('div', { class: 'control toggle-group' }, [
       el('label', { class: 'toggle' }, [
         input,
@@ -225,6 +257,16 @@
       evalVisibleWhen();
       notifyChange();
     });
+    if (isSvgIcon(spec.icon) || spec.icon === '') {
+      // an icon row: the icon in unit 1, the dropdown across the rest
+      return el('div', { class: 'control slider-inline' }, [
+        iconHeading(spec.icon),
+        el('div', {
+          class: 'dropdown dropdown--compact',
+          dataset: { dropdownId: dropdownId, tooltipDisabled: 'true' },
+        }, [select]),
+      ]);
+    }
     return el('div', { class: 'control' }, [
       el('div', { class: 'control-heading' }, spec.label),
       el('div', {
@@ -480,7 +522,7 @@
   }
 
   function applyIcon(node, icon) {
-    if (!icon) return;
+    if (!icon || isSvgIcon(icon)) return;   // (an SVG icon is already the row's label)
     var wrap = el('span', { class: 'plugin-widget-icon', 'aria-hidden': 'true' });
     if (/^https?:|^data:|^\//.test(icon)) {
       wrap.style.backgroundImage = 'url("' + icon + '")';
@@ -503,6 +545,30 @@
     widgetSpecs.forEach(function (s) { values[s.name] = s.default; });
 
     var panel = el('div', { class: 'panel-section', id: 'segmentationPanel' });
+
+    // A plugin with its own pane icon (inline SVG) gets the host panes' layout:
+    // the icon in the pane's corner (it collapses the pane), every row labeled
+    // by an icon in unit 1, and no text subheadings. When the first widget is a
+    // dropdown or slider with no icon of its own, it shares the corner's row,
+    // its unit 1 left empty under the pane icon.
+    var paneIcon = isSvgIcon(manifest.icon) ? manifest.icon : null;
+    var ICON_ROW_KINDS = { dropdown: 1, slider: 1, slider_log: 1, colormap: 1 };
+    var firstRowSpec = null;
+    if (paneIcon) {
+      var title = manifest.title || 'Segmentation';
+      var pi = el('div', {
+        class: 'control-heading control-heading--icon pane-icon pane-icon--solo',
+        title: title, 'aria-label': title,
+      });
+      pi.innerHTML = paneIcon;
+      panel.appendChild(pi);
+      var first = widgetSpecs.filter(function (s) { return !s.asHeader; })[0];
+      if (first && ICON_ROW_KINDS[first.kind] && !isSvgIcon(first.icon) && !first.visibleWhen) {
+        firstRowSpec = first;
+      } else {
+        panel.appendChild(el('div', { class: 'control plugin-pane-spacer' }));
+      }
+    }
 
     // Plugin selector (only when more than one is registered)
     if (manifests.length > 1) {
@@ -616,7 +682,7 @@
         var headerSpec = headerSpecForGroup[currentGroup];
         if (headerSpec) {
           panel.appendChild(buildCollapsibleHeading(currentGroup, headerSpec));
-        } else {
+        } else if (!paneIcon) {   // (icon panes have no text subheadings)
           panel.appendChild(el('div', { class: 'control-heading' }, currentGroup));
         }
       } else if (!spec.group) {
@@ -627,11 +693,13 @@
       if (spec.asHeader && spec.group && headerSpecForGroup[spec.group] === spec) {
         return;
       }
-      var row = renderer(spec);
+      // (the row beside the pane icon: an empty unit 1, the label in the tooltip)
+      var row = spec === firstRowSpec ? renderer(Object.assign({}, spec, { icon: '' })) : renderer(spec);
       row.id = safeId('row-' + spec.name);
       applyAccent(row, spec.accent);
       applyIcon(row.querySelector('.control-heading, .toggle-label') || row, spec.icon);
-      if (spec.help) row.dataset.tooltip = spec.help;
+      var tip = spec === firstRowSpec ? (spec.help ? spec.label + ': ' + spec.help : spec.label) : rowTooltip(spec);
+      if (tip) row.dataset.tooltip = tip;
       panel.appendChild(row);
     });
 

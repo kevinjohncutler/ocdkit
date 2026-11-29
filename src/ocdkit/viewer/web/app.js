@@ -11651,6 +11651,11 @@ function updateSystemInfo(info) {
   if (!info) {
     return;
   }
+  // RAM and CPU are always in use once the server reports them: accent icons.
+  for (const [id, known] of [['systemRamLabel', info.ram_total != null], ['systemCpuLabel', Boolean(info.cpu_label || info.cpu_brand_raw || info.cpu_cores_logical || info.cpu_cores)]]) {
+    const icon = document.getElementById(id);
+    if (icon) icon.dataset.state = known ? 'ok' : 'off';
+  }
   if (systemRamEl) {
     const used = formatBytes(info.ram_used);
     const total = formatBytes(info.ram_total);
