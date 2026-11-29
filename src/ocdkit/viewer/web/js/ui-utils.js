@@ -1159,23 +1159,32 @@
   // re-aim). Shared by collapsible headings and dropdown toggles so the
   // glyph stays consistent across the UI. `currentColor` honors the host's
   // text color, so accent overrides keep working.
-  // Open / closed indicator: a faint knob-sized circle with three rounded bars
-  // inside it, like a menu icon. The middle bar spans the diameter and the outer
-  // two are chords; every bar's rounded ends are tangent to the circle. Open,
-  // the outer bars slide to the middle and stretch into one line. Open state:
-  // data-open="true" on it, or on an enclosing open .dropdown.
+  // Open / closed indicator: a faint knob-sized circle with three round-ended
+  // bars inside it, like a menu icon. Open, the outer bars slide to the middle
+  // and stretch into one line. Open state: data-open="true" on it, or on an
+  // enclosing open .dropdown.
   function makeMoon(opts) {
     var m = document.createElement('span');
     m.className = 'moon-indicator' + (opts && opts.className ? ' ' + opts.className : '');
     m.setAttribute('aria-hidden', 'true');
     var R = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--slider-knob-radius')) || 8;
-    // whole-pixel thickness and spacing, so all three bars render equally thick
-    var t = Math.max(1, Math.round(0.25 * R)), o = Math.round(0.625 * R), r = t / 2;
-    // a bar `off` from the center: its right end (round) tangent to the knob's
-    // circle, its left end square and flush with the others at the circle's left
+    // whole-pixel thickness, so all three bars render equally thick; the outer
+    // bars sit 2t from the middle one (a gap between bars equal to their
+    // thickness), whole pixels too
+    var t = Math.max(1, Math.round(0.25 * R)), r = t / 2, ob = 2 * t;
+    // Optical inset: thin bars ending on the knob's own circle read closer to
+    // the pill's end than a solid knob at the same distance, so they end on a
+    // smaller circle Rb (same center), the largest whose bars lie inside the
+    // knob's circle. The bars' left ends line up at Rb's left, so the outer
+    // bars' round left ends are what reach the knob's circle:
+    // (Rb - r)^2 + ob^2 = (R - r)^2.
+    var Rb = r + Math.sqrt(Math.max(0, (R - r) * (R - r) - ob * ob));
+    var d = R - Rb;
+    // a bar `off` from the center: its right end tangent to circle Rb, its left
+    // end lined up with the others at Rb's left
     var cap = function (off) {
-      var a = Math.sqrt(Math.max(0, (R - r) * (R - r) - off * off));
-      return { left: 0, width: R + a + r, top: R + off - r };
+      var a = Math.sqrt(Math.max(0, (Rb - r) * (Rb - r) - off * off));
+      return { left: d, width: Rb + a + r, top: R + off - r };
     };
     var ring = document.createElement('span');
     ring.className = 'moon-ring';
@@ -1183,21 +1192,18 @@
     // open: one line, a little thicker than a bar so its round ends read as round
     // (a 2 px line's 1 px end radius looks square)
     var tOpen = t + 1, mid = cap(0);
-    [-o, 0, o].forEach(function (off) {
+    [-ob, 0, ob].forEach(function (off) {
       var c = cap(off), b = document.createElement('span');
       b.className = 'moon-bar';
       var px = function (v) { return v.toFixed(3) + 'px'; };
       b.style.cssText = '--t:' + px(c.top) + ';--l:' + px(c.left) + ';--w:' + px(c.width) + ';--h:' + px(t) +
         ';--to:' + px(R - tOpen / 2) + ';--lo:' + px(mid.left) + ';--wo:' + px(mid.width) + ';--ho:' + px(tOpen) + ';';
-      b.style.borderRadius = '0 999px 999px 0';   // (square left end; the right end stays round, open or closed)
       m.appendChild(b);
     });
     // the closed bars as a mask image (for cutout bars, see .accent-light in CSS)
-    var rects = [-o, 0, o].map(function (off) {
+    var rects = [-ob, 0, ob].map(function (off) {
       var c = cap(off);
-      // a rounded bar, plus a square left half (the square left end)
-      return "<rect x='" + c.left.toFixed(3) + "' y='" + c.top.toFixed(3) + "' width='" + c.width.toFixed(3) + "' height='" + t + "' rx='" + r + "'/>" +
-             "<rect x='" + c.left.toFixed(3) + "' y='" + c.top.toFixed(3) + "' width='" + (c.width / 2).toFixed(3) + "' height='" + t + "'/>";
+      return "<rect x='" + c.left.toFixed(3) + "' y='" + c.top.toFixed(3) + "' width='" + c.width.toFixed(3) + "' height='" + t + "' rx='" + r + "'/>";
     }).join('');
     m.dataset.maskUrl = 'url("data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 " + 2 * R + ' ' + 2 * R + "'>" + rects + '</svg>') + '")';
     return m;

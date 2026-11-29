@@ -28,7 +28,7 @@
 // corner fades only a little and raises f only as much, the rest following in
 // later voxels. (Fading in full on any touch while the voxel's opacity scales
 // with the path length drew dark and bright lines along voxel edges.)
-// Label colour matches volume3d-view.js labelColor (golden-ratio HSV, s=.65 v=1).
+// Label colors come from the 2D view's palette texture (labPal), see labelColor.
 
 struct U {
   invViewProj : mat4x4<f32>,
@@ -48,6 +48,7 @@ struct U {
 // so the 3D volume uses the SAME image colormap the 2D view selected (grayscale
 // is the identity ramp, so it round-trips exactly). Sampled with linear interp.
 @group(0) @binding(3) var lutTex : texture_2d<f32>;
+@group(0) @binding(4) var labPal : texture_2d<f32>;   // label colors (RGBA8, 1024 entries)
 
 struct VOut { @builtin(position) pos : vec4<f32>, @location(0) uv : vec2<f32> };
 
@@ -121,12 +122,11 @@ fn lutRGBA(v : f32) -> vec4<f32> {
 }
 fn labelColor(lab : u32) -> vec3<f32> {
   if (lab == 0u) { return vec3<f32>(0.0); }
-  // sinebow(fract(lab·φ)) — matches the 2D ncolor palette (volume-mode.js) so the
-  // same ncolor group renders identically in 2D slices and the 3D volume.
-  let a = 6.28318530718 * fract(f32(lab) * 0.61803398875);
-  return vec3<f32>(sin(a) * 0.5 + 0.5,
-                   sin(a + 2.09439510239) * 0.5 + 0.5,
-                   sin(a + 4.18879020479) * 0.5 + 0.5);
+  // the 2D view's palette texture, indexed the same way (entry 0 is the
+  // background, labels cycle through 1..n-1), so a cell (shuffled / sequential)
+  // or an ncolor group has one color in both views
+  let n = textureDimensions(labPal).x;
+  return textureLoad(labPal, vec2<i32>(i32(1u + (lab - 1u) % (n - 1u)), 0), 0).rgb;
 }
 
 

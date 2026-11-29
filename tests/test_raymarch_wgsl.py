@@ -34,14 +34,21 @@ pytestmark = pytest.mark.skipif(not os.path.exists(WGSL_PATH), reason="raymarch.
 
 
 def _label_color(lab):
-    """numpy mirror of raymarch.wgsl labelColor / volume-mode.js labelColor: the
-    sinebow palette (matches the 2D ncolor outlines), sinebow(fract(lab·φ))."""
-    if lab == 0:
-        return np.zeros(3, np.float32)
-    a = 2.0 * math.pi * ((lab * 0.61803398875) % 1.0)
-    return np.array([math.sin(a) * 0.5 + 0.5,
-                     math.sin(a + 2.09439510239) * 0.5 + 0.5,
-                     math.sin(a + 4.18879020479) * 0.5 + 0.5], np.float32)
+    """numpy mirror of raymarch.wgsl labelColor with the default palette
+    (:func:`_label_palette`): sinebow(fract(lab·φ)), stored as 8-bit."""
+    return _label_palette()[1 + (lab - 1) % 1023, :3].astype(np.float32) / 255.0
+
+
+def _label_palette(n=1024):
+    """The label palette texture the shaders read (RGBA8, label l at entry
+    l % n): golden-ratio sinebow hues, as volume3d-gpu.js defaultLabelPalette
+    builds before the viewer sends the 2D view's palette."""
+    pal = np.zeros((n, 4), np.uint8)
+    for lab in range(1, n):
+        a = 2.0 * math.pi * ((lab * 0.61803398875) % 1.0)
+        pal[lab, :3] = [round(255 * (math.sin(a + c * 2.09439510239) * 0.5 + 0.5)) for c in range(3)]
+        pal[lab, 3] = 255
+    return pal
 
 
 def _ortho_inv_vp(NX, NY, NZ, BIG=1000.0):
@@ -67,6 +74,11 @@ class Harness:
                       "targets": [{"format": wgpu.TextureFormat.rgba16float}]},
             primitive={"topology": wgpu.PrimitiveTopology.triangle_list},
         )
+        pal = self.dev.create_texture(size=(1024, 1, 1), format=wgpu.TextureFormat.rgba8unorm,
+                                      usage=wgpu.TextureUsage.TEXTURE_BINDING | wgpu.TextureUsage.COPY_DST)
+        self.dev.queue.write_texture({"texture": pal}, _label_palette().tobytes(),
+                                     {"bytes_per_row": 1024 * 4, "rows_per_image": 1}, (1024, 1, 1))
+        self.labpal = pal.create_view()
 
     def _lut_gray(self):
         """Grayscale identity colormap LUT (256x1 RGBA): entry i = (i/255,...). With
@@ -149,7 +161,8 @@ class Harness:
             entries=[{"binding": 0, "resource": {"buffer": ubuf, "offset": 0, "size": u.nbytes}},
                      {"binding": 1, "resource": volv},
                      {"binding": 2, "resource": labv},
-                     {"binding": 3, "resource": lut if lut is not None else self._lut_gray()}])
+                     {"binding": 3, "resource": lut if lut is not None else self._lut_gray()},
+                     {"binding": 4, "resource": self.labpal}])
         enc = self.dev.create_command_encoder()
         rp = enc.begin_render_pass(color_attachments=[{
             "view": target.create_view(), "clear_value": (0, 0, 0, 0),

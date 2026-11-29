@@ -46,6 +46,18 @@
     return c <= 0.0031308 ? 12.92 * c : 1.055 * Math.pow(c, 1 / 2.4) - 0.055;
   };
 
+  const LABEL_PALETTE_SIZE = 1024;
+  /** Golden-ratio sinebow hues, the colors before the viewer sends its palette. */
+  function defaultLabelPalette() {
+    const out = new Uint8Array(LABEL_PALETTE_SIZE * 4);
+    for (let l = 1; l < LABEL_PALETTE_SIZE; l++) {
+      const a = 2 * Math.PI * ((l * 0.61803398875) % 1);
+      for (let c = 0; c < 3; c++) out[4 * l + c] = Math.round(255 * (Math.sin(a + c * 2.09439510239) * 0.5 + 0.5));
+      out[4 * l + 3] = 255;
+    }
+    return out;
+  }
+
   function labelUintFormat(maxLabel) {
     if (maxLabel <= 0xff) return ["r8uint", Uint8Array, 1];
     if (maxLabel <= 0xffff) return ["r16uint", Uint16Array, 2];
@@ -222,6 +234,7 @@
           { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "unfilterable-float", viewDimension: "3d" } },
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "uint", viewDimension: "3d" } },
           { binding: 3, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
         ],
       });
 
@@ -240,6 +253,7 @@
             { binding: 4, visibility: GPUShaderStage.COMPUTE, storageTexture: { access: "write-only", format: "rgba16float", viewDimension: "2d" } },
             { binding: 5, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "unfilterable-float", viewDimension: "3d" } },
             { binding: 6, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "uint", viewDimension: "3d" } },
+            { binding: 7, visibility: GPUShaderStage.COMPUTE, texture: { sampleType: "float", viewDimension: "2d" } },
           ],
         });
         self.computeLayout = device.createPipelineLayout({ bindGroupLayouts: [self.computeBgl] });
@@ -376,6 +390,27 @@
       });
       this.colormap = opts.colormap || "gray";
       this._uploadLut(this.colormap);
+      // Label colors: the 2D view's palette texture (1024 RGBA8 entries, label l
+      // drawn with entry l % 1024), so a cell has the same color in a slice and
+      // in the volume. The caller sets it for the coloring mode (setLabelPalette);
+      // until then, golden-ratio sinebow hues.
+      this.labPalTex = this.device.createTexture({
+        size: [LABEL_PALETTE_SIZE, 1, 1], format: "rgba8unorm",
+        usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
+      });
+      this.setLabelPalette(opts.labelPalette || defaultLabelPalette(), { render: false });
+    }
+
+    /** Set the label colors: RGBA8 bytes for labels 0..1023 (the 2D viewer's
+     *  palette texture). The label texture holds ncolor groups in N-color mode
+     *  and cell labels otherwise, so the palette is the one for that mode. */
+    setLabelPalette(data, { render = true } = {}) {
+      if (!data || !this.labPalTex) return;
+      const buf = new Uint8Array(LABEL_PALETTE_SIZE * 4);
+      buf.set(data.subarray ? data.subarray(0, buf.length) : data.slice(0, buf.length));
+      this.device.queue.writeTexture({ texture: this.labPalTex }, buf,
+        { bytesPerRow: LABEL_PALETTE_SIZE * 4, rowsPerImage: 1 }, [LABEL_PALETTE_SIZE, 1, 1]);
+      if (render) this._requestRender();
     }
 
     /** Upload the 256-entry image colormap LUT as float32 RGBA.
@@ -513,18 +548,39 @@
       // labels -> uint, format by max label
       let maxLabel = 0;
       if (decoded.mask) { const a = decoded.mask.data; for (let i = 0; i < a.length; i++) if (a[i] > maxLabel) maxLabel = a[i]; }
-      const [fmt, Ctor, bpe] = labelUintFormat(maxLabel);
+      const Ctor = labelUintFormat(maxLabel)[1];
       const lab = new Ctor(N);
       if (decoded.mask) lab.set(decoded.mask.data.subarray ? decoded.mask.data.subarray(0, N) : decoded.mask.data);
-      this.labTex = device.createTexture({
+      this._labHost = lab;                             // host copy: the 3D brush picks and stamps it
+      this._makeLabelTexture(maxLabel);
+      this._writeLabelBricks(lab);
+    }
+
+    /** (Re)create the label texture in the narrowest uint format that holds
+     *  `maxLabel` and upload the host copy into it. A volume of ncolor groups
+     *  fits in 8 bits; cell labels may need 16 or 32, so switching the coloring
+     *  mode or painting a new label can widen it. Returns true if it changed. */
+    _makeLabelTexture(maxLabel) {
+      const [fmt, Ctor, bpe] = labelUintFormat(maxLabel);
+      if (this.labTex && this._labFmt === fmt) return false;
+      const { NX, NY, NZ } = this, N = NX * NY * NZ;
+      let lab = this._labHost;
+      if (!(lab instanceof Ctor)) { const w = new Ctor(N); if (lab) w.set(lab); lab = w; }
+      const old = this.labTex;
+      this.labTex = this.device.createTexture({
         size: [NX, NY, NZ], dimension: "3d", format: fmt,
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
-      this._labBpe = bpe; this._labCtor = Ctor;       // for in-place updateLabels
-      this._labHost = lab;                             // host copy: the 3D brush picks and stamps it
-      device.queue.writeTexture({ texture: this.labTex }, lab.buffer,
+      this._labFmt = fmt; this._labBpe = bpe; this._labCtor = Ctor;
+      this._labHost = lab;
+      this.device.queue.writeTexture({ texture: this.labTex }, lab.buffer,
         { bytesPerRow: NX * bpe, rowsPerImage: NY }, [NX, NY, NZ]);
-      this._writeLabelBricks(lab);
+      if (old) {                       // rebind: the fragment group now, the compute group on next render
+        old.destroy();
+        if (this.bindGroup) this._makeBindGroup();
+        this._computeW = -1;
+      }
+      return true;
     }
 
     _writeLabelBricks(lab) {
@@ -588,6 +644,7 @@
           { binding: 1, resource: this.volTex.createView() },
           { binding: 2, resource: this.labTex.createView() },
           { binding: 3, resource: this.lutTex.createView() },
+          { binding: 4, resource: this.labPalTex.createView() },
         ],
       });
     }
@@ -777,23 +834,24 @@
       return { eye, viewProj, invViewProj: Mat4.invert(viewProj) };
     }
 
-    /** Re-upload the label texture in place from raw ncolor-group bytes (uint8,
-     *  Z·Y·X order) after an edit — no destroy/recreate, so no flash. */
+    /** Re-upload the label texture in place after an edit or a coloring-mode
+     *  change (no destroy/recreate unless the labels need a wider format, so no
+     *  flash). `data` is a typed array in Z·Y·X order: ncolor groups (uint8) in
+     *  N-color mode, cell labels (uint8/16/32) otherwise. */
     updateLabels(data) {
       if (!this.labTex || !data) return;
-      const NX = this.NX, NY = this.NY, NZ = this.NZ, bpe = this._labBpe || 1;
-      let buf;
-      if (bpe === 1) {
-        buf = (data instanceof Uint8Array) ? data : new Uint8Array(data.buffer || data);
-      } else {
-        const C = this._labCtor || Uint16Array;
-        buf = new C(NX * NY * NZ);
-        buf.set(data.subarray ? data.subarray(0, buf.length) : data);
+      if (data instanceof ArrayBuffer) data = new Uint8Array(data);
+      const N = this.NX * this.NY * this.NZ;
+      let maxLabel = 0;
+      for (let i = 0; i < data.length && i < N; i++) if (data[i] > maxLabel) maxLabel = data[i];
+      const buf = new (labelUintFormat(maxLabel)[1])(N);
+      buf.set(data.length > N ? data.subarray(0, N) : data);
+      this._labHost = buf;                             // own copy: brush stamps write into it
+      if (!this._makeLabelTexture(maxLabel)) {
+        this.device.queue.writeTexture({ texture: this.labTex }, buf.buffer,
+          { bytesPerRow: this.NX * this._labBpe, rowsPerImage: this.NY }, [this.NX, this.NY, this.NZ]);
       }
-      this.device.queue.writeTexture({ texture: this.labTex }, buf.buffer,
-        { bytesPerRow: NX * bpe, rowsPerImage: NY }, [NX, NY, NZ]);
-      this._writeLabelBricks(buf);
-      this._labHost = (buf === data) ? buf.slice() : buf;   // (own copy: brush stamps write into it)
+      this._writeLabelBricks(this._labHost);
       this.render();
     }
 
@@ -918,10 +976,12 @@
 
     /** Paint a brush ball into the 3D label texture right away (the server's
      *  result replaces it when the stroke is committed): voxels whose centers are
-     *  within `radius` of `center` get `value` (an ncolor group; 0 erases). */
+     *  within `radius` of `center` get `value` (what the label texture holds: an
+     *  ncolor group or a cell label; 0 erases). */
     stampLabels(center, radius, value) {
+      if (!this._labHost || !this.labTex) return;
+      this._makeLabelTexture(Math.max(value, this._labFmt === "r32uint" ? 0x10000 : this._labFmt === "r16uint" ? 0x100 : 0));
       const lab = this._labHost;
-      if (!lab || !this.labTex) return;
       const NX = this.NX, NY = this.NY, NZ = this.NZ, R = Math.max(0.5, radius), r2 = R * R;
       const x0 = Math.max(0, Math.floor(center[0] - R)), x1 = Math.min(NX, Math.ceil(center[0] + R) + 1);
       const y0 = Math.max(0, Math.floor(center[1] - R)), y1 = Math.min(NY, Math.ceil(center[1] + R) + 1);
@@ -951,7 +1011,9 @@
     }
 
     /** Hook the 3D brush up: { active(tool) -> bool, radius() -> voxels,
-     *  snap() -> bool, value(tool) -> group (0 erases), onStroke(centers, value) }.
+     *  snap() -> bool, value(tool) -> the value to paint (0 erases),
+     *  preview(value) -> the color group to stamp locally (optional; default the value),
+     *  onStroke(centers, value) }.
      *  With it set, a left-drag with the draw or erase tool paints; holding space
      *  rotates instead (as space pans in 2D). */
     setBrushHandler(h) { this._brushHandler = h || null; }
@@ -1010,9 +1072,10 @@
         const tool = e.button === 0 && !e.shiftKey && !spaceDown() ? brushTool() : null;
         if (tool) {                                     // paint (space + drag rotates instead)
           const h = self._brushHandler, value = h.value(tool);
-          painting = { tool, value, centers: [], lastPoint: null };
+          const stamp = h.preview ? h.preview(value) : value;   // the texture holds color groups
+          painting = { tool, value, stamp, centers: [], lastPoint: null };
           const b = previewAt(e);
-          if (b) { painting.centers.push(b.center); self.stampLabels(b.center, b.radius, value); }
+          if (b) { painting.centers.push(b.center); self.stampLabels(b.center, b.radius, stamp); }
           c.setPointerCapture(e.pointerId);
           return;
         }
@@ -1143,7 +1206,7 @@
             const n = last ? Math.max(1, Math.ceil(Math.hypot(b.center[0] - last[0], b.center[1] - last[1], b.center[2] - last[2]) / (0.5 * b.radius))) : 1;
             for (let i = 1; i <= n; i++) {
               const cc = last ? last.map((v, a) => v + (b.center[a] - v) * (i / n)) : b.center;
-              self.stampLabels(cc, b.radius, painting.value);
+              self.stampLabels(cc, b.radius, painting.stamp);
             }
             painting.centers.push(b.center);
           }
@@ -1342,6 +1405,7 @@
           { binding: 4, resource: view },
           { binding: 5, resource: this.brickImgTex.createView() },
           { binding: 6, resource: this.brickLabTex.createView() },
+          { binding: 7, resource: this.labPalTex.createView() },
         ],
       });
       this.blitBindGroup = this.device.createBindGroup({

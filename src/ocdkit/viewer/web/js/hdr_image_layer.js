@@ -29,7 +29,10 @@
   }
 
   let canvas = null, renderer = null, headroom = null, ready = false;
-  const pending = { img: null, cmap: 'viridis', range: null, gamma: null, matrix: null, transparent: false, invert: false };
+  // settings that arrive before the renderer is ready (its WebGPU device is
+  // created asynchronously), applied once it is; hdr / gain null = not set yet
+  const pending = { img: null, cmap: 'viridis', range: null, gamma: null, matrix: null, transparent: false, invert: false,
+                    hdr: null, gain: null };
   // originalImageData is already top-row-first (same as the displayed image), and
   // the viewer's matrix maps image-px→clip upright — so NO extra flip (an earlier
   // FLIP_Y guess mirrored the image vs the native render).
@@ -53,6 +56,10 @@
     renderer = await CI.createColormapRenderer(canvas, { hdr: true, headroom: headroom, forceWebgl: force });
     api.backend = renderer.backend; api.hdr = !!renderer.hdr;
     ready = true;
+    // the HDR choice made while the renderer started (it starts with HDR on, so
+    // a saved "off" restored on page load was lost and the image came up in HDR)
+    if (pending.hdr !== null) api.setHdr(pending.hdr);
+    if (pending.gain !== null) api.setGain(pending.gain);
     if (pending.img) api.setImage(pending.img.data, pending.img.w, pending.img.h);
     api.setColormap(pending.cmap);
     if (pending.range) api.setRange(pending.range[0], pending.range[1]);
@@ -106,8 +113,16 @@
   };
   // Force the image SDR (unlifted) vs HDR — lets the central HDR toggle drive
   // the image too. No-op on the WebGL2 backend (already SDR).
-  api.setHdr = function (on) { this.hdr = !!on; if (ready && renderer.setHdr) renderer.setHdr(!!on); };
-  api.setGain = function (g) { this._gain = g; if (ready && renderer.setGain) renderer.setGain(g); };
+  api.setHdr = function (on) {
+    this.hdr = !!on;
+    if (!ready) { pending.hdr = !!on; return; }
+    if (renderer.setHdr) renderer.setHdr(!!on);
+  };
+  api.setGain = function (g) {
+    this._gain = g;
+    if (!ready) { pending.gain = g; return; }
+    if (renderer.setGain) renderer.setGain(g);
+  };
   // Transparent low end (the colormap's alpha follows its lightness).
   api.setTransparent = function (on) {
     this.transparent = !!on;

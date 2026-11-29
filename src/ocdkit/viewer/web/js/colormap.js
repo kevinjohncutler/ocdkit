@@ -206,31 +206,96 @@
     return Math.floor(seededRandom(mix) * 1e9);
   }
 
-  // Palette tile size for shuffle=off. Labels 1..N tile the colormap with
-  // stride 1/N; label N+1 wraps back to the start (cyclic) or clamps to the
-  // endpoint (non-cyclic). Chosen small enough to give visual distinction for
-  // typical segmentation counts without needing to track a maxLabel.
-  const RAW_PALETTE_TILE = 50;
+  /**
+   * The palette entry that colors `label`: entry 0 is the background and labels
+   * cycle through entries 1..size-1, so no cell label ever lands on entry 0.
+   * The 2D and 3D shaders index the palette texture the same way.
+   */
+  function paletteIndex(label, size) {
+    const n = size || PALETTE_TEXTURE_SIZE;
+    return label > 0 ? 1 + ((label - 1) % (n - 1)) : 0;
+  }
+
+  /** How many of the ascending `labels` are below `label` (binary search). */
+  function rankBelow(labels, label) {
+    let lo = 0, hi = labels.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (labels[mid] < label) lo = mid + 1; else hi = mid;
+    }
+    return lo;
+  }
+
+  /**
+   * The labels sequential mode spreads over the colormap, or null when they do
+   * not fit the palette (then every run of size-1 labels spans it once).
+   */
+  function sequentialSlots(labels, size) {
+    const n = size || PALETTE_TEXTURE_SIZE;
+    if (!labels || !labels.length || labels[labels.length - 1] > n - 1) return null;
+    return labels;
+  }
+
+  // Shuffled order of the slots: each slot's position along the colormap. The
+  // slots are ranked by a seeded hash of their label, so the shuffle is a
+  // permutation of the sequential positions (the same evenly spaced colors, only
+  // reassigned), and adding a label moves the others by at most one place.
+  const shuffleOrderCache = new WeakMap();
+  function shuffledPositions(slots, seed) {
+    let bySeed = shuffleOrderCache.get(slots);
+    if (!bySeed) { bySeed = new Map(); shuffleOrderCache.set(slots, bySeed); }
+    let pos = bySeed.get(seed | 0);
+    if (!pos) {
+      const n = slots.length;
+      const keys = new Float64Array(n);
+      for (let i = 0; i < n; i++) keys[i] = seededRandom(getLabelShuffleKey(slots[i], true, seed));
+      const order = Array.from({ length: n }, (_, i) => i);
+      order.sort((a, b) => (keys[a] - keys[b]) || (slots[a] - slots[b]));
+      pos = new Int32Array(n);
+      for (let r = 0; r < n; r++) pos[order[r]] = r;
+      bySeed.set(seed | 0, pos);
+    }
+    return pos;
+  }
 
   /**
    * Get color fraction (0-1) for a label. Pure version.
    *
-   * Shuffle off: label N maps to position (N-1)/TILE along the colormap —
-   * a fixed stride, no dependence on how many other labels exist. Adjacent
-   * labels sit adjacent on the colormap; labels above TILE wrap.
+   * `labels` (ascending) are the labels the image holds; they get evenly spaced
+   * places along the colormap, so 20 cells always use 20 well separated colors
+   * spanning all of it. A cyclic colormap places them around the cycle (the last
+   * does not repeat the first) and honors the hue offset.
    *
-   * Shuffle on: seeded hash, stable per label for a given seed.
+   * Sequential (shuffle off): in label order, so neighbors in numbering get
+   * neighboring colors. Shuffle on: the same colors in a seeded random order.
+   *
+   * Without `labels`, or when they do not fit the palette: sequential walks the
+   * colormap once per PALETTE_TEXTURE_SIZE - 1 labels, shuffle hashes the label.
    */
-  function getLabelColorFraction(label, shuffle, seed, isCyclic, hueOffset) {
-    if (shuffle) {
-      return seededRandom(getLabelShuffleKey(label, shuffle, seed));
+  function getLabelColorFraction(label, shuffle, seed, isCyclic, hueOffset, labels) {
+    const entry = paletteIndex(label);
+    const slots = sequentialSlots(labels);
+    let pos, count;
+    if (slots) {
+      const i = rankBelow(slots, entry);
+      count = slots.length;
+      if (shuffle) {
+        if (slots[i] !== entry) return seededRandom(getLabelShuffleKey(entry, shuffle, seed));
+        pos = shuffledPositions(slots, seed)[i];
+      } else {
+        pos = i;
+      }
+    } else if (shuffle) {
+      return seededRandom(getLabelShuffleKey(entry, shuffle, seed));
+    } else {
+      pos = entry - 1;
+      count = PALETTE_TEXTURE_SIZE - 1;
     }
     if (isCyclic) {
-      const raw = (label - 1) / RAW_PALETTE_TILE + (hueOffset || 0);
+      const raw = pos / count + (hueOffset || 0);
       return ((raw % 1) + 1) % 1;
     }
-    const t = ((label - 1) % RAW_PALETTE_TILE) / (RAW_PALETTE_TILE - 1);
-    return Math.min(Math.max(t, 0), 1);
+    return count > 1 ? Math.min(pos, count - 1) / (count - 1) : 0;
   }
 
   /**
@@ -249,10 +314,10 @@
   /**
    * Get colormap color for a label. Pure version — accepts colormap state as params.
    */
-  function getColormapColor(label, colormap, shuffle, seed, hueOffset) {
+  function getColormapColor(label, colormap, shuffle, seed, hueOffset, labels) {
     if (label <= 0) return null;
     const isCyclic = colormapHasOffset(colormap);
-    const t = getLabelColorFraction(label, shuffle, seed, isCyclic, hueOffset);
+    const t = getLabelColorFraction(label, shuffle, seed, isCyclic, hueOffset, labels);
     return getColormapColorAtT(t, colormap);
   }
 
@@ -599,7 +664,7 @@
     }
     for (var j = 0; j < size; j += 1) {
       var rgb2 = j === 0 ? [0, 0, 0]
-        : (getColormapColor(j, opts.colormap, opts.shuffle, opts.seed, opts.hueOffset) || [0, 0, 0]);
+        : (getColormapColor(j, opts.colormap, opts.shuffle, opts.seed, opts.hueOffset, opts.labels) || [0, 0, 0]);
       var base2 = j * 4;
       data[base2] = rgb2[0] || 0;
       data[base2 + 1] = rgb2[1] || 0;
@@ -666,6 +731,7 @@
     getColormapColorAtT: getColormapColorAtT,
     getLabelShuffleKey: getLabelShuffleKey,
     getLabelColorFraction: getLabelColorFraction,
+    paletteIndex: paletteIndex,
     getLabelOrderValue: getLabelOrderValue,
     getColormapColor: getColormapColor,
     getImageCmapTypeValue: getImageCmapTypeValue,

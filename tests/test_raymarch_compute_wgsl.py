@@ -49,6 +49,18 @@ def _tex(dev, fmt, size, data, bpr, dim="3d"):
     return t
 
 
+def _label_palette(n=1024):
+    """The label palette texture the shaders read (RGBA8, label l at entry
+    l % n): golden-ratio sinebow hues, as volume3d-gpu.js defaultLabelPalette
+    builds before the viewer sends the 2D view's palette."""
+    pal = np.zeros((n, 4), np.uint8)
+    for lab in range(1, n):
+        a = 2.0 * math.pi * ((lab * 0.61803398875) % 1.0)
+        pal[lab, :3] = [round(255 * (math.sin(a + c * 2.09439510239) * 0.5 + 0.5)) for c in range(3)]
+        pal[lab, 3] = 255
+    return pal
+
+
 def _bricks(vol16, lab):
     """numpy mirror of volume3d-gpu.js brickMax / brickAny."""
     NZ, NY, NX = vol16.shape
@@ -93,7 +105,10 @@ class Scene:
         NZ, NY, NX = vol16.shape
         self.dims = (NX, NY, NZ)
         self.vol = _tex(dev, "r16float", (NX, NY, NZ), vol16.tobytes(), NX * 2)
-        self.lab = _tex(dev, "r8uint", (NX, NY, NZ), lab.astype(np.uint8).tobytes(), NX)
+        if lab.dtype == np.uint16:                 # labels past 255 (volume3d-gpu.js labelUintFormat)
+            self.lab = _tex(dev, "r16uint", (NX, NY, NZ), lab.tobytes(), NX * 2)
+        else:
+            self.lab = _tex(dev, "r8uint", (NX, NY, NZ), lab.astype(np.uint8).tobytes(), NX)
         bi, bl = _bricks(vol16, lab)
         bz, by, bx = bi.shape
         self.bimg = _tex(dev, "r16float", (bx, by, bz), bi.tobytes(), bx * 2)
@@ -104,6 +119,7 @@ class Scene:
         self.lut = _tex(dev, "rgba16float", (256, 1, 1),
                         np.concatenate([rgb, alpha[:, None]], 1).astype(np.float16).tobytes(),
                         256 * 8, dim="2d")
+        self.labpal = _tex(dev, "rgba8unorm", (1024, 1, 1), _label_palette().tobytes(), 1024 * 4, dim="2d")
         self.cmod = dev.create_shader_module(code=_read(COMPUTE))
         fmod = dev.create_shader_module(code=_read(FRAGMENT))
         self.frag = dev.create_render_pipeline(
@@ -133,7 +149,7 @@ class Scene:
         out = self.dev.create_texture(size=(W, H, 1), format="rgba16float",
                                       usage=wgpu.TextureUsage.STORAGE_BINDING | wgpu.TextureUsage.COPY_SRC)
         ub = self.dev.create_buffer_with_data(data=u.tobytes(), usage=wgpu.BufferUsage.UNIFORM)
-        res = [ub, self.vol, self.lab, self.lut, out, self.bimg, self.blab]
+        res = [ub, self.vol, self.lab, self.lut, out, self.bimg, self.blab, self.labpal]
         bg = self.dev.create_bind_group(layout=p.get_bind_group_layout(0), entries=[
             {"binding": i, "resource": {"buffer": r} if i == 0 else r.create_view()} for i, r in enumerate(res)])
         enc = self.dev.create_command_encoder()
@@ -145,7 +161,7 @@ class Scene:
         out = self.dev.create_texture(size=(W, H, 1), format="rgba16float",
                                       usage=wgpu.TextureUsage.RENDER_ATTACHMENT | wgpu.TextureUsage.COPY_SRC)
         ub = self.dev.create_buffer_with_data(data=u.tobytes(), usage=wgpu.BufferUsage.UNIFORM)
-        res = [ub, self.vol, self.lab, self.lut]
+        res = [ub, self.vol, self.lab, self.lut, self.labpal]
         bg = self.dev.create_bind_group(layout=self.frag.get_bind_group_layout(0), entries=[
             {"binding": i, "resource": {"buffer": r} if i == 0 else r.create_view()} for i, r in enumerate(res)])
         enc = self.dev.create_command_encoder()
@@ -941,3 +957,29 @@ def test_brush_preview_snapped_vs_smooth_center(dev):
     a = sc.compute(snapped, 1, 1, 0, 96, 96)[49, :, 3]
     b = sc.compute(between, 1, 1, 0, 96, 96)[49, :, 3]
     assert not np.array_equal(a, b)
+
+
+@pytest.mark.parametrize("path", ["compute", "fragment"])
+def test_labels_take_their_color_from_the_palette_texture(dev, path):
+    """A label's color is its entry in the palette texture, the 2D view's palette,
+    so cell labels above the ncolor groups get their own colors. Entry 0 is the
+    background: labels cycle through entries 1..1023, so label 1024 takes entry 1."""
+    n = 32
+    vol = np.zeros((8, n, n), np.float16)
+    lab = np.zeros((8, n, n), np.uint16)
+    lab[2:6, 4:12, 4:12] = 5
+    lab[2:6, 20:28, 20:28] = 1024
+    s = Scene(dev, vol, lab)
+    pal = np.zeros((1024, 4), np.uint8)
+    pal[:, 3] = 255
+    pal[0, :3] = (0, 255, 0)                       # never a cell's color
+    pal[5, :3] = (255, 0, 0)
+    pal[1, :3] = (0, 0, 255)
+    s.labpal = _tex(dev, "rgba8unorm", (1024, 1, 1), pal.tobytes(), 1024 * 4, dim="2d")
+    inv, *_ = _ortho(0.0, 0.0, n / 2)
+    u = _uniform(inv, (n, n, 8), 1, show_img=0)
+    out = s.compute(u, 1, 0, 1, n, n) if path == "compute" else s.fragment(u, n, n)
+    a = out[n - 1 - 8, 8, :3]                      # row iy <-> voxel y = n-1-iy
+    b = out[n - 1 - 24, 24, :3]
+    assert a[0] > 0.2 and abs(a[1]) < 1e-3 and abs(a[2]) < 1e-3
+    assert b[2] > 0.2 and abs(b[0]) < 1e-3 and abs(b[1]) < 1e-3

@@ -409,6 +409,24 @@ class SessionManager:
         except Exception:
             return None
 
+    def sidecar_mask_2d(self, state: SessionState) -> Optional[np.ndarray]:
+        """The labels of a 2D image's ``*_masks`` sidecar (its ``*_edited``
+        sibling if there is one, as for a volume), or None: not a 2D image, no
+        sidecar, or one whose shape does not match the image."""
+        if state.current_volume is not None or state.current_image is None:
+            return None
+        mp = self._auto_mask_path(state.current_path)
+        if mp is None:
+            return None
+        edited = self._edited_mask_path(mp)
+        try:
+            arr = np.asarray(imageio.imread(edited if edited.exists() else mp))
+        except Exception:
+            return None
+        if arr.shape != tuple(state.current_image.shape[:2]):
+            return None
+        return arr
+
     def _maybe_auto_mask(self, state: SessionState) -> None:
         """Auto-attach a sidecar/env mask to a freshly loaded volume (best effort).
         If a prior ``*_edited`` autosave exists, resume from it instead of the
@@ -528,6 +546,10 @@ class SessionManager:
         else:
             config["isVolume"] = False
             config["hasVolumeMask"] = False
+            # a *_masks file next to the image: the page loads it (GET /api/sidecar_mask)
+            # when the image opens without labels of its own
+            config["hasSidecarMask"] = (state.current_path is not None
+                                        and self._auto_mask_path(state.current_path) is not None)
         if embed_image:
             config["imageDataUrl"] = state.encoded_image
         else:
@@ -621,12 +643,16 @@ class SessionManager:
         return out.tolist()
 
     def paint_sphere(self, state: SessionState, z: int, axis: int, group: int,
-                     radius: int, footprint: np.ndarray) -> int:
+                     radius: int, footprint: np.ndarray, label: Optional[int] = None) -> int:
         """Paint a stroke in ncolor COLOR space. The footprint is painted with
         ncolor ``group`` (the selected colour) and MERGED into adjacent cells of
         the same group (extending them) — "merge by visible colour". An isolated
         stroke becomes a region of that *same* colour (never auto-recoloured).
         ``group == 0`` erases.
+
+        With ``label`` given (the shuffled / sequential coloring modes, where the
+        viewer shows cell labels instead of color groups) the stroke writes that
+        cell label exactly, with no color merge; ``label == 0`` erases.
 
         When ``radius > 0`` the stroke is extruded into a TRUE Euclidean ball
         (cross-section radius ``sqrt(R²-k²)`` at slice offset k), not the diamond
@@ -678,13 +704,15 @@ class SessionManager:
         if not slices:
             return 0
 
-        if int(mv.max()) + 1 > int(np.iinfo(mv.dtype).max):
+        if max(int(mv.max()) + 1, int(label or 0)) > int(np.iinfo(mv.dtype).max):
             mv = state.current_mask_volume = mv.astype(np.uint32)
 
         before_mv = mv.copy()                          # snapshot for undo (diffed below)
         before_lg = dict(lg)
 
-        if group <= 0:
+        if label is not None:
+            target = max(0, int(label))            # identity: exactly this cell (a new one gets a group in ensure_ncolor)
+        elif group <= 0:
             target = 0
         else:
             # adjacent cells already of this colour → extend/merge them
@@ -756,11 +784,11 @@ class SessionManager:
         return mask, (int(lo[2]), int(lo[1]), int(lo[0]))
 
     def paint_balls(self, state: SessionState, centers, radius: float, group: int,
-                    snap: bool = False) -> int:
+                    snap: bool = False, label: Optional[int] = None) -> int:
         """A 3D-view brush stroke: paint the union of balls (``ball_stroke_mask``)
         with ncolor ``group``, merged into adjacent cells of the same colour exactly
-        as ``paint_sphere`` does (group 0 erases). One undo entry per stroke.
-        Returns the affected label."""
+        as ``paint_sphere`` does (group 0 erases), or with cell ``label`` exactly
+        when one is given. One undo entry per stroke. Returns the affected label."""
         vol = state.current_volume
         if vol is None:
             raise ValueError("no volume loaded")
@@ -775,13 +803,15 @@ class SessionManager:
         self.ensure_ncolor(state)
         lg = state.label_group if state.label_group is not None else {}
         group = int(group)
-        if int(mv.max()) + 1 > int(np.iinfo(mv.dtype).max):
+        if max(int(mv.max()) + 1, int(label or 0)) > int(np.iinfo(mv.dtype).max):
             mv = state.current_mask_volume = mv.astype(np.uint32)
         before_mv = mv.copy()
         before_lg = dict(lg)
         z0, y0, x0 = origin
         dz, dy, dx = mask.shape
-        if group <= 0:
+        if label is not None:
+            target = max(0, int(label))            # identity: exactly this cell
+        elif group <= 0:
             target = 0
         else:
             # cells of this colour touching the stroke: extend / merge them
@@ -898,8 +928,10 @@ class SessionManager:
         mv[cell] = target
         if not (mv == L).any():
             lg.pop(L, None)                            # label fully consumed
-        if target > 0 and target not in lg:
-            lg[target] = int(group) if int(group) > 0 else 1
+        if target > 0 and target not in lg and int(group) > 0:
+            lg[target] = int(group)
+        # (a label new to the volume with no color given gets a non-conflicting
+        # group from ensure_ncolor's incremental pass)
         state.label_group = lg
         state.current_ncolor_volume = None
         self._record_edit(state, before_mv, before_lg)
@@ -1239,13 +1271,15 @@ class SessionManager:
             headers["X-Value-Range"] = f"{state.value_range[0]!r},{state.value_range[1]!r}"
         return body, headers
 
-    def encode_volume_raw(self, state: SessionState) -> Optional[tuple[bytes, dict[str, str]]]:
+    def encode_volume_raw(self, state: SessionState,
+                          kind: str = "group") -> Optional[tuple[bytes, dict[str, str]]]:
         """The 3D view's volume as one binary body, or None if not a volume.
 
         Body = intensity normalized to [0, 1] as float16 (exactly the bytes the
-        browser uploads to its r16float texture), followed by the label volume
-        (ncolor groups, as in :meth:`encode_volume_bundle`). Headers describe the
-        layout. Replaces the JSON bundle's gzip + base64 of the source dtype,
+        browser uploads to its r16float texture), followed by the label volume:
+        ncolor groups (``kind='group'``, as in :meth:`encode_volume_bundle`) or
+        the cell labels (``kind='instance'``, for the shuffled and sequential
+        coloring). Headers describe the layout. Replaces the JSON bundle's gzip + base64 of the source dtype,
         which cost ~20x more to encode, transfer and decode.
         """
         vol = state.current_volume
@@ -1270,11 +1304,19 @@ class SessionManager:
                    # the 2D histogram window (data units) onto the texture
                    "X-Value-Range": f"{lo!r},{hi!r}", "Cache-Control": "no-store"}
         if state.current_mask_volume is not None:
-            g = self.ensure_ncolor(state)
-            m = np.ascontiguousarray(g if g is not None else _narrow_labels(state.current_mask_volume))
+            m = self.label_volume(state, kind)
             parts.append(m.tobytes())
             headers["X-Mask-Dtype"] = str(m.dtype)
         return b"".join(parts), headers
+
+    def label_volume(self, state: SessionState, kind: str = "group") -> Optional[np.ndarray]:
+        """The label volume the 3D view draws, C-contiguous and in the smallest
+        uint that holds it: ncolor groups (``kind='group'``) or the cell labels
+        (``kind='instance'``). None without a mask."""
+        if state.current_mask_volume is None:
+            return None
+        g = self.ensure_ncolor(state) if kind != "instance" else None
+        return np.ascontiguousarray(_narrow_labels(g if g is not None else state.current_mask_volume))
 
     def _encode_image(self, array: np.ndarray, *, is_rgb: bool) -> str:
         raw_bytes = self._encode_image_bytes(array, is_rgb=is_rgb)

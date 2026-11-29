@@ -108,12 +108,23 @@
       for (let g = 1; g <= maxG; g++) pal.push(sinebow((g * PHI) % 1));
       window.__viewerSetNColorPalette(pal);
     }
+    // The label coloring mode decides what the 2D slice holds: N-color shows color
+    // GROUPS (strokes paint a group and merge by color); shuffled and sequential
+    // show cell LABELS (strokes paint that label exactly).
+    function nColorOn() {
+      return typeof window.__viewerNColorActive !== "function" || !!window.__viewerNColorActive();
+    }
+    function maskKind() { return nColorOn() ? "group" : "instance"; }
+    function groupOfLabel(l) { return (l > 0 && l < labelGroups.length) ? (labelGroups[l] | 0) : 0; }
+    // the server query for a paint value: a color group, or a cell label
+    function paintQuery(value) { return nColorOn() ? "group=" + (value | 0) : "label=" + Math.max(0, value | 0); }
     async function fetchNColorMap() {
       try {
         const r = await fetch("/api/ncolor_map/" + encodeURIComponent(cfg.sessionId) + "?t=" + Date.now());
         if (!r.ok) return;
         labelGroups = (await r.json()).groups || [0];
         applyNColorPalette();
+        if (window.__viewerLabelsChanged) window.__viewerLabelsChanged();   // sequential spread
       } catch (e) { /* keep prior palette */ }
     }
 
@@ -123,6 +134,7 @@
     let curProj = 0;        // projection: 0=emission-absorption (default), 1=MIP, 2=mean, 3=MIDA
     let hasMask = !!cfg.hasVolumeMask;
     let mask3dStale = false; // 2D edits not yet reflected in the 3D bundle
+    let gpuKind = null;      // what the 3D label texture holds: "group" (N-color) or "instance"
     let saved2dMode = null, saved3dMode = null;   // remembered label style per view
 
     // axis: 0=Z, 1=Y, 2=X. volumeShape = [D, H, W].
@@ -257,13 +269,42 @@
       if (!hasMask) { window.__viewerSetMaskSlice(null); return; }
       if (labelGroups.length <= 1) await fetchNColorMap();   // palette ready → no first-render flash
       try {
+        const kind = maskKind();
         const r = await fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
-                              "?z=" + z + "&axis=" + curAxis + "&kind=group&t=" + Date.now());
+                              "?z=" + z + "&axis=" + curAxis + "&kind=" + kind + "&t=" + Date.now());
         if (!r.ok) return;
+        if (kind !== maskKind()) return;                     // the mode changed mid-fetch (its reload follows)
         applyNColorPalette();   // set the per-group palette BEFORE the mask render
-        window.__viewerSetMaskSlice(_bufToU32(r, await r.arrayBuffer()));   // group IDs
+        window.__viewerSetMaskSlice(_bufToU32(r, await r.arrayBuffer()));   // groups or labels
       } catch (e) { /* leave current mask on transient error */ }
     }
+    // app.js calls this when the label coloring mode switches: reload the slice
+    // as groups or labels (the volume itself does not change).
+    window.__viewerVolumeColorModeChanged = async function () {
+      if (labelGroups.length <= 1) await fetchNColorMap();
+      await Promise.all([updateMaskSlice(slice), sync3DColors()]);
+    };
+    // The 3D render colors what its label texture holds through the 2D view's
+    // palette: in N-color mode the texture holds groups, in the shuffled and
+    // sequential modes the cell labels. Bring both in line with the current mode
+    // (app.js calls this on every palette change).
+    async function sync3DColors() {
+      if (!vgpu) return;
+      if (hasMask && gpuKind !== maskKind()) await refresh3DLabels();
+      if (vgpu && vgpu.setLabelPalette && window.__viewerLabelPalette) vgpu.setLabelPalette(window.__viewerLabelPalette());
+    }
+    window.__viewerVolumePaletteChanged = () => { sync3DColors().catch(() => {}); };
+    // label -> color group, for app.js to carry the current label across a mode switch
+    window.__viewerVolumeGroupOf = (l) => groupOfLabel(l | 0);
+    window.__viewerVolumeNextLabel = () => Math.max(1, labelGroups.length);   // max label + 1
+    // the cell labels the whole volume holds (every one has a color group), so
+    // sequential coloring spreads them all, not just this slice's
+    window.__viewerVolumeLabels = () => {
+      if (!window.__viewerVolumeActive || !window.__viewerVolumeActive()) return null;
+      const out = [];
+      for (let l = 1; l < labelGroups.length; l++) if (labelGroups[l] > 0) out.push(l);
+      return out;
+    };
 
     // reload the mask whenever the 2D image (re)loads (axis switch). Skipped during
     // the initial restore, which loads image+mask together in lockstep.
@@ -303,10 +344,11 @@
       // the slice at full (16-bit) precision, for the histogram and the 2D display
       const rawReady = window.__viewerFetchRawU16 ? window.__viewerFetchRawU16(url) : Promise.resolve(null);
       let maskReady = Promise.resolve(null);
+      const kind = maskKind();
       if (hasMask) {
         if (labelGroups.length <= 1) await fetchNColorMap();
         maskReady = fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
-                          "?z=" + z + "&axis=" + curAxis + "&kind=group&t=" + Date.now())
+                          "?z=" + z + "&axis=" + curAxis + "&kind=" + kind + "&t=" + Date.now())
           .then(async (r) => (r.ok ? { r, buf: await r.arrayBuffer() } : null)).catch(() => null);
       }
       const [, mask, raw] = await Promise.all([imgReady, maskReady, rawReady]);
@@ -318,7 +360,8 @@
       if (typeof window.__viewerSetSliceImageEl === "function") window.__viewerSetSliceImageEl(img, raw);
       else if (typeof window.__viewerSetSliceImage === "function") window.__viewerSetSliceImage(url);
       if (hasMask) {
-        if (mask) { applyNColorPalette(); window.__viewerSetMaskSlice(_bufToU32(mask.r, mask.buf)); }
+        if (kind !== maskKind()) updateMaskSlice(z);    // the mode switched mid-scrub: refetch in the new kind
+        else if (mask) { applyNColorPalette(); window.__viewerSetMaskSlice(_bufToU32(mask.r, mask.buf)); }
         else window.__viewerSetMaskSlice(null);
       }
     }
@@ -341,16 +384,17 @@
     // ncolor mode: a stroke paints the SELECTED COLOUR (group) and merges into
     // adjacent cells of the same colour — it is never a separate new cell that
     // gets recoloured. maskValues already hold group IDs, so the value app.js
-    // just painted (`after[0]`) IS the chosen group; 0 = erase.
+    // just painted (`after[0]`) IS the chosen group; 0 = erase. In shuffled or
+    // sequential mode maskValues hold cell labels, so `after[0]` is the label.
     window.__onViewerStroke = function (indices, after) {
       if (!indices || !indices.length) return;
       const dim = sliceDims(curAxis);
       const fp = new Uint8Array((dim.width | 0) * (dim.height | 0));
       for (let i = 0; i < indices.length; i++) fp[indices[i]] = 1;
-      const group = (after && after.length) ? (after[0] | 0) : 0;   // chosen colour; 0 = erase
+      const value = (after && after.length) ? (after[0] | 0) : 0;   // chosen color or label; 0 = erase
       const radius = (brushDim === 3 && window.__viewerBrushRadius) ? window.__viewerBrushRadius() : 0;
       fetch("/api/paint_sphere/" + encodeURIComponent(cfg.sessionId) +
-            "?z=" + slice + "&axis=" + curAxis + "&radius=" + radius + "&group=" + group, {
+            "?z=" + slice + "&axis=" + curAxis + "&radius=" + radius + "&" + paintQuery(value), {
         method: "POST", headers: { "content-type": "application/octet-stream" }, body: fp.buffer,
       }).then(async (r) => {
         if (!r.ok) return;
@@ -392,7 +436,9 @@
             "?z=" + slice + "&axis=" + curAxis + "&y=" + y + "&x=" + x)
         .then((r) => r.json()).then((j) => {
           pickedLabel = j.label | 0;                       // remember the cell to merge into
-          if (j.group > 0 && window.__viewerSetCurrentColor) window.__viewerSetCurrentColor(j.group);
+          if (!window.__viewerSetCurrentColor) return;
+          if (!nColorOn()) window.__viewerSetCurrentColor(j.label | 0);   // labels mode: the cell itself
+          else if (j.group > 0) window.__viewerSetCurrentColor(j.group);
         }).catch(() => {});
       return true;
     };
@@ -403,8 +449,10 @@
       // identity-merge; otherwise fill with the current colour.
       const group = (window.__viewerCurrentLabel ? window.__viewerCurrentLabel() : 0) | 0;
       const erasing = !!(window.__viewerEraseActive && window.__viewerEraseActive()) || group <= 0;
+      // labels mode: the current value IS a cell label, so the fill merges into it
       const q = erasing ? "&erase=1"
-              : (pickedLabel ? "&target=" + pickedLabel : "&group=" + group);
+              : (!nColorOn() ? "&target=" + group
+              : (pickedLabel ? "&target=" + pickedLabel : "&group=" + group));
       fetch("/api/fill_cell/" + encodeURIComponent(cfg.sessionId) +
             "?z=" + slice + "&axis=" + curAxis + "&y=" + y + "&x=" + x + q, { method: "POST" })
         .then(async (r) => {
@@ -423,9 +471,16 @@
     async function refresh3DLabels() {
       if (mode !== "3d" || !vgpu || typeof vgpu.updateLabels !== "function") { mask3dStale = true; return; }
       try {
-        const r = await fetch("/api/ncolor_volume/" + encodeURIComponent(cfg.sessionId));
-        if (!r.ok) { mask3dStale = true; return; }
-        vgpu.updateLabels(new Uint8Array(await r.arrayBuffer()));
+        let kind, r, buf;
+        do {                            // (again if the coloring mode switched mid-fetch)
+          kind = maskKind();
+          r = await fetch("/api/ncolor_volume/" + encodeURIComponent(cfg.sessionId) + "?kind=" + kind);
+          if (!r.ok) { mask3dStale = true; return; }
+          buf = await r.arrayBuffer();
+        } while (kind !== maskKind());
+        if (!vgpu) return;
+        vgpu.updateLabels(labelArray(r.headers.get("X-Mask-Dtype"), buf));
+        gpuKind = kind;
         mask3dStale = false;            // 3D texture now reflects the server volume
       } catch (e) { mask3dStale = true; }
     }
@@ -447,7 +502,7 @@
           // empty space → pick the ZERO marker (currentLabel 0) so the next stroke/
           // fill deletes; a cell → pick its colour.
           pickedLabel = label;
-          if (window.__viewerSetCurrentColor) window.__viewerSetCurrentColor(label ? (hit.group | 0) : 0);
+          if (window.__viewerSetCurrentColor) window.__viewerSetCurrentColor(label ? (nColorOn() ? (hit.group | 0) : label) : 0);
           return;
         }
         if (!label) return;                               // fill/erase on empty → nothing to fill
@@ -457,7 +512,8 @@
         const group = (window.__viewerCurrentLabel ? window.__viewerCurrentLabel() : 0) | 0;
         const erasing = !!(window.__viewerEraseActive && window.__viewerEraseActive()) || group <= 0;
         const q = erasing ? "&erase=1"
-                : (pickedLabel ? "&target=" + pickedLabel : "&group=" + group);
+                : (!nColorOn() ? "&target=" + group
+                : (pickedLabel ? "&target=" + pickedLabel : "&group=" + group));
         const fr = await fetch("/api/fill_ray/" + encodeURIComponent(cfg.sessionId) + "?" + q.slice(1),
                                { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ray) });
         if (!fr.ok) return;
@@ -480,7 +536,7 @@
       const snap = !!(window.__viewerBrushSnap && window.__viewerBrushSnap());
       try {
         const r = await fetch("/api/paint_balls/" + encodeURIComponent(cfg.sessionId) +
-          "?group=" + (value | 0) + "&radius=" + radius + "&snap=" + (snap ? 1 : 0),
+          "?" + paintQuery(value) + "&radius=" + radius + "&snap=" + (snap ? 1 : 0),
           { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ centers }) });
         if (r.ok) {
           const j = await r.json();
@@ -600,8 +656,13 @@
     // Binary volume (GET /api/volume_raw): float16 intensity already normalized
     // on the server, then the label volume. Uploads to the GPU as-is (~20x faster
     // than the JSON bundle's gzip + base64 + per-voxel normalize).
-    async function fetchVolumeRaw(sid) {
-      const r = await fetch("/api/volume_raw/" + encodeURIComponent(sid));
+    function labelArray(dtype, buf, offset = 0, n) {
+      const C = { uint8: Uint8Array, uint16: Uint16Array, uint32: Uint32Array }[dtype] || Uint8Array;
+      if (n == null) n = (buf.byteLength - offset) / C.BYTES_PER_ELEMENT;
+      return offset % C.BYTES_PER_ELEMENT ? new C(buf.slice(offset), 0, n) : new C(buf, offset, n);
+    }
+    async function fetchVolumeRaw(sid, kind) {
+      const r = await fetch("/api/volume_raw/" + encodeURIComponent(sid) + "?kind=" + (kind || "group"));
       if (!r.ok) throw new Error("volume_raw " + r.status);
       const buf = await r.arrayBuffer();
       const [W, H, D] = r.headers.get("X-Shape").split(",").map(Number), N = W * H * D;
@@ -624,7 +685,8 @@
       if (loading) return loading;
       loading = (async () => {
         const t0 = performance.now();
-        const decoded = await fetchVolumeRaw(cfg.sessionId);
+        const kind = maskKind();
+        const decoded = await fetchVolumeRaw(cfg.sessionId, kind);
         const tData = performance.now();
         vgpu = await window.VolumeGPU.create(vcanvas, decoded, {
           shaderUrl: "/static/js/raymarch.wgsl",
@@ -657,7 +719,9 @@
           transparent: !!(window.OcdHdrUI && window.OcdHdrUI.transparent),   // transparent low end
           onCameraChange: () => { if (vgpu) camState = vgpu.getCamera(); saveVolState(); },
           onFps: (fps, scale) => showFps(fps, scale),
+          labelPalette: window.__viewerLabelPalette ? window.__viewerLabelPalette() : null,
         });
+        gpuKind = decoded.mask ? kind : null;
         vgpu.setOverlay("axes", false);
         attach3DBrush(vgpu);                                       // draw / erase paint on the render
         if (camState && vgpu.setCamera) vgpu.setCamera(camState);   // restore saved rotation/zoom
@@ -678,6 +742,7 @@
           fpsHideT = setTimeout(() => { fpsEl.style.opacity = "0"; }, 2500);
         });
         applyLabelVisibilityToGpu();   // respect the current label style (e.g. hidden) on creation
+        if (gpuKind && gpuKind !== maskKind()) setTimeout(() => sync3DColors().catch(() => {}), 0);   // mode switched mid-load
         return vgpu;
       })();
       try {

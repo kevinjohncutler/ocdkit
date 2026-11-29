@@ -62,6 +62,7 @@ struct U {
 @group(0) @binding(4) var outTex : texture_storage_2d<rgba16float, write>;
 @group(0) @binding(5) var brickImg : texture_3d<f32>;   // max normalized intensity per brick
 @group(0) @binding(6) var brickLab : texture_3d<u32>;   // 1 if the brick holds any label voxel
+@group(0) @binding(7) var labPal : texture_2d<f32>;   // label colors (RGBA8, 1024 entries)
 
 override MODE : i32 = 1;             // 0 emission-absorption, 1 MIP, 2 mean, 3 MIDA, 4 attenuated MIP
 override SHOW_IMG : bool = true;
@@ -226,10 +227,11 @@ fn midaStep(acc : ptr<function, vec4<f32>>, mx : ptr<function, f32>, s : f32, se
 }
 fn labelColor(lab : u32) -> vec3<f32> {
   if (lab == 0u) { return vec3<f32>(0.0); }
-  let a = 6.28318530718 * fract(f32(lab) * 0.61803398875);
-  return vec3<f32>(sin(a) * 0.5 + 0.5,
-                   sin(a + 2.09439510239) * 0.5 + 0.5,
-                   sin(a + 4.18879020479) * 0.5 + 0.5);
+  // the 2D view's palette texture, indexed the same way (entry 0 is the
+  // background, labels cycle through 1..n-1), so a cell (shuffled / sequential)
+  // or an ncolor group has one color in both views
+  let n = textureDimensions(labPal).x;
+  return textureLoad(labPal, vec2<i32>(i32(1u + (lab - 1u) % (n - 1u)), 0), 0).rgb;
 }
 
 // Where the ray leaves the current brick: the first voxel past it (xyz) and the

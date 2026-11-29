@@ -163,6 +163,19 @@ def generate_sample_volume(shape=(64, 128, 128), n_cells=6, n_beads=4,
     return image, labels
 
 
+def project_sample_volume(image: ArrayLike, labels: ArrayLike) -> tuple[ArrayLike, ArrayLike]:
+    """A 2D version of a 3D sample, both ``(Y, X)``: the maximum-intensity
+    projection along z, and at each pixel the label of its brightest labeled
+    voxel (the cell the projection shows there). Labels keep their 3D numbers,
+    so a cell has the same color in both."""
+    image, labels = np.asarray(image), np.asarray(labels)
+    masked = np.where(labels > 0, image.astype(np.int32), -1)
+    z = masked.argmax(axis=0)[None]
+    lab2d = np.take_along_axis(labels, z, axis=0)[0]
+    lab2d[masked.max(axis=0) < 0] = 0
+    return image.max(axis=0), lab2d
+
+
 def generate_voxel_shapes_volume(shape=(32, 48, 64), background=20) -> tuple[ArrayLike, ArrayLike]:
     """A renderer test volume, ``(Z, Y, X)`` uint8, and a label per shape.
 
@@ -210,9 +223,10 @@ def generate_voxel_shapes_volume(shape=(32, 48, 64), background=20) -> tuple[Arr
 def sample_volume_path() -> Path:
     """Path of the built-in 3D sample TIFF, written with its ``_masks`` sidecar
     on first use (under ``~/.ocdkit/samples``), so the viewer loads it through
-    the ordinary open-a-volume path. The renderer test volume
-    (:func:`generate_voxel_shapes_volume`) is written next to it, so the file
-    list offers both."""
+    the ordinary open-a-volume path. Its 2D version
+    (:func:`project_sample_volume`, ``sample3d_v<N>_2d.tif`` with its masks) and
+    the renderer test volume (:func:`generate_voxel_shapes_volume`) are written
+    next to it, so the file list offers all three."""
     import tifffile
 
     d = Path.home() / ".ocdkit" / "samples"
@@ -223,6 +237,12 @@ def sample_volume_path() -> Path:
         image, labels = generate_sample_volume()
         tifffile.imwrite(msk, labels)
         tifffile.imwrite(img, image)
+    img2d = d / f"sample3d_v{SAMPLE_VOLUME_VERSION}_2d.tif"
+    msk2d = d / f"sample3d_v{SAMPLE_VOLUME_VERSION}_2d_masks.tif"
+    if not (img2d.is_file() and msk2d.is_file()):
+        image2d, labels2d = project_sample_volume(tifffile.imread(img), tifffile.imread(msk))
+        tifffile.imwrite(msk2d, labels2d)
+        tifffile.imwrite(img2d, image2d)
     shapes = d / "voxel_shapes.tif"
     if not shapes.is_file():
         d.mkdir(parents=True, exist_ok=True)

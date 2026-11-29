@@ -279,6 +279,27 @@ def api_select_mask_file(
     return {"ok": True}
 
 
+@router.get("/sidecar_mask/{session_id}")
+def api_sidecar_mask(session_id: str) -> dict:
+    """A 2D image's ``*_masks`` sidecar as a segmentation payload: the cell
+    labels (``mask``) and their N-color groups (``nColorMask``), base64 uint32,
+    so the page applies it as it would a segmentation."""
+    try:
+        state = SESSION_MANAGER.get(session_id)
+    except KeyError as exc:
+        raise UnknownSession() from exc
+    arr = SESSION_MANAGER.sidecar_mask_2d(state)
+    if arr is None:
+        raise NotFound("no_mask")
+    from ..masks import compute_ncolor_mask
+    labels = np.ascontiguousarray(arr.astype(np.uint32, copy=False))
+    groups = compute_ncolor_mask(labels.astype(np.int32), expand=True)
+    enc = lambda a: base64.b64encode(np.ascontiguousarray(a.astype(np.uint32, copy=False)).tobytes()).decode("ascii")
+    h, w = labels.shape
+    return {"mask": enc(labels), "nColorMask": enc(groups) if groups is not None else None,
+            "width": int(w), "height": int(h)}
+
+
 @router.get("/mask_slice/{session_id}")
 def api_mask_slice(session_id: str, z: int = 0, axis: int = 0, kind: str = "group") -> Response:
     """Raw bytes for mask slice ``z`` along ``axis``. ``kind='group'`` → ncolor
@@ -334,10 +355,12 @@ def api_ncolor_map(session_id: str) -> dict:
 
 @router.post("/paint_sphere/{session_id}")
 async def api_paint_sphere(session_id: str, request: Request, z: int = 0, axis: int = 0,
-                           group: int = 1, radius: int = 0) -> dict:
+                           group: int = 1, radius: int = 0, label: int = -1) -> dict:
     """Brush stroke → volume, in ncolor colour space. ``group`` is the selected
     colour; the stroke merges into adjacent same-colour cells (group 0 erases).
-    radius 0 = current slice, R = a true ball. Returns the affected label."""
+    ``label >= 0`` paints that cell label exactly instead (shuffled / sequential
+    coloring; 0 erases). radius 0 = current slice, R = a true ball. Returns the
+    affected label."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
@@ -350,7 +373,8 @@ async def api_paint_sphere(session_id: str, request: Request, z: int = 0, axis: 
     data = await request.body()
     try:
         footprint = _np.frombuffer(data, dtype=_np.uint8).reshape(sshape).astype(bool)
-        written = SESSION_MANAGER.paint_sphere(state, z, axis, group, radius, footprint)
+        written = SESSION_MANAGER.paint_sphere(state, z, axis, group, radius, footprint,
+                                               label=label if label >= 0 else None)
     except ValueError as exc:
         raise BadRequest("paint_failed", detail=str(exc)) from exc
     return {"ok": True, "label": written,
@@ -359,17 +383,19 @@ async def api_paint_sphere(session_id: str, request: Request, z: int = 0, axis: 
 
 @router.post("/paint_balls/{session_id}")
 async def api_paint_balls(session_id: str, request: Request, group: int = 1,
-                          radius: float = 1.0, snap: int = 0) -> dict:
+                          radius: float = 1.0, snap: int = 0, label: int = -1) -> dict:
     """3D-view brush stroke (body: ``{"centers": [[x, y, z], ...]}`` in voxel-index
     coordinates): paint the swept union of balls of ``radius`` voxels with colour
-    ``group``, merged into adjacent same-colour cells (group 0 erases)."""
+    ``group``, merged into adjacent same-color cells (group 0 erases), or with
+    cell ``label`` exactly when ``label >= 0``."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
     body = await request.json()
     try:
-        written = SESSION_MANAGER.paint_balls(state, body.get("centers") or [], radius, group, bool(snap))
+        written = SESSION_MANAGER.paint_balls(state, body.get("centers") or [], radius, group, bool(snap),
+                                              label=label if label >= 0 else None)
     except ValueError as exc:
         raise BadRequest("paint_failed", detail=str(exc)) from exc
     return {"ok": True, "label": written,
@@ -428,21 +454,22 @@ def api_fill_cell(session_id: str, z: int = 0, axis: int = 0, y: int = 0, x: int
 
 
 @router.get("/ncolor_volume/{session_id}")
-def api_ncolor_volume(session_id: str) -> Response:
-    """Raw ncolor group volume bytes (uint8, Z·Y·X order) for re-uploading the 3D
-    label texture in place after an edit — avoids a destroy/recreate flash."""
+def api_ncolor_volume(session_id: str, kind: str = "group") -> Response:
+    """Raw label volume bytes (Z·Y·X order) for re-uploading the 3D label texture
+    in place after an edit, which avoids a destroy/recreate flash. ``kind='group'``
+    sends the ncolor groups (uint8), ``kind='instance'`` the cell labels in the
+    smallest uint that holds them (dtype in X-Mask-Dtype)."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    import numpy as _np
-    g = SESSION_MANAGER.ensure_ncolor(state)
-    if g is None:
+    arr = SESSION_MANAGER.label_volume(state, kind)
+    if arr is None:
         raise NotFound("no_mask")
-    arr = _np.ascontiguousarray(g.astype(_np.uint8))     # ncolor groups are small
     nz, ny, nx = arr.shape
     return Response(content=arr.tobytes(), media_type="application/octet-stream",
-                    headers={"X-Shape": f"{nx},{ny},{nz}", "Cache-Control": "no-cache"})
+                    headers={"X-Shape": f"{nx},{ny},{nz}", "X-Mask-Dtype": str(arr.dtype),
+                             "Cache-Control": "no-cache"})
 
 
 @router.post("/pick_ray/{session_id}")
@@ -532,14 +559,15 @@ def api_volume_histogram(session_id: str) -> dict:
 
 
 @router.get("/volume_raw/{session_id}")
-def api_volume_raw(session_id: str) -> Response:
+def api_volume_raw(session_id: str, kind: str = "group") -> Response:
     """Binary 3D volume for the WebGPU view: float16 intensity (normalized)
-    followed by the label volume; layout in X-Shape / X-Image / X-Mask-Dtype."""
+    followed by the label volume (ncolor groups, or the cell labels with
+    ``kind='instance'``); layout in X-Shape / X-Image / X-Mask-Dtype."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    out = SESSION_MANAGER.encode_volume_raw(state)
+    out = SESSION_MANAGER.encode_volume_raw(state, kind)
     if out is None:
         raise NotFound("not_a_volume")
     body, headers = out

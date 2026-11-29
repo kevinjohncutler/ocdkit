@@ -1148,10 +1148,10 @@ vec3 hashColor(float label) {
 }
 
 vec3 paletteColor(float label) {
-  float size = max(u_paletteSize, 1.0);
-  // palette[0] = background, palette[1] = color for label 1, etc.
-  // So use label directly as index (no -1 offset)
-  float idx = mod(label, size);
+  float size = max(u_paletteSize, 2.0);
+  // palette[0] = background; labels cycle through entries 1..size-1
+  // (ViewerColormap.paletteIndex), so label 1024 is not drawn as the background
+  float idx = label > 0.5 ? 1.0 + mod(label - 1.0, size - 1.0) : 0.0;
   float u = (idx + 0.5) / size;
   return texture(u_paletteSampler, vec2(u, 0.5)).rgb;
 }
@@ -2761,9 +2761,10 @@ const paintingInitOptions = {
     if (value > currentMaxLabel) {
       currentMaxLabel = value;
       shufflePermutation = null;
-      paletteTextureDirty = true;
+      markPaletteDirty();
       clearColorCaches();
     }
+    refreshSequentialLabels();
     updateMaskLabel();
   },
   hasNColor,
@@ -3454,9 +3455,10 @@ function applyCurrentLabel(nextLabel, { scheduleSave = true } = {}) {
   if (normalized > currentMaxLabel) {
     currentMaxLabel = normalized;
     shufflePermutation = null;
-    paletteTextureDirty = true;
+    markPaletteDirty();
     clearColorCaches();
   }
+  if (refreshSequentialLabels()) draw();
   updateMaskLabel();
   if (scheduleSave) {
     scheduleStateSave();
@@ -3854,6 +3856,7 @@ function pushHistory(indices, before, after) {
   if (!vol && typeof ViewerHistory.push === 'function') {
     ViewerHistory.push(indices, before, after);
   }
+  if (!vol) refreshSequentialLabels();
   window.__viewerMaskEdited = true;   // volume-mode persists edited slices back
   if (typeof window.__onViewerStroke === 'function') {
     try { window.__onViewerStroke(indices, after); } catch (e) {}   // 3D brush hook
@@ -3918,6 +3921,7 @@ function undo() {
     return;
   }
   applyHistoryEntry(entry, false);
+  refreshSequentialLabels();
   // For large operations (>35% of image), do a full affinity rebuild like fill does
   // Otherwise, use incremental update
   const totalPixels = maskValues ? maskValues.length : 0;
@@ -3953,6 +3957,7 @@ function redo() {
     return;
   }
   applyHistoryEntry(entry, true);
+  refreshSequentialLabels();
   // For large operations (>35% of image), do a full affinity rebuild like fill does
   // Otherwise, use incremental update
   const totalPixels = maskValues ? maskValues.length : 0;
@@ -4356,6 +4361,23 @@ function collectViewerState() {
   };
 }
 
+// The 2D image's *_masks sidecar (GET /api/sidecar_mask), applied as a
+// segmentation: cell labels, or their N-color groups when N-color is on.
+async function loadSidecarMask() {
+  try {
+    const res = await fetch('/api/sidecar_mask/' + encodeURIComponent(sessionId));
+    if (!res.ok) return false;
+    applySegmentationMask(await res.json());
+    if (typeof ViewerHistory.clear === 'function') ViewerHistory.clear();
+    updateHistoryButtons();
+    scheduleStateSave();
+    return true;
+  } catch (err) {
+    console.warn('sidecar mask load failed', err);
+    return false;
+  }
+}
+
 function restoreViewerState(saved) {
   if (!saved || typeof saved !== 'object') {
     return;
@@ -4617,7 +4639,7 @@ function restoreViewerState(saved) {
     // Invalidate shuffle permutation cache since seed may have changed
     shufflePermutation = null;
     // Force palette rebuild to match restored shuffle settings
-    paletteTextureDirty = true;
+    markPaletteDirty();
     clearColorCaches();
     renderNColorSwatches();
     updateNColorPanel();
@@ -7269,7 +7291,7 @@ function recomputeNColorFromCurrentMask(forceActive = false) {
             applyAffinityGraphPayload(savedAffinityGraphPayload);
           }
           clearColorCaches();
-          paletteTextureDirty = true;
+          markPaletteDirty();
           if (isWebglPipelineActive()) {
             markMaskTextureFullDirty();
             markOutlineTextureFullDirty();
@@ -7828,14 +7850,72 @@ function updateImageCmapTexture() {
 function getLabelColorFraction(label) {
   return ViewerColormap.getLabelColorFraction(
     label, labelShuffle, labelShuffleSeed,
-    ViewerColormap.colormapHasOffset(labelColormap), nColorHueOffset,
+    ViewerColormap.colormapHasOffset(labelColormap), nColorHueOffset, sequentialLabelSlots(),
   );
 }
 function getColormapColor(label) {
   return ViewerColormap.getColormapColor(
-    label, labelColormap, labelShuffle, labelShuffleSeed, nColorHueOffset,
+    label, labelColormap, labelShuffle, labelShuffleSeed, nColorHueOffset, sequentialLabelSlots(),
   );
 }
+
+// The label modes spread the labels the image holds evenly over the whole
+// colormap (ViewerColormap.getLabelColorFraction): sequential in label order, so
+// 20 cells run from one end of it to the other, shuffled in a seeded order. The list holds the labels present (a volume's from
+// the server, a 2D image's from maskValues) and the label being drawn, so a new
+// cell has its color before its first stroke and keeps it after.
+let sequentialLabels = null;   // ascending Int32Array; null = gather on next use
+
+function gatherSequentialLabels() {
+  let seen = new Uint8Array(1024);
+  const mark = (l) => {
+    if (l >= seen.length) {
+      const grown = new Uint8Array(Math.max(l + 1, seen.length * 2));
+      grown.set(seen);
+      seen = grown;
+    }
+    seen[l] = 1;
+  };
+  const vol = (typeof window.__viewerVolumeLabels === 'function') ? window.__viewerVolumeLabels() : null;
+  if (vol) {
+    for (let i = 0; i < vol.length; i += 1) if (vol[i] > 0) mark(vol[i] | 0);
+  } else if (maskValues) {
+    for (let i = 0; i < maskValues.length; i += 1) {
+      const l = maskValues[i];
+      if (l && (l >= seen.length || !seen[l])) mark(l);
+    }
+  }
+  if ((currentLabel | 0) > 0) mark(currentLabel | 0);
+  let n = 0;
+  for (let l = 1; l < seen.length; l += 1) n += seen[l];
+  const out = new Int32Array(n);
+  for (let l = 1, k = 0; l < seen.length; l += 1) if (seen[l]) out[k++] = l;
+  return out;
+}
+
+// the labels the label modes spread, or null in N-color mode
+function sequentialLabelSlots() {
+  if (nColorActive) return null;
+  if (!sequentialLabels) sequentialLabels = gatherSequentialLabels();
+  return sequentialLabels;
+}
+
+// The mask or the current label changed: in the label modes, recolor when the
+// set of labels moved. (In N-color mode, gather afresh on the next use.)
+function refreshSequentialLabels() {
+  if (nColorActive) { sequentialLabels = null; return false; }
+  const prev = sequentialLabels;
+  const next = gatherSequentialLabels();
+  let same = !!prev && prev.length === next.length;
+  for (let i = 0; same && i < next.length; i += 1) same = prev[i] === next[i];
+  sequentialLabels = next;
+  if (same) return false;
+  clearColorCaches();
+  markPaletteDirty();
+  if (isWebglPipelineActive()) markMaskTextureFullDirty(); else if (typeof redrawMaskCanvas === 'function') redrawMaskCanvas();
+  return true;
+}
+window.__viewerLabelsChanged = () => { if (refreshSequentialLabels()) { updateLabelControls(); draw(); } };
 
 /**
  * Update max label tracking.
@@ -7851,9 +7931,10 @@ function updateMaxLabelFromMask() {
     currentMaxLabel = maxL;
     // Invalidate shuffle permutation cache
     shufflePermutation = null;
-    paletteTextureDirty = true;
+    markPaletteDirty();
     clearColorCaches();
   }
+  refreshSequentialLabels();
 }
 
 function buildShufflePermutation() {
@@ -8020,11 +8101,12 @@ window.__viewerSetSliceImage = function (url) {
 // null to clear. Renders with the current label palette + opacity, so volumetric
 // masks scrub in the 2D view just like a segmented/hand-drawn mask. (Outline
 // style + affinity-graph editing for loaded masks are a follow-up.)
-// Show a volumetric mask slice. `groups` are ncolor group IDs (computed once on
-// the whole volume → adjacent cells differ + colors match the 3D render);
-// maskValues holds the groups so the N-color palette has no adjacent collisions
-// and the affinity/outline (group boundaries == cell boundaries) is reliable.
-// `instance` (identity labels) is kept separately for picking / persistence.
+// Show a volumetric mask slice. In N-color mode the values are ncolor group IDs
+// (computed once on the whole volume → adjacent cells differ + colors match the
+// 3D render), so the N-color palette has no adjacent collisions and the
+// affinity/outline (group boundaries == cell boundaries) is reliable. In
+// shuffled / sequential mode they are the cell labels. volume-mode.js fetches
+// the kind that matches `nColorActive`; this never changes the mode.
 window.__viewerSetMaskSlice = function (groups) {
   let nz = false;
   if (groups && groups.length === maskValues.length) {
@@ -8033,8 +8115,7 @@ window.__viewerSetMaskSlice = function (groups) {
   } else {
     maskValues.fill(0);
   }
-  nColorInstanceMask = null;
-  nColorActive = true;                            // colored by the per-group palette
+  nColorInstanceMask = null;                      // the server holds the labels
   maskHasNonZero = nz;
   window.__viewerMaskApplied = nz;   // test/automation hook
   if (typeof updateMaxLabelFromMask === 'function') updateMaxLabelFromMask();
@@ -8048,12 +8129,13 @@ window.__viewerSetMaskSlice = function (groups) {
   maskTextureFullDirty = true;
   outlineTextureFullDirty = true;
   needsMaskRedraw = true;
-  paletteTextureDirty = true;
+  markPaletteDirty();
   applyMaskRedrawImmediate();
   draw();
 };
 
 window.__viewerGetMask = function () { return maskValues; };
+window.__viewerNColorActive = function () { return Boolean(nColorActive); };
 
 // Brush radius in pixels (for the 3D sphere brush) + the active label.
 window.__viewerBrushRadius = function () { return Math.max(1, Math.round(brushDiameter / 2)); };
@@ -8294,6 +8376,7 @@ function strokeOutlinePath(pts, w) {
 // HIST_CURVE_MARGIN on every side, so the stroke's outer half and round caps at
 // the plot's edges are not cut off (nothing paints outside an element's box).
 const HIST_CURVE_MARGIN = 4;
+const HIST_TICK_MARGIN = 8;   // the overlay's reach past each side (bound ticks)
 function updateHistogramCurve(pts, width, height) {
   const el = document.getElementById('histogramCurve');
   if (!el) return;
@@ -8327,6 +8410,35 @@ function updateHistogramCurve(pts, width, height) {
 const HIST_FILL_OPACITY = 0.35;
 const HIST_EDGE_WIDTH = 1.5;
 
+// Histogram scale ticks: the count levels, drawn pointing out from the window's
+// bound lines (left from the low one, right from the high one), so the vertical
+// scale reads at a glance. Log view: powers of ten, with shorter 2..9 between
+// them bunching up toward the next (log paper); linear view: evenly spaced
+// round counts.
+function histGuideLevels(maxCount) {
+  const out = [];
+  if (!(maxCount > 0)) return out;
+  if (histPrefs.log) {
+    if (maxCount < 10) return out;
+    for (let k = 0; 10 ** k <= maxCount; k += 1) {
+      for (let m = 1; m <= 9; m += 1) {
+        const c = m * 10 ** k;
+        if (c > maxCount) break;
+        out.push({ c, major: m === 1 });
+      }
+    }
+  } else {
+    const raw = maxCount / 6, p = 10 ** Math.floor(Math.log10(raw));
+    const step = [1, 2, 2.5, 5, 10].map((f) => f * p).find((v) => v >= raw);
+    for (let c = step; c <= maxCount; c += step) out.push({ c, major: true });
+  }
+  return out;
+}
+// the y of a bin count, as the bars draw it
+function histCountY(c, maxCount, height) {
+  const v = histPrefs.log ? Math.log1p(c) / Math.log1p(maxCount) : c / maxCount;
+  return height - v * (height - 4);
+}
 function renderHistogram() {
   if (!histogramCanvas || !histogramData) {
     return;
@@ -8358,8 +8470,11 @@ function renderHistogram() {
       const value = histPrefs.log ? Math.log1p(histogramData[i]) / Math.log1p(maxCount) : histogramData[i] / maxCount;
       tops.push(height - value * (height - 4));
     }
-    const edgePath = () => {
-      ctx.moveTo(0, tops[0]);
+    // `join`: continue the current subpath (the fill's bottom-left corner); a
+    // moveTo there would start a new one and the fill would close from the
+    // bottom-right corner to the first bin's top, losing a wedge on the left
+    const edgePath = (join = false) => {
+      if (join) ctx.lineTo(0, tops[0]); else ctx.moveTo(0, tops[0]);
       tops.forEach((y, i) => ctx.lineTo((i + 0.5) * binWidth, y));
       ctx.lineTo(width, tops[255]);
     };
@@ -8368,7 +8483,7 @@ function renderHistogram() {
     ctx.fillStyle = accentColor;
     ctx.beginPath();
     ctx.moveTo(0, height);
-    edgePath();
+    edgePath(true);
     ctx.lineTo(width, height);
     ctx.closePath();
     ctx.fill();
@@ -8421,14 +8536,16 @@ function renderHistogramTop(width, height, lowX, highX) {
   const ctx = top && top.getContext('2d');
   if (!ctx) return;
   const dpr = window.devicePixelRatio || 1;
-  const bw = Math.max(1, Math.round(width * dpr)), bh = Math.max(1, Math.round(height * dpr));
+  const M = HIST_TICK_MARGIN, EW = width + 2 * M;   // (room for the bounds' outward ticks)
+  const bw = Math.max(1, Math.round(EW * dpr)), bh = Math.max(1, Math.round(height * dpr));
   if (top.width !== bw || top.height !== bh) { top.width = bw; top.height = bh; }
-  top.style.left = histogramCanvas.offsetLeft + 'px';
+  top.style.left = (histogramCanvas.offsetLeft - M) + 'px';
   top.style.top = histogramCanvas.offsetTop + 'px';
-  top.style.width = width + 'px';
+  top.style.width = EW + 'px';
   top.style.height = height + 'px';
-  ctx.setTransform(bw / width, 0, 0, bh / height, 0, 0);
-  ctx.clearRect(0, 0, width, height);
+  ctx.setTransform(bw / EW, 0, 0, bh / height, 0, 0);
+  ctx.clearRect(0, 0, EW, height);
+  ctx.translate(M, 0);
   // the bottom axis as the row icons render (their color at their label opacity);
   // the bound lines (the handles) in the text color
   const iconEl = document.getElementById('imageCmapIcon');
@@ -8447,6 +8564,18 @@ function renderHistogramTop(width, height, lowX, highX) {
   ctx.moveTo(highX, 0);
   ctx.lineTo(highX, height);
   ctx.stroke();
+  if (histogramData) {
+    // the scale's levels as ticks pointing out from the bound lines
+    const maxCount = Math.max(...histogramData);
+    ctx.fillStyle = liveText || '#ffffff';
+    for (const { c, major } of histGuideLevels(maxCount)) {
+      const y = Math.round(histCountY(c, maxCount, height)), len = major ? 5 : 3;
+      ctx.globalAlpha = major ? 0.9 : 0.5;
+      ctx.fillRect(lowX - 0.5 - len, y, len, 1);
+      ctx.fillRect(highX + 0.5, y, len, 1);
+    }
+    ctx.globalAlpha = 1;
+  }
 }
 // redraw when the panel resizes or the window moves to a display of another density
 if (histogramCanvas && typeof ResizeObserver === 'function') {
@@ -8868,7 +8997,7 @@ function setNColorPaletteColors(colors, { render = true, schedule = true } = {})
   }
   if (nColorActive) {
     clearColorCaches();
-    paletteTextureDirty = true;
+    markPaletteDirty();
     if (isWebglPipelineActive()) {
       markMaskTextureFullDirty();
       markOutlineTextureFullDirty();
@@ -8891,8 +9020,24 @@ function buildPaletteTextureData() {
     shuffle: labelShuffle,
     seed: labelShuffleSeed,
     hueOffset: nColorHueOffset,
+    labels: sequentialLabelSlots(),
   });
 }
+
+// The label palette changed (coloring mode, colormap, shuffle seed, N-color
+// colors): the 2D view re-uploads it on its next draw, and a volume's 3D view is
+// told once per change batch so its label colors stay the same as the slice's.
+function markPaletteDirty() {
+  paletteTextureDirty = true;
+  if (markPaletteDirty.queued || typeof window.__viewerVolumePaletteChanged !== 'function') return;
+  markPaletteDirty.queued = true;
+  queueMicrotask(() => {
+    markPaletteDirty.queued = false;
+    try { window.__viewerVolumePaletteChanged(); } catch (e) { /* the 3D view is optional */ }
+  });
+}
+// the label palette as the 2D view's texture bytes (RGBA8, label l at entry l % 1024)
+window.__viewerLabelPalette = () => buildPaletteTextureData();
 
 function updatePaletteTextureIfNeeded() {
   if (!paletteTextureDirty) return;
@@ -8940,7 +9085,7 @@ function formatLabelsFromCurrentMask() {
           }
           maskHasNonZero = hasNonZero;
           clearColorCaches();
-          paletteTextureDirty = true;
+          markPaletteDirty();
           if (isWebglPipelineActive()) {
             markMaskTextureFullDirty();
             markOutlineTextureFullDirty();
@@ -8973,7 +9118,107 @@ function formatLabelsFromCurrentMask() {
   });
 }
 
+// N-color OFF on a 2D mask: rebuild cell labels from the current color groups.
+// Each 4-connected region of one group is a cell. It keeps the label it had when
+// N-color was switched on (the saved label of that group covering most of it),
+// so strokes painted in N-color mode extend, merge, or erase cells just as they
+// looked; a region with no saved label of its own group becomes a new cell.
+function instanceLabelsFromGroups(groups, saved, width, height) {
+  const n = groups.length;
+  const out = new Uint32Array(n);
+  const haveSaved = Boolean(saved && saved.length === n);
+  let nextLabel = 1;
+  // each saved label's group when N-color went on (majority over its pixels)
+  const groupOf = new Map();
+  if (haveSaved) {
+    const votes = new Map();
+    for (let i = 0; i < n; i += 1) {
+      const l = saved[i] | 0;
+      if (l <= 0) continue;
+      if (l >= nextLabel) nextLabel = l + 1;
+      const g = groups[i] | 0;
+      if (g <= 0) continue;
+      let v = votes.get(l);
+      if (!v) { v = new Map(); votes.set(l, v); }
+      v.set(g, (v.get(g) || 0) + 1);
+    }
+    votes.forEach((v, l) => {
+      let best = 0; let bestN = -1;
+      v.forEach((c, g) => { if (c > bestN) { bestN = c; best = g; } });
+      groupOf.set(l, best);
+    });
+  }
+  const seen = new Uint8Array(n);
+  const stack = new Int32Array(n);
+  const members = new Int32Array(n);
+  for (let s = 0; s < n; s += 1) {
+    const g = groups[s] | 0;
+    if (g <= 0 || seen[s]) continue;
+    let top = 0; let count = 0;
+    stack[top++] = s; seen[s] = 1;
+    const tally = new Map();
+    while (top > 0) {
+      const i = stack[--top];
+      members[count++] = i;
+      if (haveSaved) {
+        const l = saved[i] | 0;
+        if (l > 0 && groupOf.get(l) === g) tally.set(l, (tally.get(l) || 0) + 1);
+      }
+      const x = i % width; const y = (i - x) / width;
+      if (x > 0 && !seen[i - 1] && (groups[i - 1] | 0) === g) { seen[i - 1] = 1; stack[top++] = i - 1; }
+      if (x < width - 1 && !seen[i + 1] && (groups[i + 1] | 0) === g) { seen[i + 1] = 1; stack[top++] = i + 1; }
+      if (y > 0 && !seen[i - width] && (groups[i - width] | 0) === g) { seen[i - width] = 1; stack[top++] = i - width; }
+      if (y < height - 1 && !seen[i + width] && (groups[i + width] | 0) === g) { seen[i + width] = 1; stack[top++] = i + width; }
+    }
+    let label = 0; let bestN = 0;
+    tally.forEach((c, l) => { if (c > bestN || (c === bestN && l < label)) { bestN = c; label = l; } });
+    if (!label) label = nextLabel++;
+    for (let k = 0; k < count; k += 1) out[members[k]] = label;
+  }
+  return out;
+}
+
+// A volume: the server holds the cell labels, so switching the coloring mode
+// only reloads the slice as groups (N-color) or labels (shuffled / sequential).
+function toggleVolumeColorMode() {
+  const prevLabel = currentLabel | 0;
+  const turningOn = !nColorActive;
+  nColorActive = turningOn;
+  nColorInstanceMask = null;
+  if (turningOn) {
+    const g = window.__viewerVolumeGroupOf ? (window.__viewerVolumeGroupOf(prevLabel) | 0) : 0;
+    currentLabel = g > 0 ? g : 1;                     // the chosen cell's color
+  } else {
+    // a color group is not a cell: start a new one (the next free label)
+    const next = window.__viewerVolumeNextLabel ? (window.__viewerVolumeNextLabel() | 0) : 0;
+    currentLabel = next > 0 ? next : 1;
+  }
+  if (autoNColorToggle) autoNColorToggle.checked = nColorActive;
+  Promise.resolve(window.__viewerVolumeColorModeChanged()).catch(() => {}).then(() => {
+    if (currentLabel > currentMaxLabel) currentMaxLabel = currentLabel;
+    sequentialLabels = null;
+    clearColorCaches();
+    markPaletteDirty();
+    if (isWebglPipelineActive()) {
+      markMaskTextureFullDirty();
+      markOutlineTextureFullDirty();
+    } else {
+      redrawMaskCanvas();
+    }
+    updateMaskLabel();
+    updateColorModeLabel();
+    updateNColorPanel();
+    draw();
+    scheduleStateSave();
+  });
+}
+
 function toggleColorMode() {
+  if (typeof window.__viewerVolumeActive === 'function' && window.__viewerVolumeActive()
+      && typeof window.__viewerVolumeColorModeChanged === 'function') {
+    toggleVolumeColorMode();
+    return;
+  }
   if (!nColorActive) {
     // ON: compute groups from current mask and write into maskValues.
     lastLabelBeforeNColor = currentLabel;
@@ -8998,7 +9243,7 @@ function toggleColorMode() {
       } catch (_) { currentLabel = 1; }
       updateMaskLabel();
       updateColorModeLabel();
-      paletteTextureDirty = true;
+      markPaletteDirty();
       if (autoNColorToggle) autoNColorToggle.checked = nColorActive;
       updateNColorPanel();
       draw();
@@ -9006,25 +9251,24 @@ function toggleColorMode() {
     });
     return;
   }
-  // OFF: restore saved instance mask directly (don't recompute from affinity graph)
-  // The nColorInstanceMask was saved when N-color was turned ON - use it directly
+  // OFF: rebuild the cell labels from the current groups and the labels saved
+  // when N-color went on. (Restoring the saved mask as is dropped every edit
+  // made in N-color mode.)
   const prevLabel = currentLabel | 0;
   const savedInstance = (nColorInstanceMask && nColorInstanceMask.length === maskValues.length)
     ? nColorInstanceMask
     : null;
 
   if (savedInstance) {
-    // Restore directly from saved instance mask
-    // Count unique labels to verify
-    const uniqueLabels = new Set();
-    for (let i = 0; i < savedInstance.length; i++) {
-      if (savedInstance[i] > 0) uniqueLabels.add(savedInstance[i]);
-    }
-    log(`[ncolor] OFF: restoring saved instance mask directly (${uniqueLabels.size} unique labels)`);
-    maskValues.set(savedInstance);
-    maskHasNonZero = true;
+    const labels = instanceLabelsFromGroups(maskValues, savedInstance, imgWidth, imgHeight);
+    let nz = false;
+    for (let i = 0; i < labels.length; i += 1) { if (labels[i]) { nz = true; break; } }
+    log('[ncolor] OFF: rebuilt cell labels from the groups and the saved labels');
+    maskValues.set(labels);
+    maskHasNonZero = nz;
     nColorActive = false;
     nColorInstanceMask = null;
+    if (paintingApi && typeof paintingApi.rebuildComponents === 'function') paintingApi.rebuildComponents();
   } else {
     // No saved mask - fall back to relabeling from affinity (legacy behavior)
     log('[ncolor] OFF: no saved instance mask, falling back to relabelFromAffinity');
@@ -9038,7 +9282,10 @@ function toggleColorMode() {
     relabelFromAffinity()
       .then((ok) => {
         if (!ok) {
-          console.warn('relabel_from_affinity failed during N-color OFF');
+          // no plugin relabel: each connected region of one group is a cell
+          log('[ncolor] OFF: relabel unavailable, labeling the connected regions of each group');
+          maskValues.set(instanceLabelsFromGroups(maskValues, null, imgWidth, imgHeight));
+          if (paintingApi && typeof paintingApi.rebuildComponents === 'function') paintingApi.rebuildComponents();
         }
         nColorActive = false;
         nColorInstanceMask = null;
@@ -9060,7 +9307,7 @@ function toggleColorMode() {
     // CRITICAL: Update currentMaxLabel to reflect actual labels in restored mask
     updateMaxLabelFromMask();
     clearColorCaches();
-    paletteTextureDirty = true;
+    markPaletteDirty();
     if (isWebglPipelineActive()) {
       markMaskTextureFullDirty();
       markOutlineTextureFullDirty();
@@ -9084,7 +9331,7 @@ function toggleColorMode() {
     } catch (_) { currentLabel = 1; }
     updateMaskLabel();
     updateColorModeLabel();
-    paletteTextureDirty = true;
+    markPaletteDirty();
     if (autoNColorToggle) autoNColorToggle.checked = nColorActive;
     updateNColorPanel();
     draw();
@@ -9758,7 +10005,7 @@ function applySegmentationMask(payload, options = {}) {
   resetNColorAssignments();
   clearColorCaches();
   // CRITICAL: Must rebuild palette texture to reflect current nColorActive state
-  paletteTextureDirty = true;
+  markPaletteDirty();
   if (isWebglPipelineActive()) {
     markMaskTextureFullDirty();
     markOutlineTextureFullDirty();
@@ -10898,6 +11145,11 @@ function initialize() {
       draw();
       scheduleAffinityRebuildIfStale('initialize');
     }
+    // a 2D image with a *_masks file beside it opens with those labels, unless
+    // its saved state brought labels of its own (edits made earlier win)
+    if (CONFIG.hasSidecarMask && !CONFIG.isVolume && !maskHasNonZero) {
+      loadSidecarMask();
+    }
     resizeCanvas();
     updateBrushControls();
     updateToolButtons();
@@ -11013,7 +11265,7 @@ function reinitializeForNewImage(config) {
   currentLabel = 1;
   currentMaxLabel = 128;
   shufflePermutation = null;
-  paletteTextureDirty = true;
+  markPaletteDirty();
 
   // 7. Re-init painting module with new buffer references
   paintingInitOptions.maskValues = maskValues;
@@ -11549,7 +11801,7 @@ function initCmapSelect() {
   cmapSelect.addEventListener('change', () => {
     labelColormap = cmapSelect.value || 'sinebow';
     clearColorCaches();
-    paletteTextureDirty = true;
+    markPaletteDirty();
     updateCmapPanelUI();
     // Regenerate N-color palette with new colormap
     const count = nColorPaletteColors.length || DEFAULT_NCOLOR_COUNT;
@@ -11824,7 +12076,7 @@ if (cmapHueOffsetSlider) {
     renderNColorSwatches();
     // Always update display (affects both N-color and instance mode for cyclic colormaps)
     clearColorCaches();
-    paletteTextureDirty = true;
+    markPaletteDirty();
     if (isWebglPipelineActive()) {
       markMaskTextureFullDirty();
       markOutlineTextureFullDirty();
@@ -11845,10 +12097,10 @@ if (labelShuffleToggle) {
     labelShuffle = Boolean(evt.target.checked);
     // Invalidate shuffle permutation cache
     shufflePermutation = null;
-    paletteTextureDirty = true;
+    markPaletteDirty();
     updateLabelShuffleControls();
     clearColorCaches();
-    paletteTextureDirty = true;
+    markPaletteDirty();
     updateInstanceColormapPreview();
     if (!nColorActive) {
       if (isWebglPipelineActive()) {
@@ -11892,10 +12144,10 @@ if (labelShuffleSeedInput) {
     labelShuffleSeed = Number.isFinite(value) ? value : 0;
     // Invalidate shuffle permutation cache
     shufflePermutation = null;
-    paletteTextureDirty = true;
+    markPaletteDirty();
     evt.target.value = String(labelShuffleSeed);
     clearColorCaches();
-    paletteTextureDirty = true;
+    markPaletteDirty();
     updateInstanceColormapPreview();
     if (!nColorActive) {
       if (isWebglPipelineActive()) {

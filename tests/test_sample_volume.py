@@ -71,3 +71,20 @@ def test_voxel_shapes_volume_is_exact():
     zz, yy, xx = np.nonzero(lab == 8)                                    # the line along z
     assert len(set(zz.tolist())) == 8 and len(set(yy.tolist())) == 1 and len(set(xx.tolist())) == 1
     assert sorted(set(img[lab == 14].tolist())) == [80, 130, 180, 230]  # the ramp block
+
+
+def test_2d_sample_is_the_projection_of_the_3d_one(tmp_path, monkeypatch):
+    tifffile = pytest.importorskip("tifffile")
+    from ocdkit.viewer import sample_image as si
+    monkeypatch.setattr(si.Path, "home", classmethod(lambda cls: tmp_path))
+    img3 = si.sample_volume_path()
+    d = img3.parent
+    img2 = tifffile.imread(d / f"sample3d_v{si.SAMPLE_VOLUME_VERSION}_2d.tif")
+    lab2 = tifffile.imread(d / f"sample3d_v{si.SAMPLE_VOLUME_VERSION}_2d_masks.tif")
+    vol, lab3 = tifffile.imread(img3), tifffile.imread(d / f"sample3d_v{si.SAMPLE_VOLUME_VERSION}_masks.tif")
+    assert img2.shape == lab2.shape == vol.shape[1:]
+    assert np.array_equal(img2, vol.max(axis=0))
+    assert ((lab2 > 0) == (lab3 > 0).any(axis=0)).all()      # labeled wherever a cell projects
+    assert set(np.unique(lab2)) <= set(np.unique(lab3))       # with the cells' 3D numbers
+    y, x = np.argwhere(lab2 > 0)[0]
+    assert lab2[y, x] in lab3[:, y, x]
