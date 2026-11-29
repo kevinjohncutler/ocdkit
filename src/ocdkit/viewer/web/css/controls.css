@@ -2617,7 +2617,12 @@ button:not(:disabled):hover {
 /* (the brush toggle's buttons had 14 px side padding, which squeezed a 20 px icon
    once the segments narrowed to the title column) */
 .brush-dim-toggle > .kernel-option { padding-left: 4px; padding-right: 4px; }
-.brush-options-row .brush-dim-toggle[hidden] { display: none; }
+/* 2D data: the brush is always 2D, so only the 3D segment is unavailable: its icon
+   fades and it does not light up on hover; the toggle and the 2D segment are unchanged */
+.brush-dim-toggle > .kernel-option:disabled { opacity: 1; cursor: default; }
+.brush-dim-toggle > .kernel-option:disabled > .seg-icon { opacity: 0.3; }
+.brush-dim-toggle > .kernel-option:disabled:hover::before { background: transparent; }
+.brush-dim-toggle > .kernel-option:disabled:hover { color: var(--panel-text-color); }
 .brush-options-row .icon-toggle { flex: 0 0 calc(2 * var(--unit, 35px) - 3px); margin-left: auto; }
 .brush-options-row .icon-toggle > svg { width: 18px; height: 18px; }
 /* row labels keep their width (normalizeLabelWidths sets one width per panel) */

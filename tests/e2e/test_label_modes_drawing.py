@@ -248,6 +248,22 @@ def test_2d_picker_and_fill_follow_the_mode(page2d):
 # 3D volume (slice view)
 # ---------------------------------------------------------------------------
 
+_BRUSH_DIM_JS = """() => { const g = document.getElementById('brushDimRow'), r = g.getBoundingClientRect();
+  const bs = [...g.querySelectorAll('[data-brush]')];
+  return { w: r.width, h: r.height, opacity: +getComputedStyle(g).opacity, disabled: bs.map((b) => b.disabled),
+    icon: bs.map((b) => +getComputedStyle(b.querySelector('.seg-icon')).opacity) }; }"""
+
+
+def test_2d_brush_dimension_toggle_grays_out_only_3d(page2d):
+    """2D data has no 3D brush: the toggle keeps its place in the brush row (no
+    gap) and only the 3D segment is disabled, with its icon faded."""
+    _tool(page2d, "draw")
+    st = page2d.evaluate(_BRUSH_DIM_JS)
+    assert st["w"] > 0 and st["h"] > 0 and st["opacity"] == 1, st
+    assert st["disabled"] == [False, True], st
+    assert st["icon"][0] == 1 and st["icon"][1] < 1, st
+
+
 def _free_port():
     with closing(socket.socket(socket.AF_INET, socket.SOCK_STREAM)) as s:
         s.bind(("127.0.0.1", 0))
@@ -440,6 +456,12 @@ def test_volume_label_mode_3d_brush_paints_a_ball_of_the_label(page3d):
     finally:
         pg.click("#brushDimRow [data-brush='2']")
         _undo_all(pg)
+
+
+def test_volume_brush_dimension_toggle_is_live(page3d):
+    _tool(page3d, "draw")
+    st = page3d.evaluate(_BRUSH_DIM_JS)
+    assert st["w"] > 0 and st["disabled"] == [False, False] and st["icon"] == [1, 1], st
 
 
 def test_volume_ncolor_stroke_merges_by_color(page3d):

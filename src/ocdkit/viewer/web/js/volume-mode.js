@@ -579,9 +579,11 @@
     }
     const brushDimRow = document.getElementById("brushDimRow");
     if (brushDimRow) {
-      brushDimRow.hidden = false;                       // brush dimension only exists for 3D data
-      brushDimRow.querySelectorAll("[data-brush]").forEach((b) =>
-        b.addEventListener("click", () => setBrushDim(parseInt(b.getAttribute("data-brush"), 10))));
+      // (on a 2D image the 3D segment stays disabled: its brush is always 2D)
+      brushDimRow.querySelectorAll("[data-brush]").forEach((b) => {
+        b.disabled = false;
+        b.addEventListener("click", () => setBrushDim(parseInt(b.getAttribute("data-brush"), 10)));
+      });
     }
 
     // switch slicing axis: dimensions change, so reinit the 2D view
