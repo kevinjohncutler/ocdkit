@@ -3544,6 +3544,12 @@ function updateToolOptions() {
     const active = tools.includes(mode);
     block.style.display = active ? 'flex' : 'none';
   });
+  // a tool with no options (fill, eyedropper) hides the pane body too, so the
+  // pane is just its header row instead of keeping the body's gap below it
+  const hasOptions = toolOptionsBlocks.some((block) => block.style.display !== 'none'
+    && !block.classList.contains('tool-options--empty'));
+  const body = toolOptionsBlocks[0].closest('.panel-body');
+  if (body) body.hidden = !hasOptions;
 }
 
 function updateToolButtons() {
@@ -11657,11 +11663,17 @@ function updateSystemInfo(info) {
     if (icon) icon.dataset.state = known ? 'ok' : 'off';
   }
   if (systemRamEl) {
-    const used = formatBytes(info.ram_used);
+    // "used / total GB": both in the total's unit, the unit written once
     const total = formatBytes(info.ram_total);
-    systemRamEl.textContent = used !== '--' && total !== '--'
-      ? `${used} / ${total}`
-      : '--';
+    const usedBytes = Number(info.ram_used);
+    if (total !== '--' && Number.isFinite(usedBytes)) {
+      const [totalNum, unit] = total.split(' ');
+      const scale = 1024 ** ['B', 'KB', 'MB', 'GB', 'TB'].indexOf(unit);
+      const used = (Math.max(0, usedBytes) / scale).toFixed(scale >= 1024 ** 2 ? 1 : 0);
+      systemRamEl.textContent = `${used} / ${totalNum} ${unit}`;
+    } else {
+      systemRamEl.textContent = '--';
+    }
   }
   if (systemCpuEl) {
     // Visible: brand only (single line, ellipsis if it overflows).

@@ -1394,8 +1394,8 @@ button:not(:disabled):hover {
   opacity: 0.85;
 }
 .system-icon svg {
-  width: 17px;
-  height: 17px;
+  width: 20px;
+  height: 20px;
   display: block;
 }
 /* Each icon carries its resource's state: the accent color when it is in use
@@ -1409,7 +1409,7 @@ button:not(:disabled):hover {
 .system-icon[data-state='off']::after {
   content: '';
   position: absolute;
-  right: -4px;
+  right: calc(50% - 14px);   /* 4 px past the centered 20 px icon's right edge */
   bottom: -4px;
   width: 10px;
   height: 10px;
@@ -1430,13 +1430,24 @@ button:not(:disabled):hover {
   opacity: 1;
 }
 
-/* the text label (RAM / CPU / GPU), then its icon, on the left of each row */
+/* each row: its icon centered in grid unit 1 (under the pane icon, like the
+   left panel's row icons), then the text label (RAM / CPU / GPU) */
 .system-key {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   flex: 0 0 auto;
 }
+.system-key > .system-icon {
+  width: calc(var(--unit, 35px) - 10px);
+  justify-content: center;
+}
+/* the Server Info header: the pane icon in the corner, the title from unit 2 */
+.panel-header.panel-header--server { justify-content: flex-start; }
+.panel-header--server > .pane-title { margin: 0; }
+/* the RAM reading ("81.7 / 128.0 GB") stays on one line (CPU and GPU names may
+   still wrap to two) */
+#systemRam { white-space: nowrap; }
 .system-label {
   color: var(--panel-text-color);
   opacity: 0.75;
@@ -1689,7 +1700,8 @@ button:not(:disabled):hover {
   display: none;
 }
 
-.panel-section.panel-collapsed .panel-body {
+.panel-section.panel-collapsed .panel-body,
+.panel-body[hidden] {
   display: none;
 }
 
