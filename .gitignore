@@ -105,3 +105,6 @@ venv.bak/
 .mypy_cache/
 .dmypy.json
 dmypy.json
+
+# Development records (repro scripts, benchmarks, result pages); kept locally, not published
+outputs/

@@ -5,6 +5,8 @@ recursive-include src/ocdkit/viewer/web *.html *.css *.js *.svg *.c
 recursive-include tests *.py
 recursive-include tests/fixtures *
 prune src/ocdkit/viewer/web/icons/_unused
+# repro scripts, benchmarks, and result pages are development records, not part of a release
+prune outputs
 prune tests/__pycache__
 prune **/__pycache__
 global-exclude ._*
