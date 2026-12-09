@@ -164,30 +164,39 @@ def hysteresis_threshold(image, low, high):
     """PyTorch implementation of ``skimage.filters.apply_hysteresis_threshold``.
 
     Supports 2D and 3D spatial inputs (expects batch+channel dims, i.e.
-    ``(B, C, *spatial)``).  Minor discrepancies vs. skimage occur for very
-    high thresholds on thin objects.
+    ``(B, 1, *spatial)``). Matches skimage exactly: a pixel above ``low`` is
+    kept only if it connects to a pixel above ``high`` through face neighbors
+    (skimage's default ``ndi.label`` structure).
+
+    The region grows from ``mask_high``. Growing from ``mask_low`` (as earlier
+    versions did) keeps every low region whether or not it touches a high
+    pixel, which inflated foreground and created spurious small masks.
     """
     import torch
+    from scipy.ndimage import generate_binary_structure
 
     if not isinstance(image, torch.Tensor):
         image = torch.tensor(image)
 
     mask_low = image > low
     mask_high = image > high
-    thresholded = mask_low.clone()
+    thresholded = mask_high.clone()
 
     spatial_dims = len(image.shape) - 2
-    kernel_size = [3] * spatial_dims
-    hysteresis_kernel = torch.ones([1, 1] + kernel_size, device=image.device, dtype=image.dtype)
+    if spatial_dims not in (2, 3):
+        raise ValueError(f'Unsupported number of spatial dimensions: {spatial_dims}')
+    # Face connectivity (cross in 2D, 6-neighborhood in 3D), as in skimage.
+    hysteresis_kernel = torch.as_tensor(
+        generate_binary_structure(spatial_dims, 1),
+        device=image.device, dtype=torch.float32,
+    )[None, None]
 
     thresholded_old = torch.zeros_like(thresholded)
     while (thresholded_old != thresholded).any():
         if spatial_dims == 2:
             hysteresis_magnitude = torch.nn.functional.conv2d(thresholded.float(), hysteresis_kernel, padding=1)
-        elif spatial_dims == 3:
-            hysteresis_magnitude = torch.nn.functional.conv3d(thresholded.float(), hysteresis_kernel, padding=1)
         else:
-            raise ValueError(f'Unsupported number of spatial dimensions: {spatial_dims}')
+            hysteresis_magnitude = torch.nn.functional.conv3d(thresholded.float(), hysteresis_kernel, padding=1)
         thresholded_old.copy_(thresholded)
         thresholded = ((hysteresis_magnitude > 0) & mask_low) | mask_high
 

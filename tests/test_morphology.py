@@ -182,3 +182,40 @@ class TestHysteresisThreshold:
         mask = hysteresis_threshold(img, low=0.3, high=0.5)
         assert mask[0, 0, 2, 2]
         assert not mask[0, 0, 0, 0]
+
+    def test_low_region_without_high_pixel_is_dropped(self):
+        # Regression: growth used to start from mask_low, keeping every low
+        # region even when it touched no high pixel.
+        import torch
+        from ocdkit.array import hysteresis_threshold
+        img = torch.zeros((1, 1, 7, 7), dtype=torch.float32)
+        img[0, 0, 1, 1] = 1.0          # high seed
+        img[0, 0, 5, 4:6] = 0.6        # low-only island, no high pixel
+        mask = hysteresis_threshold(img, low=0.5, high=0.9)
+        assert mask[0, 0, 1, 1]
+        assert not mask[0, 0, 5, 4:6].any()
+
+    def test_diagonal_contact_does_not_connect(self):
+        # skimage connects through faces only, not corners.
+        import torch
+        from ocdkit.array import hysteresis_threshold
+        img = torch.zeros((1, 1, 5, 5), dtype=torch.float32)
+        img[0, 0, 1, 1] = 1.0
+        img[0, 0, 2, 2] = 0.6          # touches the seed only at a corner
+        mask = hysteresis_threshold(img, low=0.5, high=0.9)
+        assert not mask[0, 0, 2, 2]
+
+    @pytest.mark.parametrize("shape", [(64, 64), (16, 24, 20)])
+    @pytest.mark.parametrize("seed", range(5))
+    def test_matches_skimage(self, shape, seed):
+        import torch
+        from scipy.ndimage import gaussian_filter
+        from skimage.filters import apply_hysteresis_threshold
+        from ocdkit.array import hysteresis_threshold
+        rng = np.random.default_rng(seed)
+        img = gaussian_filter(rng.standard_normal(shape), 1.5).astype(np.float32)
+        img /= img.std()
+        low, high = 0.3, 1.2
+        ref = apply_hysteresis_threshold(img, low, high)
+        got = hysteresis_threshold(torch.from_numpy(img)[None, None], low, high)[0, 0].numpy()
+        assert np.array_equal(got, ref)
