@@ -8,9 +8,10 @@ import zlib from "node:zlib";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const here = path.dirname(new URL(import.meta.url).pathname);
+const here = path.dirname(fileURLToPath(import.meta.url));
 const V = require(path.join(here, "../../src/ocdkit/viewer/web/js/volume3d.js"));
 
 const inflate = (bytes) => new Uint8Array(zlib.gunzipSync(Buffer.from(bytes)));

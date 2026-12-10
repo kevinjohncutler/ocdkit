@@ -29,7 +29,14 @@ def _ortho_view_proj(W, H):
 
 
 def test_overlay_segment_renders_coloured_pixels():
-    dev = wgpu.utils.get_default_device()
+    # skip where there is no GPU adapter at all (e.g. a CI runner without Vulkan
+    # or GL drivers); any other device error still fails
+    try:
+        dev = wgpu.utils.get_default_device()
+    except RuntimeError as exc:
+        if "adapter" not in str(exc).lower():
+            raise
+        pytest.skip(f"no wgpu adapter available: {exc}")
     with open(WGSL) as fh:
         sm = dev.create_shader_module(code=fh.read())
     pipe = dev.create_render_pipeline(

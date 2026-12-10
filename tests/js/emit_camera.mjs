@@ -3,8 +3,10 @@
  * perspective. Usage: node emit_camera.mjs [yaw] [pitch]  -> JSON on stdout. */
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
-const here = path.dirname(new URL(import.meta.url).pathname);
+// fileURLToPath, not URL.pathname: on Windows pathname is "/D:/..." which is not a valid path
+const here = path.dirname(fileURLToPath(import.meta.url));
 const M = require(path.join(here, "../../src/ocdkit/viewer/web/js/mat4.js"));
 
 const yaw = parseFloat(process.argv[2] ?? "0");
