@@ -201,6 +201,7 @@ class ProcClient:
             self._proc.wait(timeout=5)
         except Exception:
             pass
+        _rm_private_dir(getattr(self, "_private_dir", None))
 
 
 def spawn(port: int, ext_modules, control_dir=None) -> "ProcClient":
@@ -208,10 +209,17 @@ def spawn(port: int, ext_modules, control_dir=None) -> "ProcClient":
     ``ext_modules`` = module names whose import re-registers host route extensions."""
     import subprocess
     import tempfile
-    control_path = os.path.join(control_dir or tempfile.gettempdir(),
-                                f"ocdtile-{os.getpid()}-{port}.sock")
-    if os.path.exists(control_path):
-        os.unlink(control_path)
+    # The control socket carries pickles, and unpickling runs code, so only this
+    # user may connect: it lives in a fresh owner-only (0700) directory, never
+    # directly in the shared temp dir where the umask alone would decide.
+    private_dir = tempfile.mkdtemp(prefix="ocdtile-", dir=control_dir)
+    if len(os.path.join(private_dir, "ctl.sock").encode()) > 100 and os.path.isdir("/tmp"):
+        # AF_UNIX paths are capped at ~104 bytes (macOS); a long TMPDIR would
+        # fail to bind. /tmp is short, and mkdtemp is still owner-only there.
+        os.rmdir(private_dir)
+        private_dir = tempfile.mkdtemp(prefix="ocdtile-", dir="/tmp")
+    os.chmod(private_dir, 0o700)
+    control_path = os.path.join(private_dir, "ctl.sock")
     env = dict(os.environ)
     env.pop("OCDKIT_TILESERVE_OOP", None)            # child runs in-process; never recurse
     proc = subprocess.Popen(
@@ -221,15 +229,25 @@ def spawn(port: int, ext_modules, control_dir=None) -> "ProcClient":
     deadline = time.time() + 40.0
     while time.time() < deadline:
         if proc.poll() is not None:
+            _rm_private_dir(private_dir)
             raise RuntimeError(f"tileserve child exited early (code {proc.returncode})")
         if os.path.exists(control_path):
             try:
-                return ProcClient(control_path, proc, f"http://127.0.0.1:{port}")
+                client = ProcClient(control_path, proc, f"http://127.0.0.1:{port}")
+                client._private_dir = private_dir
+                return client
             except (ConnectionRefusedError, FileNotFoundError, OSError):
                 pass
         time.sleep(0.05)
     proc.terminate()
+    _rm_private_dir(private_dir)
     raise RuntimeError("tileserve child failed to start within 40s")
+
+
+def _rm_private_dir(path):
+    import shutil
+    if path:
+        shutil.rmtree(path, ignore_errors=True)
 
 
 if __name__ == "__main__":
