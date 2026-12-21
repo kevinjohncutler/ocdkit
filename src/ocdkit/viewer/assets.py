@@ -595,12 +595,15 @@ def render_index(
     *,
     inline_assets: bool,
     ui_mode: str = "browser",
+    titlebar: str | None = None,
 ) -> str:
     """Render index.html with config + asset hot-loading.
 
     ``ui_mode`` is "browser" (default) or "desktop". The desktop mode adds a
     ``data-ui="desktop"`` attribute on ``<html>`` so CSS can switch to a
     translucent background that lets pywebview's native vibrancy show through.
+    ``titlebar="inset"`` (the macOS desktop window, see mac_chrome) adds
+    ``data-titlebar="inset"``: the page draws the title bar pill.
     """
     html = _get_index_template()
     layout_markup = _get_layout_markup()
@@ -614,7 +617,9 @@ def render_index(
     if ui_mode and ui_mode != "browser":
         html = html.replace(
             '<html lang="en" style="color-scheme: light dark">',
-            f'<html lang="en" data-ui="{ui_mode}" style="color-scheme: light dark">',
+            f'<html lang="en" data-ui="{ui_mode}"'
+            + (' data-titlebar="inset"' if titlebar == "inset" else "")
+            + ' style="color-scheme: light dark">',
             1,
         )
     # Inject the early-paint background style as the FIRST thing in <head>
@@ -707,8 +712,10 @@ def build_html(
     *,
     inline_assets: bool = True,
     ui_mode: str = "browser",
+    titlebar: str | None = None,
 ) -> str:
-    return render_index(dict(config), inline_assets=inline_assets, ui_mode=ui_mode)
+    return render_index(dict(config), inline_assets=inline_assets, ui_mode=ui_mode,
+                        titlebar=titlebar)
 
 
 def append_gui_log(message: str) -> None:

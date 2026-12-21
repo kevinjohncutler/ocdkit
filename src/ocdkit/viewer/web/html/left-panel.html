@@ -1,17 +1,18 @@
 <!-- Extracted from index.html lines 10-73 -->
 
+      <!-- the macOS desktop window's title bar: a pill like the panels, holding the
+           traffic lights (mac_chrome.py moves them here); shown only with
+           html[data-titlebar="inset"] -->
+      <div class="window-bar" id="windowBar" aria-hidden="true"><span class="window-bar-title"></span></div>
+
       <div id="leftPanel" class="side-panel side-panel--left">
         <div class="panel-section" id="intensityPanel">
           <div class="panel-header panel-header--image">
-            <div class="control-heading control-heading--icon pane-icon" title="Image" aria-label="Image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3.5 17 9 11.5l4 4 2.5-2.5 5 4.5"/><circle cx="16" cy="9" r="1.7"/></svg></div>
-            <div class="kernel-toggle segmented-toggle view-actions-toggle" role="group" aria-label="View controls">
-              <button type="button" id="resetViewButton" class="kernel-option" aria-label="Recenter view" title="Home">
-                <span class="view-icon view-icon-home" aria-hidden="true"></span>
-                <span class="sr-only">Recenter</span>
-              </button>
-              <button type="button" id="themeToggle" class="kernel-option theme-toggle-button" aria-label="Switch theme"></button>
+            <div class="control-heading control-heading--icon pane-icon" title="Image" aria-label="Image"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g data-fit="0.914" transform="translate(12 12) scale(0.914) translate(-12 -12)" stroke-width="1.368"><path d="M3.0 9.0V5.5A2.5 2.5 0 0 1 5.5 3.0H9.0V9.0Z" fill="currentColor" fill-opacity="0.45" stroke="none"/><path d="M9.0 3.0H15.0V9.0H9.0Z" fill="currentColor" fill-opacity="0.2" stroke="none"/><path d="M15.0 3.0H18.5A2.5 2.5 0 0 1 21.0 5.5V9.0H15.0Z" fill="currentColor" fill-opacity="1" stroke="none"/><path d="M3.0 9.0H9.0V15.0H3.0Z" fill="currentColor" fill-opacity="0.7" stroke="none"/><path d="M9.0 9.0H15.0V15.0H9.0Z" fill="currentColor" fill-opacity="0.35" stroke="none"/><path d="M15.0 9.0H21.0V15.0H15.0Z" fill="currentColor" fill-opacity="0.55" stroke="none"/><path d="M3.0 15.0H9.0V21.0H5.5A2.5 2.5 0 0 1 3.0 18.5Z" fill="currentColor" fill-opacity="0.2" stroke="none"/><path d="M9.0 15.0H15.0V21.0H9.0Z" fill="currentColor" fill-opacity="0.85" stroke="none"/><path d="M15.0 15.0H21.0V18.5A2.5 2.5 0 0 1 18.5 21.0H15.0Z" fill="currentColor" fill-opacity="0.3" stroke="none"/><rect x="3" y="3" width="18" height="18" rx="2.5"/></g></svg></div>
+            <div class="image-header-actions">
+              <button type="button" id="themeToggle" class="icon-toggle theme-toggle-button" aria-label="Switch theme"></button>
+              <label class="icon-toggle image-hide-toggle" title="Hide the image (2D and 3D)"><input type="checkbox" id="imageHideToggle" aria-label="Hide image" /><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/></svg></label>
             </div>
-            <label class="icon-toggle image-hide-toggle" title="Hide the image (2D and 3D)"><input type="checkbox" id="imageHideToggle" aria-label="Hide image" /><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.585 10.587a2 2 0 0 0 2.829 2.828"/><path d="M16.681 16.673a8.717 8.717 0 0 1 -4.681 1.327c-3.6 0 -6.6 -2 -9 -6c1.272 -2.12 2.712 -3.678 4.32 -4.674m2.86 -1.146a9.055 9.055 0 0 1 1.82 -.18c3.6 0 6.6 2 9 6c-.666 1.11 -1.379 2.067 -2.138 2.87"/><path d="M3 3l18 18"/></svg></label>
           </div>
           <div class="panel-body">
             <div class="control slider-inline">
@@ -76,32 +77,12 @@
         </div>
 
         <div class="panel-section" id="viewModePanel" hidden>
+          <!-- The View header: a 2D image has its transform (rotate, transpose, reset)
+               and Home; a volume has the 3D renderer (3D only) and Home here, and its
+               transform moves to the transform row below (volume-mode.js), under the
+               axis it turns about. -->
           <div class="panel-header panel-header--view">
-            <div class="control-heading control-heading--icon pane-icon" title="View" aria-label="View"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg></div>
-            <div class="kernel-toggle segmented-toggle view-actions-toggle view-rotate-toggle" role="group" aria-label="Rotate">
-              <button type="button" id="spinAxisButton" class="kernel-option spin-axis-button" hidden title="Axis: Z (for rotate and spin). Click to cycle X, Y, Z." aria-label="Spin axis Z"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-spin-axis="0" hidden><path d="M12,10H14.91C14.57,6.55 13.4,4 12,4C10.42,4 9.12,7.27 9,11.42L7,12.57V12C7,6.5 9.24,2 12,2C14.42,2 16.44,5.44 16.9,10H20L16,14L12,10M12,22C10.12,22 8.47,19.92 7.62,16.84L9.37,15.83C9.87,18.31 10.86,20 12,20C13.27,20 14.36,17.89 14.79,14.92L16,16.12L16.7,15.42C16,19.26 14.16,22 12,22M2.11,18.87L1.11,17.13L1.06,17.06L11.12,11.25L12.72,12.84L2.15,18.94L2.11,18.87M21.89,5.13L22.89,6.87L19.2,9H17.77L17.5,7.66L21.89,5.13Z"/></svg><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-spin-axis="1" hidden><path d="M12,10L16,14L20,10H16.9C16.44,5.44 14.42,2 12,2C10.12,2 8.47,4.08 7.62,7.16L9.37,8.17C9.87,5.69 10.86,4 12,4C13.4,4 14.57,6.55 14.91,10H12M1.11,6.87L13.89,14.25L13.96,13.46L10.5,10H10.54L2.11,5.13L1.11,6.87M21.89,18.87L22.89,17.13L17.88,14.24C17.79,14.97 17.67,15.67 17.5,16.34L21.89,18.87M12,22C14.3,22 16.23,18.9 16.82,14.68L16,15.5L14.87,14.37C14.5,17.63 13.35,20 12,20C10.42,20 9.12,16.73 9,12.58L7,11.43V12C7,17.5 9.24,22 12,22Z"/></svg><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" data-spin-axis="2"><path d="M14,12L10,16L14,20V16.9C18.56,16.44 22,14.42 22,12C22,9.58 18.56,7.56 14,7.1V9.09C17.45,9.43 20,10.6 20,12C20,13.4 17.45,14.57 14,14.91V12M4,12C4,10.6 6.55,9.43 10,9.09V7.1C5.44,7.56 2,9.58 2,12C2,14.16 4.74,16 8.58,16.7L7.88,16L9.08,14.79C6.11,14.36 4,13.27 4,12M13,2H11V13L13,11V2M13,22V21L11,19V22H13Z"/></svg></button>
-              <button type="button" id="rotateLeftButton" class="kernel-option" aria-label="Rotate left 90 degrees" title="Rotate left">
-                <span class="view-icon view-icon-rotate-left" aria-hidden="true"></span>
-                <span class="sr-only">Rotate left</span>
-              </button>
-              <button type="button" id="rotateRightButton" class="kernel-option" aria-label="Rotate right 90 degrees" title="Rotate right">
-                <span class="view-icon view-icon-rotate-right" aria-hidden="true"></span>
-                <span class="sr-only">Rotate right</span>
-              </button>
-            </div>
-            <label class="icon-toggle spin-toggle" id="spinRow" hidden title="Spin: rotate the volume continuously about the chosen axis (the axis button sets it)"><input type="checkbox" id="spinToggle" aria-label="Spin" /><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16h4v4"/><path d="M19.458 11.042c.86 -2.366 .722 -4.58 -.6 -5.9c-2.272 -2.274 -7.185 -1.045 -10.973 2.743c-3.788 3.788 -5.017 8.701 -2.744 10.974c2.227 2.226 6.987 1.093 10.74 -2.515"/></svg></label>
-          </div>
-          <div class="control view-dim-row">
-            <span class="control-heading control-heading--lower control-heading--icon view-dim-icon" title="Dimensions: 2D slices or the 3D volume, and how the volume is drawn"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke-width="1.1" d="M12 3 20 7.5v9L12 21l-8-4.5v-9ZM4 7.5 12 12l8-4.5M12 12v9"/><path d="M4 7.5 12 12v9l-8-4.5Z" fill="currentColor" fill-opacity=".28" stroke="none"/><path stroke-width="2.4" d="M4 16.5 12 21"/><circle cx="4" cy="16.5" r="2.1" fill="currentColor" stroke="none"/></svg></span>
-            <div id="viewDimToggle" class="kernel-toggle segmented-toggle proj-mode-toggle" role="group" aria-label="View">
-              <button type="button" class="kernel-option" data-view="2d" data-active="true" title="2D slices along one axis, with the slice slider" aria-label="2D slices"><svg class="seg-icon slice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 3 20 7.5 12 12 4 7.5Z"/><path d="M4 12 12 16.5 20 12M4 16.5 12 21 20 16.5"/></svg></button>
-              <button type="button" class="kernel-option" data-view="3d" title="3D volume rendering (drag to rotate)" aria-label="3D volume"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 7.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg></button>
-            </div>
-            <div class="kernel-toggle segmented-toggle view-axis-toggle" id="sliceAxisRow" role="group" aria-label="Slice axis">
-              <button type="button" class="kernel-option is-active" data-axis="0" data-active="true" title="Slice along Z (Y-X planes)"><span>Z</span></button>
-              <button type="button" class="kernel-option" data-axis="1" title="Slice along Y (Z-X planes)"><span>Y</span></button>
-              <button type="button" class="kernel-option" data-axis="2" title="Slice along X (Z-Y planes)"><span>X</span></button>
-            </div>
+            <div class="control-heading control-heading--icon pane-icon" title="View" aria-label="View"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g data-fit="0.949" transform="translate(12 12) scale(0.949) translate(-12 -12)" stroke-width="1.317"><path d="M15 4.5 21 7v10l-6 2.5Z" fill="currentColor" fill-opacity="0.3"/><path d="M3.5 12 15 4.5M3.5 12 15 19.5" stroke-dasharray="2 2"/><circle cx="3.5" cy="12" r="1.4" fill="currentColor" stroke="none"/></g></svg></div>
             <div class="view-proj" id="projModeRow" hidden>
               <div class="dropdown dropdown--compact" data-dropdown-id="projModeSelect" data-option-tooltips="true">
                 <select id="projModeSelect" aria-label="3D projection">
@@ -113,6 +94,45 @@
                 </select>
               </div>
             </div>
+            <div class="kernel-toggle segmented-toggle view-actions-toggle view-rotate-toggle" id="viewRotatePair" role="group" aria-label="Transform: rotate, transpose, and reset">
+              <button type="button" id="rotateLeftButton" class="kernel-option" aria-label="Rotate left 90 degrees" title="Rotate left"><!-- shuffle-style: a quarter turn onto the dashed line --><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g transform="matrix(-1 0 0 1 24 0)"><path d="M3.5 20.5V3M3.5 20.5H21" stroke-dasharray="3 3" stroke-width="1.8"/><path d="M7 6.5H12A5 5 0 0 1 17 11.5V13.5"/><path d="M13.9 14.2L17 17.4L20.1 14.2Z" fill="currentColor" stroke-width="1.2"/></g></svg><span class="sr-only">Rotate left</span></button>
+              <button type="button" id="rotateRightButton" class="kernel-option" aria-label="Rotate right 90 degrees" title="Rotate right"><!-- shuffle-style: a quarter turn onto the dashed line --><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 20.5V3M3.5 20.5H21" stroke-dasharray="3 3" stroke-width="1.8"/><path d="M7 6.5H12A5 5 0 0 1 17 11.5V13.5"/><path d="M13.9 14.2L17 17.4L20.1 14.2Z" fill="currentColor" stroke-width="1.2"/></svg><span class="sr-only">Rotate right</span></button>
+              <button type="button" id="transposeButton" class="kernel-option" aria-label="Transpose" title="Transpose: swap x and y"><!-- the dashed mirror line, a double arrow across it --><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3 21 21" stroke-dasharray="3 3" stroke-width="1.8"/><path d="M8.0 15.999999999999998 15.999999999999998 8.0"/><path d="M18.33 10.05L18.4 5.6L13.95 5.67Z" fill="currentColor" stroke-width="1.2"/><path d="M5.67 13.95L5.6 18.4L10.05 18.33Z" fill="currentColor" stroke-width="1.2"/></svg></button>
+              <button type="button" id="resetOrientationButton" class="kernel-option" aria-label="Reset orientation" title="Reset orientation: upright, not transposed (the zoom stays)"><!-- upright again: an up arrow standing on a dashed baseline --><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4.5 18.2H19.5" stroke-dasharray="3 3" stroke-width="1.8"/><path d="M12 15.8V10.6"/><path d="M15.1 8.9L12 5.7L8.9 8.9Z" fill="currentColor" stroke-width="1.2"/></svg></button>
+            </div>
+            <div class="kernel-toggle segmented-toggle view-actions-toggle view-home-toggle" role="group" aria-label="Home">
+              <button type="button" id="resetViewButton" class="kernel-option" aria-label="Recenter view" title="Home">
+                <span class="view-icon view-icon-home" aria-hidden="true"></span>
+                <span class="sr-only">Recenter</span>
+              </button>
+            </div>
+          </div>
+          <!-- volumes only: slices or the 3D view, then the axis (the slicing axis in
+               slices, the axis rotate and spin turn about in 3D) -->
+          <div class="control view-dim-row view-mode-dim-row" id="viewDimRow" hidden>
+            <span class="control-heading control-heading--lower control-heading--icon view-dim-icon" title="Dimensions: 2D slices or the 3D volume"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path stroke-width="1.1" d="M12 3 20 7.5v9L12 21l-8-4.5v-9ZM4 7.5 12 12l8-4.5M12 12v9"/><path d="M4 7.5 12 12v9l-8-4.5Z" fill="currentColor" fill-opacity=".28" stroke="none"/><path stroke-width="2.4" d="M4 16.5 12 21"/><circle cx="4" cy="16.5" r="2.1" fill="currentColor" stroke="none"/></svg></span>
+            <div id="viewDimToggle" class="kernel-toggle segmented-toggle proj-mode-toggle" role="group" aria-label="View">
+              <button type="button" class="kernel-option" data-view="2d" data-active="true" title="2D slices along one axis, with the slice slider" aria-label="2D slices"><svg class="seg-icon slice-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M12 3 20 7.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9" stroke-opacity=".45"/><path d="M4 12 12 16.5 20 12 12 7.5Z" fill="currentColor" fill-opacity=".3"/></svg></button>
+              <button type="button" class="kernel-option" data-view="3d" title="3D volume rendering (drag to rotate)" aria-label="3D volume"><svg class="seg-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 20 7.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg></button>
+            </div>
+            <div class="kernel-toggle segmented-toggle view-axis-toggle" id="sliceAxisRow" role="group" aria-label="Slice axis">
+              <button type="button" class="kernel-option is-active" data-axis="0" data-active="true" title="Slice along Z (Y-X planes)"><span>Z</span></button>
+              <button type="button" class="kernel-option" data-axis="1" title="Slice along Y (Z-X planes)"><span>Y</span></button>
+              <button type="button" class="kernel-option" data-axis="2" title="Slice along X (Z-Y planes)"><span>X</span></button>
+            </div>
+            <div class="kernel-toggle segmented-toggle view-axis-toggle" id="spinAxisToggle" hidden role="group" aria-label="Rotation axis">
+              <button type="button" class="kernel-option" data-spin-axis="2" title="Rotate and spin about Z"><span>Z</span></button>
+              <button type="button" class="kernel-option" data-spin-axis="1" title="Rotate and spin about Y"><span>Y</span></button>
+              <button type="button" class="kernel-option" data-spin-axis="0" title="Rotate and spin about X"><span>X</span></button>
+            </div>
+          </div>
+          <!-- volumes in 3D only: the transform row (volume-mode.js moves the transform
+               tray here from the header, where it stays for a 2D image and for slices,
+               since the renderer takes the header in 3D): rotate and spin about the axis
+               above -->
+          <div class="control view-dim-row view-transform-row" id="viewTransformRow" hidden>
+            <span class="control-heading control-heading--lower control-heading--icon view-dim-icon" title="Transform: rotate, transpose, and reset"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="9.5" width="11" height="11" rx="1.2"/><rect x="9.5" y="3.5" width="11" height="11" rx="1.2" stroke-dasharray="2.2 2" transform="rotate(18 15 9)"/></svg></span>
+            <label class="icon-toggle spin-toggle" id="spinRow" hidden title="Spin: rotate the volume continuously about the chosen axis (the axis toggle above sets it)"><input type="checkbox" id="spinToggle" aria-label="Spin" /><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16h4v4"/><path d="M19.458 11.042c.86 -2.366 .722 -4.58 -.6 -5.9c-2.272 -2.274 -7.185 -1.045 -10.973 2.743c-3.788 3.788 -5.017 8.701 -2.744 10.974c2.227 2.226 6.987 1.093 10.74 -2.515"/></svg></label>
           </div>
           <div class="control slider-inline" id="depthCueRow" hidden
                title="Depth cue (every 3D mode): fade what lies behind the front of the visible data, with an inverse-square falloff. 0 = off; 0.5 = one volume diagonal behind the front reads 1/4 as bright">
@@ -207,7 +227,7 @@
         </div>
 
         <div class="panel-section">
-          <div class="control-heading control-heading--icon pane-icon pane-icon--solo" title="Undo / Redo / Save" aria-label="Undo, redo and save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3.5h11l4.5 4.5v11A1.5 1.5 0 0 1 19 20.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5Z"/><path d="M7.5 3.5v5h8v-5M7 20.5v-6h10v6"/></svg></div>
+          <div class="control-heading control-heading--icon pane-icon pane-icon--solo" title="Undo / Redo / Save" aria-label="Undo, redo and save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g data-fit="0.889" transform="translate(12 12) scale(0.889) translate(-12 -12)" stroke-width="1.406"><path d="M10 20.5H6A1.5 1.5 0 0 1 4.5 19V5A1.5 1.5 0 0 1 6 3.5h8l4.5 4.5v2"/><path d="M14 3.5V8h4.5"/><path d="M18.6 12.4a1.7 1.7 0 0 1 2.4 2.4l-6.3 6.3-3.2.8.8-3.2Z" fill="currentColor" fill-opacity="0.3"/></g></svg></div>
           <div class="control history-panel">
             <div class="history-controls" role="group" aria-label="Undo, Redo, and Recenter">
               <button type="button" id="undoButton" class="history-button" aria-label="Undo" disabled>
@@ -227,7 +247,7 @@
         </div>
         <div class="panel-section" id="brushPanel">
           <div class="panel-header panel-header--tools">
-            <div class="control-heading control-heading--icon pane-icon" title="Tool" aria-label="Tool"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3.5a8.5 8.5 0 1 0 0 17c1.4 0 2-1 1.6-2.2-.5-1.5.3-2.8 1.9-2.8H18a3.5 3.5 0 0 0 3.5-3.5c0-4.7-4.3-8.5-9.5-8.5Z"/><circle cx="7.5" cy="11" r="1.2" fill="currentColor"/><circle cx="10" cy="7" r="1.2" fill="currentColor"/><circle cx="15" cy="7.5" r="1.2" fill="currentColor"/></svg></div>
+            <div class="control-heading control-heading--icon pane-icon" title="Tool" aria-label="Tool"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g data-fit="1.059" transform="translate(12 12) scale(1.059) translate(-12 -12)" stroke-width="1.18"><path d="M4.5 4.5V16.45L12.8 20.1 16.45 16.45Z" fill="currentColor" fill-opacity="0.3" stroke="none"/><path d="M4.5 4.5H16.4L20.1 12.8 12.8 20.1 4.5 16.45Z"/><path d="M4.5 4.5 11.15 11.15"/><circle cx="12.6" cy="12.6" r="1.6" fill="currentColor" stroke="none"/></g></svg></div>
             <div class="kernel-toggle segmented-toggle tool-toggle tool-toggle--compact" role="group" aria-label="Tools" title="Shortcuts: Cmd/Ctrl+1..4">
               <button type="button" class="tool-stop kernel-option" data-mode="draw" title="Brush (B)">
                 <span class="tool-icon tool-icon-draw" aria-hidden="true"></span>
@@ -283,7 +303,7 @@
         </div>
 <div class="panel-section label-panel" id="labelStylePanel">
           <div class="panel-header panel-header--labels">
-            <div class="control-heading control-heading--icon pane-icon" title="Label" aria-label="Label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12.6V4.5A1.5 1.5 0 0 1 4.5 3h8.1a1.5 1.5 0 0 1 1.06.44l7 7a1.5 1.5 0 0 1 0 2.12l-8.1 8.1a1.5 1.5 0 0 1-2.12 0l-7-7A1.5 1.5 0 0 1 3 12.6Z"/><circle cx="8" cy="8" r="1.6" fill="currentColor"/></svg></div>
+            <div class="control-heading control-heading--icon pane-icon" title="Label" aria-label="Label"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><g data-fit="0.976" transform="translate(12 12) scale(0.976) translate(-12 -12)" stroke-width="1.281"><path d="M3 12.6V4.5A1.5 1.5 0 0 1 4.5 3h8.1a1.5 1.5 0 0 1 1.06.44l7 7a1.5 1.5 0 0 1 0 2.12l-8.1 8.1a1.5 1.5 0 0 1-2.12 0l-7-7A1.5 1.5 0 0 1 3 12.6ZM10.5 8.3a2.2 2.2 0 1 0-4.4 0 2.2 2.2 0 1 0 4.4 0Z" fill-rule="evenodd" fill="currentColor" fill-opacity="0.3"/></g></svg></div>
             <div id="maskStyleToggle" class="kernel-toggle segmented-toggle mask-style-toggle mask-style-toggle--compact" role="group" aria-label="Mask style">
               <button type="button" class="kernel-option" data-mask-style="outlined" aria-label="Outline+fill masks" title="outline+fill">
                 <span class="mask-style-icon"></span>

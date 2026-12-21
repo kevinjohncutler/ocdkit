@@ -138,6 +138,35 @@
     return base.slice(0, keep) + '...' + base.slice(-keep) + ext;
   }
 
+  // Wheel zoom as a natural-log scale step, so a gesture zooms by how far it
+  // moves rather than by how many events the browser splits it into.
+  //   pinch (Chromium and Firefox send a trackpad pinch as ctrl + wheel, deltaY =
+  //     -100 ln(scale) per event): exp(-deltaY / 100), so the image follows the
+  //     fingers exactly as Safari's gesture events do;
+  //   trackpad two-finger scroll (many small pixel deltas; Chromium and WebKit
+  //     report wheelDeltaY = -3 deltaY for these): proportional to the distance;
+  //   mouse wheel (a notch is a multiple of 120 in wheelDeltaY, or line deltas):
+  //     a fixed 10 % step per notch, as before.
+  // Each event is capped at a factor of 2 so one odd event cannot jump the view.
+  var WHEEL_ZOOM = { pinchPerPx: 1 / 100, scrollPerPx: 1 / 250, notch: Math.log(1.1), maxStep: Math.LN2 };
+  function wheelZoomLog(evt) {
+    var dy = Number(evt.deltaY) || 0;
+    if (!dy) { return 0; }
+    var step;
+    if (evt.deltaMode === 1 || evt.deltaMode === 2) {               // lines or pages: a notched wheel
+      step = -Math.sign(dy) * WHEEL_ZOOM.notch * Math.max(1, Math.round(Math.abs(dy) / 3));
+    } else if (evt.ctrlKey) {                                      // trackpad pinch (or ctrl + wheel)
+      step = -dy * WHEEL_ZOOM.pinchPerPx;
+    } else {
+      var legacy = Number(evt.wheelDeltaY) || 0;
+      var trackpad = legacy ? Math.abs(legacy + 3 * dy) < 1e-3 * Math.max(1, Math.abs(legacy))
+                            : Math.abs(dy) < 50;
+      step = trackpad ? -dy * WHEEL_ZOOM.scrollPerPx
+                      : -Math.sign(dy) * WHEEL_ZOOM.notch * Math.max(1, Math.round(Math.abs(legacy || 120) / 120));
+    }
+    return Math.max(-WHEEL_ZOOM.maxStep, Math.min(WHEEL_ZOOM.maxStep, step));
+  }
+
   function formatBytes(bytes) {
     if (!Number.isFinite(bytes)) {
       return '--';
@@ -177,9 +206,15 @@
     if (icon) { icon.setAttribute('aria-expanded', collapsed ? 'false' : 'true'); }
   }
   // A pane's corner icon collapses and expands the pane (its header row stays);
-  // it does nothing else.
-  function wirePaneIcons() {
-    document.querySelectorAll('.pane-icon').forEach(function (icon) {
+  // it does nothing else. Clicks and keys are handled once at the document, so
+  // panes built later (plugin panes) collapse too; wirePaneIcons() only marks
+  // each icon as a button, and runs again whenever a pane is added.
+  function togglePaneFromIcon(icon) {
+    var panel = icon.closest('.panel-section');
+    if (panel) { setPanelCollapsed(panel, !panel.classList.contains('panel-collapsed')); }
+  }
+  function wirePaneIcons(root) {
+    (root || document).querySelectorAll('.pane-icon').forEach(function (icon) {
       if (icon.dataset.paneWired) { return; }
       icon.dataset.paneWired = '1';
       var panel = icon.closest('.panel-section');
@@ -187,15 +222,19 @@
       icon.setAttribute('tabindex', '0');
       icon.setAttribute('aria-expanded', panel && panel.classList.contains('panel-collapsed') ? 'false' : 'true');
       icon.title = (icon.getAttribute('aria-label') || icon.title || '') .split(':')[0] + ': click to collapse or expand';
-      var toggle = function () { setPanelCollapsed(panel, !panel.classList.contains('panel-collapsed')); };
-      icon.addEventListener('click', toggle);
-      icon.addEventListener('keydown', function (e) {
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
-      });
     });
   }
   if (typeof document !== 'undefined') {
-    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', wirePaneIcons); }
+    document.addEventListener('click', function (e) {
+      var icon = e.target.closest && e.target.closest('.pane-icon');
+      if (icon) { togglePaneFromIcon(icon); }
+    });
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'Enter' && e.key !== ' ') { return; }
+      var icon = e.target.closest && e.target.closest('.pane-icon');
+      if (icon) { e.preventDefault(); togglePaneFromIcon(icon); }
+    });
+    if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', function () { wirePaneIcons(); }); }
     else { wirePaneIcons(); }
   }
 
@@ -1024,7 +1063,10 @@
     // panel's width minus a full-width row's)
     var refRow = left.querySelector('.panel-header');
     if (refRow && refRow.offsetParent !== null) {
-      var paneW = left.getBoundingClientRect().width;
+      // (less the column's extra reach for the glass shadow, layout.css: it is
+      // not part of the panel, and counting it would widen the panel every run)
+      var bleed = parseFloat(getComputedStyle(left).getPropertyValue('--glass-bleed')) || 0;
+      var paneW = left.getBoundingClientRect().width - bleed;
       var target = Math.round((5 * unit + (paneW - refRow.getBoundingClientRect().width)) * 100) / 100;
       if (Math.abs(target - paneW) > 0.25) {
         root.style.setProperty('--left-panel-width', target + 'px');
@@ -1886,10 +1928,12 @@
     // String / format utilities
     truncateFilename: truncateFilename,
     formatBytes: formatBytes,
+    wheelZoomLog: wheelZoomLog,
 
     // DOM interaction utilities
     flashButton: flashButton,
     setPanelCollapsed: setPanelCollapsed,
+    wirePaneIcons: wirePaneIcons,
     showConfirmDialog: showConfirmDialog,
     showPromptDialog: showPromptDialog,
     suppressDoubleTapZoom: suppressDoubleTapZoom,

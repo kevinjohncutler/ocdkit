@@ -62,6 +62,9 @@ html.accent-live {
   --panel-border: rgba(220, 220, 220, 0.14);
   --accent-hover: #f3c54a;
   --histogram-window-color: rgba(128, 128, 128, 0.12);
+  /* the macOS system glass only; small enough to fade out within the side columns' 20 px
+     margin (the columns scroll, so they clip anything past their edges) */
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 3px 8px rgba(0, 0, 0, 0.3);
 }
 
 /* Light theme overrides */
@@ -84,6 +87,7 @@ html.accent-live {
     --panel-border: rgba(0, 0, 0, 0.16);
     --accent-hover: #c49500;
     --histogram-window-color: rgba(128, 128, 128, 0.1);
+    --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 3px 8px rgba(0, 0, 0, 0.12);
   }
 }
 /* (the same, when the light theme is chosen with the theme toggle) */
@@ -104,6 +108,7 @@ html.accent-live {
   --panel-border: rgba(0, 0, 0, 0.16);
   --accent-hover: #c49500;
   --histogram-window-color: rgba(128, 128, 128, 0.1);
+  --glass-shadow: 0 1px 2px rgba(0, 0, 0, 0.08), 0 3px 8px rgba(0, 0, 0, 0.12);
 }
 
 * {
@@ -247,12 +252,110 @@ html[data-ui="desktop"] body {
   border-right: none;
 }
 
+/* ── The macOS desktop window's title bar (html[data-titlebar="inset"]) ──────
+   The window's own title bar is transparent; the page draws it as a pill like
+   the panels (a rounded rectangle with their corners), over the left column,
+   and mac_chrome.py moves the traffic lights
+   into it (centered, with the same space before them as above and below). The
+   page reports the pill's rect to the window, so this rule sets its geometry. */
+.window-bar { display: none; }
+html[data-titlebar="inset"] .window-bar {
+  --window-bar-inset: 20px;            /* (the panels' inset: the rail's padding) */
+  --window-bar-height: 36px;           /* (the pane icon size) */
+  position: fixed;
+  z-index: 6;
+  top: var(--window-bar-inset);
+  left: var(--window-bar-inset);
+  width: calc(var(--left-panel-width) - 2 * var(--window-bar-inset));
+  height: var(--window-bar-height);
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  /* the three traffic lights (14 px each, 23 px apart), with their inset on both sides */
+  padding-left: calc((var(--window-bar-height) - 14px) + 60px);
+  padding-right: 14px;
+  border-radius: var(--control-inset-radius);   /* (the panels' corners) */
+  background: var(--control-surface);
+  border: 1px solid var(--panel-border);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
+  backdrop-filter: blur(var(--control-blur));
+  -webkit-backdrop-filter: blur(var(--control-blur));
+  color: var(--panel-text-color);
+  user-select: none;
+  -webkit-user-select: none;
+}
+html[data-titlebar="inset"][data-fullscreen] .window-bar { display: none; }
+.window-bar-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  opacity: 0.7;
+}
+/* the left column starts below the pill */
+html[data-titlebar="inset"]:not([data-fullscreen]) #leftPanel {
+  padding-top: calc(20px + 36px + 14px);   /* (inset, pill, the panels' gap) */
+}
+
+/* Liquid Glass: the macOS desktop window enables WebKit's system materials
+   (mac_chrome.py), so the title bar pill uses the system glass instead of the
+   CSS blur, like the panels (controls.css). Browsers do not support the
+   property and keep the rule above. */
+@supports (-apple-visual-effect: -apple-system-glass-material) {
+  html[data-titlebar="inset"] .window-bar {
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: transparent;
+    isolation: isolate;
+    box-shadow: var(--glass-shadow);
+  }
+  /* (the glass on its own layer, as for the panels: controls.css) */
+  html[data-titlebar="inset"] .window-bar::before {
+    content: "";
+    position: absolute;
+    inset: -1px;
+    border-radius: inherit;
+    -apple-visual-effect: -apple-system-glass-material;
+    z-index: -1;
+    pointer-events: none;
+  }
+}
+
 #sidebar {
   /* Mirror layout overrides for the right rail; visual style lives in .side-panel. */
   right: 0;
   width: var(--sidebar-width);
   border-left: none;
   z-index: 5;
+}
+
+/* The system glass casts its own shadow, which reaches past the 20 px margin of
+   the tall panels; the side columns scroll, so they would clip it in a hard line.
+   Under the glass, each column's box reaches --glass-bleed further toward the
+   image (padded by the same, so the panels stay put), and passes the pointer
+   through outside its panels. app.js subtracts the bleed from the image area. */
+@supports (-apple-visual-effect: -apple-system-glass-material) {
+  html[data-ui="desktop"] { --glass-bleed: 40px; }
+  html[data-ui="desktop"] #leftPanel {
+    width: calc(var(--left-panel-width) + var(--glass-bleed));
+    padding-right: calc(20px + var(--glass-bleed));
+    pointer-events: none;
+  }
+  html[data-ui="desktop"] #sidebar {
+    width: calc(var(--sidebar-width) + var(--glass-bleed));
+    padding-left: calc(20px + var(--glass-bleed));
+    pointer-events: none;
+  }
+  html[data-ui="desktop"] .side-panel > * { pointer-events: auto; }
+  /* (the scroll bar would now sit at the box's far edge, over the image; the
+     columns still scroll with the trackpad or wheel) */
+  html[data-ui="desktop"] .side-panel { scrollbar-width: none; }
+  html[data-ui="desktop"] .side-panel::-webkit-scrollbar { display: none; }
 }
 
 @media (prefers-color-scheme: light) {

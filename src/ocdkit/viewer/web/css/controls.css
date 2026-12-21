@@ -67,6 +67,40 @@
   -webkit-backdrop-filter: blur(var(--control-blur));
 }
 
+/* Liquid Glass: the macOS desktop window enables WebKit's system materials
+   (mac_chrome.py), so the panels use the system glass instead of the CSS blur.
+   Browsers do not support the property and keep the rule above. */
+@supports (-apple-visual-effect: -apple-system-glass-material) {
+  .panel-section {
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: transparent;          /* (the glass draws its own edge) */
+    position: relative;
+    isolation: isolate;
+    box-shadow: var(--glass-shadow);
+  }
+  /* The glass is on its own layer: WebKit sizes the material to the element's
+     overflow, so on the panel itself its shadow (or any child's) would grow the
+     glass into a slab around it. Here it has no overflow, and the panel casts
+     the soft shadow a system glass card has. */
+  .panel-section::before {
+    content: "";
+    position: absolute;
+    inset: -1px;                        /* (over the transparent border too) */
+    border-radius: inherit;
+    -apple-visual-effect: -apple-system-glass-material;
+    z-index: -1;
+    pointer-events: none;
+  }
+  /* (off for a moment when the window's appearance changes, so WebKit rebuilds
+     the glass in the new one: mac_chrome.py) */
+  html[data-glass-refresh] .panel-section::before,
+  html[data-glass-refresh][data-titlebar] .window-bar::before {
+    -apple-visual-effect: none;
+  }
+}
+
 .panel-section .control {
   margin: 0;
 }
@@ -1608,7 +1642,7 @@ button:not(:disabled):hover {
 /* a pane with no header row (Undo / Redo / Save): the icon sits in the corner
    and the pane's controls start at grid unit 2, one row tall */
 .panel-section:has(> .pane-icon--solo) { position: relative; }
-.panel-section > .pane-icon--solo { position: absolute; left: var(--pane-icon-inset); top: var(--pane-icon-inset); margin: 0; }
+.panel-section > .pane-icon--solo { position: absolute; left: var(--pane-icon-inset); top: var(--pane-icon-inset); margin: 0; z-index: 2; }   /* (above a first row's empty unit 1, so it takes the click) */
 .panel-section:has(> .pane-icon--solo) > .history-panel { margin-left: var(--unit, 35px); }
 /* (the buttons are compact here: no side padding, and the icons keep their size
    instead of being squeezed by it) */
@@ -1617,26 +1651,36 @@ button:not(:disabled):hover {
 /* the pane icon collapses its pane: the header row stays, the rest hides */
 .pane-icon { cursor: pointer; }
 .panel-section.panel-collapsed > :not(.panel-header):not(.pane-icon--solo) { display: none; }
-.panel-section.panel-collapsed:has(> .pane-icon--solo) { min-height: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset) - 2px); }
-/* the Image header: the view actions take units 2 to 4 (one unit each), the
-   eye (hide the image) unit 5 */
-/* the Image header: Home in unit 2, the eye (hide the image) in unit 5 */
-/* (Home and the theme toggle share one pill over units 2 and 3, like the View
-   pane's rotate pair and the 2D / 3D toggle below them) */
-.panel-header--image { grid-template-columns: var(--panel-label-column) calc(2 * var(--unit, 35px) - 3px) 1fr !important; }
-.panel-header--image > .view-actions-toggle { width: 100%; }
-.panel-header--image > .view-actions-toggle > .kernel-option { flex: 1 1 0; min-width: 0; }
-.panel-header--image > .image-hide-toggle { height: var(--slider-track-height); justify-self: end; width: calc(var(--unit, 35px) - 10px); }
-/* the View header: the axis (for rotate and spin, 3D only), rotate left and right,
-   one unit each from unit 2; the spin switch (3D only) in unit 5 */
-.panel-header.panel-header--view { display: grid; grid-template-columns: var(--panel-label-column) auto 1fr; align-items: center; column-gap: 10px; }
-.panel-header--view > .view-rotate-toggle { width: auto; justify-self: start; }
-.panel-header--view > .view-rotate-toggle > .kernel-option { flex: 0 0 var(--unit, 35px); min-width: 0; }
-.panel-header--view > .view-rotate-toggle > .kernel-option[hidden] { display: none; }
-.view-rotate-toggle > .spin-axis-button svg { width: 18px; height: 18px; }
-.view-rotate-toggle > .spin-axis-button svg[hidden] { display: none; }   /* (one icon per axis; the current one shows) */
-.panel-header--view > .spin-toggle { justify-self: end; flex: none; width: calc(var(--unit, 35px) - 10px); }   /* (unit 5, like the Image header's eye) */
-.panel-header--view > .spin-toggle[hidden] { display: none; }
+/* every collapsed pane is one row: the pane icon, its inset above and below, and the border */
+.panel-section.panel-collapsed { min-height: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset) + 2px); }
+/* the Image header: two round buttons at the right end, the theme toggle in unit 4
+   and the eye (hide the image) in unit 5 (Home is in the View pane, with the
+   rotate buttons) */
+.panel-header--image { grid-template-columns: var(--panel-label-column) 1fr !important; }
+.panel-header--image > .image-header-actions { justify-self: end; display: flex; align-items: center; gap: 10px; }
+.image-header-actions > .icon-toggle { flex: 0 0 auto; height: var(--slider-track-height); width: calc(var(--unit, 35px) - 10px); }
+/* (the theme toggle is a <button>: undo the accent button style, so it matches the eye) */
+.image-header-actions > button.icon-toggle,
+.image-header-actions > button.icon-toggle:hover { background: var(--slider-track-bg); color: var(--panel-text-color); border: 0; padding: 0; min-height: 0; border-radius: var(--slider-track-radius); font: inherit; }
+/* the View header: units 2 and 3 hold rotate left and right (a 2D image) or the
+   3D renderer (a volume in 3D; its rotate pair moves to the axis row); Home is in
+   unit 5, like the Image header's eye. Top-aligned, so the renderer's list opening
+   below its pill does not move the icon or Home. */
+.panel-header.panel-header--view { display: grid; grid-template-columns: var(--panel-label-column) calc(2 * var(--unit, 35px) - 3px) 1fr auto; align-items: start; column-gap: 10px; }
+.panel-header--view > .view-proj { grid-column: 2 / 4; width: 100%; min-width: 0; }   /* (units 2 to 4, up to Home) */
+.panel-header--view > [hidden] { display: none; }
+/* the transform tray: rotate left, rotate right, transpose, and reset in one pill
+   over units 2 to 4 (as wide as the Z / Y / X toggle), in the header (a 2D image,
+   slices) or the transform row (3D) */
+.view-rotate-toggle { width: calc(3 * var(--unit, 35px)); justify-self: start; }
+.panel-header--view > .view-rotate-toggle { grid-column: 2 / 4; width: 100%; }
+.view-rotate-toggle > .kernel-option { flex: 1 1 0; min-width: 0; padding: 0; }
+.view-rotate-toggle > .kernel-option > svg { position: relative; z-index: 1; width: var(--view-icon-size, 16px); height: var(--view-icon-size, 16px); display: block; }
+/* (the tray's icons are drawn heavier, at 20 px, so they read at this size) */
+#rotateLeftButton > svg, #rotateRightButton > svg, #transposeButton > svg, #resetOrientationButton > svg { width: 20px; height: 20px; }
+.view-rotate-toggle > .kernel-option:disabled { opacity: 0.35; cursor: default; }
+.view-actions-toggle.view-home-toggle { grid-column: 4; justify-self: end; width: calc(var(--unit, 35px) - 10px); height: var(--slider-track-height); }
+.view-home-toggle > .kernel-option { flex: 1 1 0; min-width: 0; padding: 0; }
 .panel-header > .control-heading { white-space: nowrap; }
 
 .panel-header {
@@ -2113,23 +2157,7 @@ button:not(:disabled):hover {
   mask: var(--history-icon-home) no-repeat center / contain;
 }
 
-.view-icon-rotate-left {
-  -webkit-mask: var(--history-icon-rotate-left) no-repeat center / contain;
-  mask: var(--history-icon-rotate-left) no-repeat center / contain;
-  width: 18px;
-  height: 18px;
-  transform: translateY(5%) scaleX(-1) rotate(45deg);
-  transform-origin: center;
-}
 
-.view-icon-rotate-right {
-  -webkit-mask: var(--history-icon-rotate-right) no-repeat center / contain;
-  mask: var(--history-icon-rotate-right) no-repeat center / contain;
-  width: 18px;
-  height: 18px;
-  transform: translateY(5%) rotate(45deg);
-  transform-origin: center;
-}
 
 #labelStepDown {
   left: var(--slider-track-radius);
@@ -2698,6 +2726,13 @@ button:not(:disabled):hover {
 /* view row: the 2D / 3D toggle on the left half; the axis buttons (2D) or the
    projection dropdown (3D) on the right */
 .view-dim-row { flex-direction: row; align-items: center; gap: 0; }
+.view-dim-row[hidden] { display: none; }
+/* the transform row (3D): its icon in unit 1, the tray over units 2 to 4, the
+   spin switch in unit 5 */
+.view-dim-row.view-transform-row > .view-rotate-toggle { flex: 0 0 calc(3 * var(--unit, 35px)); }
+.view-transform-row > .spin-toggle { margin-left: auto; flex: none; width: calc(var(--unit, 35px) - 10px); height: var(--slider-track-height); }
+.view-transform-row > .spin-toggle[hidden] { display: none; }
+/* (the dimension row, volumes: slices / 3D in units 2 and 3) */
 /* on the panel grid, like the brush row: the icon in unit 1, the slices / 3D
    toggle in units 2 and 3, the axis buttons (2D) or the projection dropdown (3D)
    in units 4 and 5 (6 px apart) */
@@ -2710,7 +2745,7 @@ button:not(:disabled):hover {
 .view-axis-toggle > .kernel-option > span { position: relative; }
 .view-axis-toggle[hidden] { display: none; }
 /* (two units hold the longest short name, "Mean" / "MIDA", beside the indicator) */
-.view-dim-row > .view-proj .dropdown { --dropdown-text-inset: 8px; }
+.view-proj .dropdown { --dropdown-text-inset: 8px; }
 .view-proj { display: flex; }
 .view-proj[hidden] { display: none; }
 /* a wide icon toggle (self dimming): icon and text, spanning the track's extent */
@@ -2844,7 +2879,7 @@ button:not(:disabled):hover {
 .control-heading.spin-axis-button:hover { background: none; color: var(--accent-color); }
 
 /* the light / dark theme toggle: in the Image header, Home's pill partner */
-.view-actions-toggle .theme-toggle-button svg { position: relative; z-index: 1; width: var(--view-icon-size, 16px); height: var(--view-icon-size, 16px); display: block; }   /* (above the hover pill, like Home's icon) */
+.theme-toggle-button > svg { position: relative; z-index: 1; }   /* (above the hover pill; .icon-toggle sizes it like the eye) */
 
 /* HDR on the light theme: suspended (hdr_ui.js), so the chip reads as off and
    unavailable while the switch keeps the choice for the dark theme */

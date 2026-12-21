@@ -633,8 +633,19 @@ def run_desktop(
     serve_port = port if port and port > 0 else _pick_free_port(serve_host)
     scheme = "https" if (ssl_cert and ssl_key) else "http"
 
-    server, server_thread, server_proc = None, None, None
-    try:
+    # (filled in by _start_server; read by the watchdog and the shutdown below)
+    srv: dict = {"server": None, "thread": None, "proc": None}
+
+    def _start_server() -> None:
+        """Start uvicorn and return once it accepts connections."""
+        try:
+            _start_server_inner()
+        except Exception:
+            if srv["proc"]:
+                srv["proc"].terminate()
+            raise
+
+    def _start_server_inner() -> None:
         if reload:
             args = [
                 sys.executable, "-m", "uvicorn",
@@ -649,7 +660,7 @@ def run_desktop(
                 args.extend(["--reload-dir", str(WEB_DIR)])
             if ssl_cert and ssl_key:
                 args.extend(["--ssl-certfile", ssl_cert, "--ssl-keyfile", ssl_key])
-            server_proc = subprocess.Popen(args, stdout=sys.stdout, stderr=sys.stderr)
+            srv["proc"] = subprocess.Popen(args, stdout=sys.stdout, stderr=sys.stderr)
         else:
             import uvicorn
             config = uvicorn.Config(
@@ -661,29 +672,41 @@ def run_desktop(
                 log_level="info",
             )
             server = uvicorn.Server(config)
+            srv["server"] = server
             server_thread = threading.Thread(
                 target=server.run, name="ViewerUvicorn", daemon=True
             )
             server_thread.start()
+            srv["thread"] = server_thread
             while not server.started:
                 if not server_thread.is_alive():
                     raise RuntimeError("uvicorn server thread exited prematurely")
                 time.sleep(0.05)
         _wait_for_port(
-            serve_host, serve_port, timeout=_startup_timeout(), proc=server_proc
+            serve_host, serve_port, timeout=_startup_timeout(), proc=srv["proc"]
         )
-    except Exception:
-        if server_proc:
-            server_proc.terminate()
-        raise
 
     # ?ui=desktop tells the index renderer to swap body to translucent so the
     # OS-native vibrancy / blur shows through.
     window_url = f"{scheme}://{serve_host}:{serve_port}/?ui=desktop"
-    print(f"[viewer] desktop UI loading {window_url}", flush=True)
+    # macOS: the page draws the title bar as a pill like the panels, with the
+    # traffic lights moved into it (see mac_chrome).
+    from . import mac_chrome
+    inset_titlebar = mac_chrome.supported()
+    if inset_titlebar:
+        from urllib.parse import quote
+        window_url += f"&titlebar=inset&title={quote(viewer_title())}"
 
+    # The window opens at once, on a plain page in the window's background
+    # color, while the server starts; it loads the viewer as soon as the server
+    # answers. (Automation runs, which wait for the first page load, start the
+    # server first instead.)
     snapshot_target = Path(snapshot_path).expanduser() if snapshot_path else None
     automation_needed = bool(snapshot_target or eval_js)
+    if automation_needed:
+        _start_server()
+        print(f"[viewer] desktop UI loading {window_url}", flush=True)
+
     loaded_event = threading.Event()
 
     # Solid window background that adapts to the OS dark/light appearance.
@@ -696,13 +719,18 @@ def run_desktop(
     bg = "#111111" if is_dark_mode() else "#ffffff"
     window = webview.create_window(
         viewer_title(),
-        url=window_url,
+        url=window_url if automation_needed else None,
+        html=None if automation_needed else (
+            f"<!DOCTYPE html><html style='background:{bg}'><body></body></html>"),
         width=1024,
         height=768,
         resizable=True,
         hidden=automation_needed,
         background_color=bg,
+        js_api=mac_chrome.TitlebarBridge() if inset_titlebar else None,
     )
+    if inset_titlebar:
+        window.events.before_show += mac_chrome.install
 
     # Feed the live macOS EDR headroom into the page (window.__edrHeadroom) so
     # HDR image colormaps adapt to the display. No-op off macOS / on an SDR
@@ -766,6 +794,7 @@ def run_desktop(
     def _watch_server_health() -> None:
         while True:
             time.sleep(1.0)
+            server_proc, server_thread = srv["proc"], srv["thread"]
             if server_proc is not None and server_proc.poll() is not None:
                 print(
                     f"[viewer] uvicorn subprocess exited with code "
@@ -786,6 +815,22 @@ def run_desktop(
         target=_watch_server_health, name="ViewerServerWatchdog", daemon=True
     ).start()
 
+    def _serve_then_load() -> None:
+        try:
+            _start_server()
+        except Exception as exc:
+            print(f"[viewer] server failed to start: {exc}", file=sys.stderr, flush=True)
+            try:
+                webview.destroy_window()
+            except Exception:
+                pass
+            return
+        print(f"[viewer] desktop UI loading {window_url}", flush=True)
+        window.load_url(window_url)
+
+    if not automation_needed:
+        threading.Thread(target=_serve_then_load, name="ViewerServerStart", daemon=True).start()
+
     def on_start() -> None:
         set_window_icon(VIEWER_APP, window_title=viewer_title())
         if automation_needed:
@@ -799,6 +844,7 @@ def run_desktop(
     try:
         webview.start(on_start)
     finally:
+        server, server_thread, server_proc = srv["server"], srv["thread"], srv["proc"]
         if server is not None:
             server.should_exit = True
         if server_proc is not None:

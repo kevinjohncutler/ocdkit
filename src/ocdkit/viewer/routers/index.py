@@ -41,7 +41,10 @@ def render_index(
     config["plugins"] = [p.manifest() for p in REGISTRY.all()]
     ui_mode = _detect_ui_mode(request)
     config["uiMode"] = ui_mode
-    html = build_html(config, inline_assets=False, ui_mode=ui_mode)
+    # the macOS desktop window draws its title bar in the page (see mac_chrome)
+    titlebar = "inset" if (ui_mode == "desktop"
+                           and request.query_params.get("titlebar") == "inset") else None
+    html = build_html(config, inline_assets=False, ui_mode=ui_mode, titlebar=titlebar)
     response = HTMLResponse(html)
     # Revalidate the HTML shell every load but ALLOW the browser to keep the last
     # render — `no-cache` (not `no-store`) means "store, but revalidate before

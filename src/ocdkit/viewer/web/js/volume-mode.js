@@ -66,24 +66,35 @@
     const btn3d = panel.querySelector('[data-view="3d"]');
     const projRow = document.getElementById("projModeRow");
     const axisRow = document.getElementById("sliceAxisRow");
-    // The 2D button's slices turn with the slice axis, drawn on the 3D button's
-    // isometric cube (vertices T 12,3  R 20,7.5  C 12,12  L 4,7.5  BL 4,16.5
-    // B 12,21  BR 20,16.5): the nearest plane whole, the two behind it by their
-    // visible edges. Z: horizontal planes (the cube's top); Y: planes like its
-    // left face; X: planes like its right face.
+    // The slices button's icon turns with the slice axis: the 3D button's isometric
+    // cube (vertices T 12,3  R 20,7.5  C 12,12  L 4,7.5  BL 4,16.5  B 12,21
+    // BR 20,16.5), seen through (its inner edges faint), with the slicing plane
+    // through its middle. Z: a horizontal plane (like the cube's top); Y: a plane
+    // like its left face; X: a plane like its right face.
+    const SLICE_CUBE = '<path d="M12 3 20 7.5v9L12 21l-8-4.5v-9Z"/><path d="M4 7.5 12 12l8-4.5M12 12v9" stroke-opacity=".45"/>';
+    const SLICE_PLANE = (d) => SLICE_CUBE + '<path d="' + d + '" fill="currentColor" fill-opacity=".3"/>';
     const SLICE_ICONS = [
-      '<path d="M12 3 20 7.5 12 12 4 7.5Z"/><path d="M4 12 12 16.5 20 12M4 16.5 12 21 20 16.5"/>',
-      '<path d="M4 7.5 12 12v9l-8-4.5Z"/><path d="M8 5.25 16 9.75v9M12 3 20 7.5v9"/>',
-      '<path d="M12 12 20 7.5v9L12 21Z"/><path d="M16 5.25 8 9.75v9M12 3 4 7.5v9"/>',
+      SLICE_PLANE("M4 12 12 16.5 20 12 12 7.5Z"),
+      SLICE_PLANE("M8 5.25 16 9.75v9l-8-4.5Z"),
+      SLICE_PLANE("M16 5.25 8 9.75v9l8-4.5Z"),
     ];
-    function paintSliceIcon(a) {
-      const svg = btn2d && btn2d.querySelector("svg.slice-icon");
-      if (svg && SLICE_ICONS[a]) svg.innerHTML = SLICE_ICONS[a];
+    function paintSliceIcon(a) {   // (the slices button)
+      document.querySelectorAll('#viewDimToggle [data-view="2d"] svg.slice-icon')
+        .forEach((svg) => { if (SLICE_ICONS[a]) svg.innerHTML = SLICE_ICONS[a]; });
     }
     const loadMasksBtn = document.getElementById("loadMasksButton");
 
     panel.hidden = false;
     sliceBar.hidden = false;
+    // A volume's View pane: the header (the transform tray in slices, the renderer
+    // in 3D), then the dimension row (slices / 3D, and the axis), and in 3D the
+    // transform row, which the tray moves to beside spin (syncSpinRow).
+    const viewDimRow = document.getElementById("viewDimRow");
+    const viewRotatePair = document.getElementById("viewRotatePair");
+    const viewTransformRow = document.getElementById("viewTransformRow");
+    const viewHeader = viewRotatePair ? viewRotatePair.parentElement : null;
+    const viewHomeGroup = viewRotatePair ? viewRotatePair.nextElementSibling : null;   // (Home)
+    if (viewDimRow) viewDimRow.hidden = false;
 
     // Labels are the source of truth; each label is colored by sinebow(fract(
     // group·φ)) of its volume ncolor group, so 2D and 3D match (the shader uses
@@ -842,6 +853,8 @@
     // ...and the Home button: in 3D it resets the 3D camera (returns whether it did)
     window.__viewerVolumeResetView = () => { if (vgpu && mode === "3d") { vgpu.resetView(); return true; } return false; };
     // ...and the rotate buttons: in 3D, 90 degrees about the axis the axis button shows
+    window.__viewerVolumeResetOrientation = () => { if (vgpu && mode === "3d" && vgpu.resetOrientation) { vgpu.resetOrientation(); return true; } return false; };
+    window.__viewerVolumeIs3D = () => mode === "3d";
     window.__viewerVolumeRotate = (deg) => { if (vgpu && mode === "3d" && vgpu.rotateAbout) { vgpu.rotateAbout(curSpinAxis, deg); return true; } return false; };
     // ...and the panel's eye (hide the image)
     window.__viewerOnImageVisible = (on) => { if (vgpu && vgpu.setImageVisible) vgpu.setImageVisible(on); };
@@ -876,41 +889,47 @@
       if (vgpu) vgpu.setDensity(v);
       saveVolState();
     }
-    // ── Spin (3D only): continuous rotation about x, y or z. The icon is a
-    // button that cycles the axis (and shows it); the switch starts and stops. ──
-    const spinRow = document.getElementById("spinRow");
+    // ── The axis, and spin (3D only). The dimension row ends with the axis toggle:
+    // in slices the slicing axis, in 3D the axis rotate left / right and spin turn
+    // about (x, y or z). The spin switch ends the transform row. ──
+    const spinChip = document.getElementById("spinRow");
     const spinToggle = document.getElementById("spinToggle");
-    const spinAxisButton = document.getElementById("spinAxisButton");
+    const spinAxisToggle = document.getElementById("spinAxisToggle");
     function syncSpinAxis() {
-      if (spinAxisButton) {
-        spinAxisButton.querySelectorAll("svg[data-spin-axis]").forEach((svg) => {
-          svg.toggleAttribute("hidden", Number(svg.dataset.spinAxis) !== curSpinAxis);   // SVG has no .hidden property
-        });
-        const name = "XYZ"[curSpinAxis];
-        spinAxisButton.title = "Axis: " + name + " (rotate and spin). Click to cycle X, Y, Z.";
-        spinAxisButton.setAttribute("aria-label", "Axis " + name);
+      if (spinAxisToggle) {
+        spinAxisToggle.querySelectorAll("[data-spin-axis]").forEach((b) =>
+          setSegActive(b, Number(b.dataset.spinAxis) === curSpinAxis));
       }
       if (vgpu) vgpu.setSpinAxis(curSpinAxis);
     }
-    if (spinAxisButton) spinAxisButton.addEventListener("click", () => {
-      curSpinAxis = (curSpinAxis + 1) % 3;
-      syncSpinAxis();
-      saveVolState();
-    });
-    syncSpinAxis();
+    if (spinAxisToggle) spinAxisToggle.querySelectorAll("[data-spin-axis]").forEach((b) =>
+      b.addEventListener("click", () => {
+        curSpinAxis = Number(b.dataset.spinAxis);
+        syncSpinAxis();
+        saveVolState();
+      }));
     if (spinToggle) spinToggle.addEventListener("change", () => {
       if (!vgpu) return;
       vgpu.setSpinAxis(curSpinAxis);
       vgpu.setSpin(spinToggle.checked);
     });
     function syncSpinRow() {
-      if (spinRow) spinRow.hidden = mode !== "3d";
-      if (spinAxisButton) spinAxisButton.hidden = mode !== "3d";   // (the axis is 3D's: in 2D, rotate turns the image in its plane)
-      if (mode !== "3d" && spinToggle && spinToggle.checked) {       // leaving 3D stops the spin
+      const in3d = mode === "3d";
+      if (viewRotatePair && viewTransformRow && viewHeader) {   // the tray: the transform row in 3D, else the header
+        if (in3d) { if (viewRotatePair.parentElement !== viewTransformRow) viewTransformRow.insertBefore(viewRotatePair, spinChip); }
+        else if (viewRotatePair.parentElement !== viewHeader) viewHeader.insertBefore(viewRotatePair, viewHomeGroup);
+        viewTransformRow.hidden = !in3d;
+      }
+      if (spinChip) spinChip.hidden = !in3d;
+      const tb = document.getElementById("transposeButton");   // (transpose is 2D only for now)
+      if (tb) { tb.disabled = in3d; tb.title = in3d ? "Transpose: 2D only (slices)" : "Transpose: swap x and y"; }
+      if (spinAxisToggle) spinAxisToggle.hidden = !in3d;   // (in slices the slice-axis toggle takes its place)
+      if (!in3d && spinToggle && spinToggle.checked) {     // leaving 3D stops the spin
         spinToggle.checked = false;
         if (vgpu) vgpu.setSpin(false);
       }
     }
+    syncSpinAxis();
 
     // ── Voxel shading slider (EA and MIDA only), registered here like density ──
     const facesRow = document.getElementById("faceVoxelRow");

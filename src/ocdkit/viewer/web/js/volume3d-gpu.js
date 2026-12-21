@@ -797,6 +797,16 @@
       if (this._onCam) this._onCam();   // persist the reset so a refresh shows the default too
     }
 
+    /** Back to the stock orientation (the home rotation and pan point), keeping
+     *  the zoom. */
+    resetOrientation() {
+      if (this._rotRaf) { cancelAnimationFrame(this._rotRaf); this._rotRaf = 0; this._rotEnd = null; }
+      this.orient = this._home.orient.slice();
+      this.target = this._home.target.slice();
+      this.render();
+      if (this._onCam) this._onCam();
+    }
+
     _eye() {
       const o = Mat4.quatRotate(this.orient, [0, 0, this.radius]);
       return [this.target[0] + o[0], this.target[1] + o[1], this.target[2] + o[2]];
@@ -1220,7 +1230,10 @@
       });
       c.addEventListener("wheel", (e) => {
         e.preventDefault();
-        pz += e.deltaY;
+        // the 2D view's wheel zoom (pinch follows the fingers, a mouse notch is
+        // 10 %), as a dolly: pz * 0.0015 is the log step, so zoom in = closer
+        const ui = typeof window !== "undefined" ? window.ViewerUI : null;
+        pz -= (ui && ui.wheelZoomLog ? ui.wheelZoomLog(e) : -e.deltaY * 0.0015) / 0.0015;
         ensureAnim();
       }, { passive: false });
     }

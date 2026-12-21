@@ -825,6 +825,8 @@
     // Insert at the very top of the sidebar (above #systemInfoPanel).
     sidebar.insertBefore(panel, sidebar.firstChild);
     rootEl = panel;
+    // its corner icon collapses the pane like every other pane's
+    if (global.ViewerUI && global.ViewerUI.wirePaneIcons) global.ViewerUI.wirePaneIcons(panel);
 
     // Register host-managed widgets (sliders, dropdowns) so styling/interaction
     // hooks attach. Defer to next tick so layout has settled.

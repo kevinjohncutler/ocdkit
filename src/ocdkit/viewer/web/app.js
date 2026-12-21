@@ -307,7 +307,7 @@ function getSidebarWidthPx() {
   const el = document.getElementById('sidebar');
   if (!el) return sidebarWidthDefault;
   const r = el.getBoundingClientRect();
-  const w = Math.max(0, Math.round(r.width));
+  const w = Math.max(0, Math.round(r.width - glassBleedPx(el)));
   return Number.isFinite(w) && w > 0 ? w : sidebarWidthDefault;
 }
 
@@ -317,18 +317,23 @@ const leftPanelWidthDefault = Number.isFinite(leftPanelWidthValue) ? Math.max(0,
 const rightPanelWidthRaw = rootStyle.getPropertyValue('--sidebar-width');
 const rightPanelWidthValue = Number.parseFloat(rightPanelWidthRaw || '');
 const rightPanelWidthDefault = Number.isFinite(rightPanelWidthValue) ? Math.max(0, rightPanelWidthValue) : 260;
+// (the columns' extra reach for the glass shadow, layout.css; not part of the panels)
+function glassBleedPx(el) {
+  const v = Number.parseFloat(getComputedStyle(el).getPropertyValue('--glass-bleed'));
+  return Number.isFinite(v) ? v : 0;
+}
 function getLeftPanelWidthPx() {
   const el = document.getElementById('leftPanel');
   if (!el) return leftPanelWidthDefault;
   const r = el.getBoundingClientRect();
-  const w = Math.max(0, Math.round(r.width));
+  const w = Math.max(0, Math.round(r.width - glassBleedPx(el)));
   return Number.isFinite(w) && w > 0 ? w : leftPanelWidthDefault;
 }
 function getRightPanelWidthPx() {
   const el = document.getElementById('sidebar');
   if (!el) return rightPanelWidthDefault;
   const r = el.getBoundingClientRect();
-  const w = Math.max(0, Math.round(r.width));
+  const w = Math.max(0, Math.round(r.width - glassBleedPx(el)));
   return Number.isFinite(w) && w > 0 ? w : rightPanelWidthDefault;
 }
 
@@ -444,9 +449,15 @@ function onThemeChanged() {
 }
 function applyTheme(t) {
   const root = document.documentElement;
-  if (t) { root.dataset.theme = t; root.style.colorScheme = t; } else { delete root.dataset.theme; root.style.colorScheme = ''; }
-  try { if (t) localStorage.setItem(THEME_KEY, t); else localStorage.removeItem(THEME_KEY); } catch (e) {}
-  onThemeChanged();
+  const set = () => {
+    if (t) { root.dataset.theme = t; root.style.colorScheme = t; } else { delete root.dataset.theme; root.style.colorScheme = ''; }
+    try { if (t) localStorage.setItem(THEME_KEY, t); else localStorage.removeItem(THEME_KEY); } catch (e) {}
+    onThemeChanged();
+  };
+  // the macOS desktop window switches its own appearance first (the glass
+  // follows it), then the page, in one crossfade
+  if (typeof window.__switchNativeAppearance === 'function') window.__switchNativeAppearance(t || '', set);
+  else set();
 }
 const SUN_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'
   + '<path d="M8 12a4 4 0 1 0 8 0a4 4 0 1 0 -8 0"/><path d="M3 12h1m8 -9v1m8 8h1m-9 8v1m-6.4 -15.4l.7 .7m12.1 -.7l-.7 .7m0 11.4l.7 .7m-12.1 -.7l-.7 .7"/></svg>';
@@ -461,7 +472,79 @@ function syncThemeToggle() {
   themeToggle.title = (t === 'light' ? 'Light' : 'Dark') + ' theme' + (follows ? ' (following the system)' : '')
     + '. Click for ' + (t === 'light' ? 'dark' : 'light') + '; right-click to follow the system.';
   themeToggle.setAttribute('aria-label', 'Switch to ' + (t === 'light' ? 'dark' : 'light') + ' theme');
+  if (typeof window.__syncNativeAppearance === 'function') window.__syncNativeAppearance();
 }
+// The macOS desktop window's title bar pill (html[data-titlebar="inset"]): show the
+// window title in it, and tell the window where it is, so the native side keeps the
+// traffic lights and the drag area on it (ocdkit/viewer/mac_chrome.py).
+(function initWindowBar() {
+  const bar = document.getElementById('windowBar');
+  if (!bar || document.documentElement.dataset.titlebar !== 'inset') return;
+  const title = new URLSearchParams(location.search).get('title');
+  const label = bar.querySelector('.window-bar-title');
+  if (label && title) label.textContent = title;
+  let last = '';
+  // The pill lines up with the panels below it: same left edge, same width (the
+  // column's scrollbar, when there is one, narrows the panels but not the column).
+  const firstPanel = () => document.querySelector('#leftPanel .panel-section');
+  const fit = () => {
+    const p = firstPanel();
+    const r = p && p.getBoundingClientRect();
+    if (!r || !r.width) return;
+    bar.style.left = `${r.left}px`;
+    bar.style.width = `${r.width}px`;
+  };
+  const report = () => {
+    fit();
+    const api = window.pywebview && window.pywebview.api;
+    if (!api || typeof api.set_window_bar_rect !== 'function') return;
+    const r = bar.getBoundingClientRect();
+    if (!r.width || !r.height) return;   // (hidden, e.g. in full screen)
+    const key = [r.left, r.top, r.width, r.height].map((v) => v.toFixed(1)).join(',');
+    if (key === last) return;
+    last = key;
+    api.set_window_bar_rect(r.left, r.top, r.width, r.height);
+  };
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(report);
+    ro.observe(bar);
+    if (firstPanel()) ro.observe(firstPanel());
+  }
+  // The window's appearance follows the page's theme (the glass follows the
+  // window). WebKit keeps the glass it already built in the old appearance, so
+  // after each change the material comes off for one frame and is built again.
+  const root = document.documentElement;
+  let sent = null;   // the appearance last given to the window
+  const nativeApi = () => {
+    const api = window.pywebview && window.pywebview.api;
+    return api && typeof api.set_appearance === 'function' ? api : null;
+  };
+  const rebuildGlass = () => {
+    root.dataset.glassRefresh = '';
+    requestAnimationFrame(() => requestAnimationFrame(() => { delete root.dataset.glassRefresh; }));
+  };
+  // a theme switch: the window first (crossfading from the current look), then
+  // the page's colors and the new glass, in the same frame
+  window.__switchNativeAppearance = (theme, applyPage) => {
+    const api = nativeApi();
+    if (!api) { applyPage(); return; }
+    sent = theme;
+    Promise.resolve(api.set_appearance(theme, true)).catch(() => {}).then(() => {
+      applyPage();
+      rebuildGlass();
+    });
+  };
+  window.__syncNativeAppearance = () => {
+    const api = nativeApi();
+    const theme = storedTheme() || '';
+    if (!api || theme === sent) return;
+    sent = theme;
+    Promise.resolve(api.set_appearance(theme, false)).catch(() => {}).then(rebuildGlass);
+  };
+  window.addEventListener('pywebviewready', () => { last = ''; sent = null; report(); window.__syncNativeAppearance(); });
+  window.addEventListener('resize', report);
+  report();
+})();
 (function initThemeToggle() {
   const t = storedTheme();
   if (t) { document.documentElement.dataset.theme = t; document.documentElement.style.colorScheme = t; }
@@ -2528,6 +2611,21 @@ if (rotateRightButton) {
     rotateView(Math.PI / 2);
   });
 }
+// transpose (2D: the image or the current slice) and reset (2D and 3D)
+const transposeButton = document.getElementById('transposeButton');
+const resetOrientationButton = document.getElementById('resetOrientationButton');
+if (transposeButton) {
+  transposeButton.addEventListener('click', () => {
+    if (typeof window.__viewerVolumeIs3D === 'function' && window.__viewerVolumeIs3D()) return;   // (2D only)
+    transposeView();
+  });
+}
+if (resetOrientationButton) {
+  resetOrientationButton.addEventListener('click', () => {
+    if (typeof window.__viewerVolumeResetOrientation === 'function' && window.__viewerVolumeResetOrientation()) return;
+    resetViewOrientation();
+  });
+}
 setupImageNavigator();
 
 
@@ -2577,7 +2675,14 @@ const undoStack = typeof ViewerHistory.getUndoStack === 'function'
 const redoStack = typeof ViewerHistory.getRedoStack === 'function'
   ? ViewerHistory.getRedoStack()
   : [];
-const viewState = { scale: 1.0, offsetX: 0.0, offsetY: 0.0, rotation: 0.0 };
+const viewState = { scale: 1.0, offsetX: 0.0, offsetY: 0.0, rotation: 0.0, transposed: false };
+// The view's linear part at unit scale, image -> screen: rotation after an optional
+// transpose (x and y swapped), as [a, b, c, d] for x' = a x + c y, y' = b x + d y
+// (canvas setTransform order). Every transform below goes through it.
+function viewLinear() {
+  const cos = Math.cos(viewState.rotation), sin = Math.sin(viewState.rotation);
+  return viewState.transposed ? [-sin, cos, cos, sin] : [cos, sin, -sin, cos];
+}
 let maskVisible = true;
 let imageVisible = true;
 let currentLabel = 1;
@@ -4336,6 +4441,7 @@ function collectViewerState() {
       offsetX: viewState.offsetX,
       offsetY: viewState.offsetY,
       rotation: viewState.rotation,
+      transposed: viewState.transposed,
     },
     tool,
     brushDiameter,
@@ -4461,6 +4567,7 @@ function restoreViewerState(saved) {
       if (typeof vs.offsetX === 'number') viewState.offsetX = vs.offsetX;
       if (typeof vs.offsetY === 'number') viewState.offsetY = vs.offsetY;
       if (typeof vs.rotation === 'number') viewState.rotation = vs.rotation;
+      viewState.transposed = vs.transposed === true;
       // Prevent auto-fit and recenter from overriding restored view
       userAdjustedScale = true;
       autoFitPending = false;
@@ -6074,13 +6181,12 @@ function computeWebglMatrix(out, width, height) {
   // Compose clip transform with the exact view transform (scale, rotate, translate) in device pixels.
   // Image -> Device: M = [ a c e; b d f; 0 0 1 ] where
   // a = s*cos, b = s*sin, c = -s*sin, d = s*cos, e = offsetX*dpr, f = offsetY*dpr
-  const cosR = Math.cos(viewState.rotation);
-  const sinR = Math.sin(viewState.rotation);
+  const L = viewLinear();
   const s = viewState.scale * (dpr || 1);
-  const a = s * cosR;
-  const b = s * sinR;
-  const c = -s * sinR;
-  const d = s * cosR;
+  const a = s * L[0];
+  const b = s * L[1];
+  const c = s * L[2];
+  const d = s * L[3];
   const e = viewState.offsetX * (dpr || 1);
   const f = viewState.offsetY * (dpr || 1);
   // Device -> NDC clip transform C (row-major):
@@ -6963,28 +7069,26 @@ function shouldLogDraw() {
 }
 
 function applyViewTransform(context, { includeDpr = false } = {}) {
-  const cos = Math.cos(viewState.rotation);
-  const sin = Math.sin(viewState.rotation);
+  const L = viewLinear();
   const scaleFactor = viewState.scale * (includeDpr ? dpr : 1);
   const tx = viewState.offsetX * (includeDpr ? dpr : 1);
   const ty = viewState.offsetY * (includeDpr ? dpr : 1);
   context.setTransform(
-    scaleFactor * cos,
-    scaleFactor * sin,
-    -scaleFactor * sin,
-    scaleFactor * cos,
+    scaleFactor * L[0],
+    scaleFactor * L[1],
+    scaleFactor * L[2],
+    scaleFactor * L[3],
     tx,
     ty,
   );
 }
 
 function setOffsetForImagePoint(imagePoint, canvasPoint) {
-  const cos = Math.cos(viewState.rotation);
-  const sin = Math.sin(viewState.rotation);
+  const L = viewLinear();
   const scaledX = imagePoint.x * viewState.scale;
   const scaledY = imagePoint.y * viewState.scale;
-  const rotatedX = scaledX * cos - scaledY * sin;
-  const rotatedY = scaledX * sin + scaledY * cos;
+  const rotatedX = L[0] * scaledX + L[2] * scaledY;
+  const rotatedY = L[1] * scaledX + L[3] * scaledY;
   viewState.offsetX = canvasPoint.x - rotatedX;
   viewState.offsetY = canvasPoint.y - rotatedY;
   viewStateDirty = true;
@@ -7457,6 +7561,36 @@ function drawAffinityGraphOverlay() {
   ctx.restore();
 }
 
+// Change the view's orientation in place: the image center stays where it is on
+// screen, the zoom is kept.
+function setViewOrientation(rotation, transposed) {
+  if (!canvas || !Number.isFinite(imgWidth) || !Number.isFinite(imgHeight) || imgWidth <= 0 || imgHeight <= 0) {
+    return;
+  }
+  const imageCenter = { x: imgWidth / 2, y: imgHeight / 2 };
+  const anchorScreen = imageToScreen(imageCenter);
+  viewState.rotation = normalizeAngle(rotation);
+  viewState.transposed = !!transposed;
+  setOffsetForImagePoint(imageCenter, anchorScreen);
+  userAdjustedScale = true;
+  autoFitPending = false;
+  viewStateRestored = false;
+  draw();
+  drawBrushPreview(getHoverPoint());
+  viewStateDirty = true;
+  scheduleStateSave();
+}
+// Transpose: swap the image's x and y (a mirror across its diagonal), keeping the
+// current rotation on screen.
+function transposeView() {
+  setViewOrientation(viewState.rotation, !viewState.transposed);
+}
+// Back to the stock orientation: no rotation, not transposed (the zoom and the
+// image center stay).
+function resetViewOrientation() {
+  setViewOrientation(0, false);
+}
+
 function getPointerPosition(evt) {
   const rect = getCanvasRect();
   return {
@@ -7466,13 +7600,13 @@ function getPointerPosition(evt) {
 }
 
 function screenToImage(point) {
-  const cos = Math.cos(viewState.rotation);
-  const sin = Math.sin(viewState.rotation);
-  const scale = viewState.scale || 1;
+  const L = viewLinear();
+  const det = L[0] * L[3] - L[2] * L[1];   // (+1 rotated, -1 transposed)
+  const scale = (viewState.scale || 1) * det;
   const dx = point.x - viewState.offsetX;
   const dy = point.y - viewState.offsetY;
-  const localX = (dx * cos + dy * sin) / scale;
-  const localY = (-dx * sin + dy * cos) / scale;
+  const localX = (L[3] * dx - L[2] * dy) / scale;
+  const localY = (-L[1] * dx + L[0] * dy) / scale;
   return {
     x: localX,
     y: localY,
@@ -7480,12 +7614,11 @@ function screenToImage(point) {
 }
 
 function imageToScreen(point) {
-  const cos = Math.cos(viewState.rotation);
-  const sin = Math.sin(viewState.rotation);
+  const L = viewLinear();
   const scaledX = point.x * viewState.scale;
   const scaledY = point.y * viewState.scale;
-  const rotatedX = scaledX * cos - scaledY * sin;
-  const rotatedY = scaledX * sin + scaledY * cos;
+  const rotatedX = L[0] * scaledX + L[2] * scaledY;
+  const rotatedY = L[1] * scaledX + L[3] * scaledY;
   return {
     x: rotatedX + viewState.offsetX,
     y: rotatedY + viewState.offsetY,
@@ -7608,6 +7741,7 @@ function fitViewToWindow(bounds) {
   }
   viewState.scale = nextScale;
   viewState.rotation = 0;
+  viewState.transposed = false;
   autoFitPending = false;
   recenterView(metrics);
   return true;
@@ -7619,6 +7753,7 @@ function resetView() {
   userAdjustedScale = false;
   viewStateRestored = false;
   viewState.rotation = 0;
+  viewState.transposed = false;
   if (!fitViewToWindow(metrics)) {
     viewState.rotation = 0;
     recenterView(metrics);
@@ -10204,9 +10339,10 @@ canvas.addEventListener('wheel', (evt) => {
   const deltaZ = Number.isFinite(evt.deltaZ) ? evt.deltaZ : 0;
 
   let scaleChanged = false;
-  if (deltaY !== 0) {
-    const factor = deltaY < 0 ? 1.1 : 0.9;
-    const nextScale = Math.min(Math.max(viewState.scale * factor, 0.1), 40);
+  // Safari pinches through its gesture events; skip any ctrl + wheel it sends mid-gesture
+  const zoomLog = gestureState && evt.ctrlKey ? 0 : ViewerUI.wheelZoomLog(evt);
+  if (zoomLog !== 0) {
+    const nextScale = Math.min(Math.max(viewState.scale * Math.exp(zoomLog), 0.1), 40);
     if (nextScale !== viewState.scale) {
       viewState.scale = nextScale;
       scaleChanged = true;
