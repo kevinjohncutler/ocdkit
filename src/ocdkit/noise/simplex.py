@@ -27,7 +27,7 @@ point (up to about 1e-4 of the value), so summing over all nearby vertices would
 
 The lattice constants, gradient tables, and per-region vertex logic are transcribed from the opensimplex package
 (https://github.com/lmas/opensimplex, MIT License, copyright its authors), itself a port of Kurt Spencer's
-public-domain OpenSimplex.
+public-domain OpenSimplex. The opensimplex license text ships next to this file (OPENSIMPLEX_LICENSE.txt).
 """
 from __future__ import annotations
 
