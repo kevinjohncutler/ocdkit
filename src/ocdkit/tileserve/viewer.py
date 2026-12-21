@@ -109,7 +109,10 @@ _GRID_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>key sli
 const SID="__SID__";
 // Base path for this viewer's own requests — works at the origin root (/grid/<sid>)
 // OR behind a sub-path proxy (…/proxy/<port>/grid/<sid>, e.g. jupyter-server-proxy).
-const VBASE=location.pathname.replace(/grid\/[^/]+\/?$/,'');
+// _LOC: the page's location, or the virtual one the kernel-channel transport
+// sets when this page is loaded as srcdoc (tileserve.transport.loadFrame).
+var _LOC=window.__OCD_LOC||location;
+const VBASE=_LOC.pathname.replace(/grid\/[^/]+\/?$/,'');
 const canvas=document.getElementById('c'), labs=document.getElementById('labs'), hud=document.getElementById('hud');
 const ovl=document.getElementById('ovl'), SVGNS='http://www.w3.org/2000/svg';
 let info=null, dpr=window.devicePixelRatio||1;
@@ -220,11 +223,11 @@ function _sizeBars(){
 // Tile / plot-box corner radius (CSS px), exposed via ?rx=. The tile DATA is
 // clipped to this radius with a CSS mask (rounded white rects over the canvas),
 // so the rounded frame and the image corners match. 0 = sharp.
-const RX=(()=>{ const v=parseFloat(new URLSearchParams(location.search).get('rx')); return isNaN(v)?2:Math.max(0,v); })();
+const RX=(()=>{ const v=parseFloat(new URLSearchParams(_LOC.search).get('rx')); return isNaN(v)?2:Math.max(0,v); })();
 // Tile-title position — mirrors ocdkit image_grid._label_position (same names +
 // pad semantics) so the option set is unified: top_middle (default) / top_left /
 // bottom_middle / bottom_left / above_middle. Returns [tx,ty,anchor,baseline].
-const LPOS=(new URLSearchParams(location.search).get('lpos'))||'top_middle';
+const LPOS=(new URLSearchParams(_LOC.search).get('lpos'))||'top_middle';
 function _labelPos(x,y,w,h,lpos,pad){
   switch(lpos){
     case 'top_left':      return [x+pad,   y+pad,   'start', 'hanging'];
@@ -236,11 +239,11 @@ function _labelPos(x,y,w,h,lpos,pad){
 }
 // Axis tick stroke width: ?tickw= (CSS px at Wref scale); 0/absent = match the
 // axes/frame stroke width (bw) — the default per user preference.
-const TICKW=(()=>{ const v=parseFloat(new URLSearchParams(location.search).get('tickw')); return isNaN(v)?0:Math.max(0,v); })();
+const TICKW=(()=>{ const v=parseFloat(new URLSearchParams(_LOC.search).get('tickw')); return isNaN(v)?0:Math.max(0,v); })();
 // Snap-to-cell padding (image px around the cell bbox when zooming); ?snap_pad=.
-const SNAP_PAD=(()=>{ const v=parseFloat(new URLSearchParams(location.search).get('snap_pad')); return isNaN(v)?10:Math.max(0,v); })();
+const SNAP_PAD=(()=>{ const v=parseFloat(new URLSearchParams(_LOC.search).get('snap_pad')); return isNaN(v)?10:Math.max(0,v); })();
 // Snap-to-cell INITIAL state (?snap=1 → start enabled); the ctl button still toggles.
-const SNAP0=(new URLSearchParams(location.search).get('snap'))==='1';
+const SNAP0=(new URLSearchParams(_LOC.search).get('snap'))==='1';
 // ── render backend (API-agnostic seam) ───────────────────────────────────
 // The core below (layout / pan-zoom / cache / poll / controls / level pick /
 // normalization decision) is graphics-API-agnostic. A `backend` implements the
@@ -2229,7 +2232,7 @@ function startAutoZoom(){
   console.log('autozoom: starting (zoom in '+Tin+'ms, hold '+hold+'ms, out '+Tout+'ms, repeat). Scroll/drag to stop.');
   _az.to=setTimeout(zin, 600);
 }
-try{ if(new URLSearchParams(location.search).get('autozoom')){
+try{ if(new URLSearchParams(_LOC.search).get('autozoom')){
   // Wait for the pyramid WARM so the diagnostic reflects the warmed (smooth)
   // state, but cap the wait so a slow/never-finishing projection can't hang it.
   const _t0=(self.performance&&performance.now)?performance.now():Date.now();

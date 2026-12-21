@@ -2,6 +2,7 @@ include README.md
 include LICENSE
 recursive-include src *.py
 recursive-include src/ocdkit/viewer/web *.html *.css *.js *.svg *.c
+recursive-include src/ocdkit/tileserve/vscode_ext *
 recursive-include tests *.py
 recursive-include tests/fixtures *
 prune src/ocdkit/viewer/web/icons/_unused

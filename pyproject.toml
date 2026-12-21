@@ -43,6 +43,9 @@ dependencies = [
     "freetype-py",
     # rich: used by ocdkit.logging.handler (lazy import) for the rich logging handler
     "rich",
+    # anywidget: tileserve.bridge, the kernel-channel tile transport that makes
+    # figures work when VS Code's remote server runs the kernel (Remote-SSH etc.)
+    "anywidget>=0.9",
 ]
 
 [project.optional-dependencies]
@@ -88,6 +91,8 @@ where = ["src"]
 ]
 
 [tool.setuptools.package-data]
+# the VS Code extension's sources; ocdkit.tileserve.vscode builds the .vsix
+"ocdkit.tileserve" = ["vscode_ext/*"]
 "ocdkit.viewer" = [
     "*.html",
     "web/*.html",

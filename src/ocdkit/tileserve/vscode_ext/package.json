@@ -1,0 +1,59 @@
+{
+  "name": "ocdkit-tiles",
+  "displayName": "ocdkit live figures",
+  "description": "Live ocdkit figures in VS Code notebooks: forwards the kernel's tile server when the kernel runs on another machine (Remote-SSH, Tunnels, WSL, Dev Containers, Codespaces), and opens figure zooms in a full editor tab.",
+  "version": "0.2.0",
+  "publisher": "kevinjohncutler",
+  "license": "BSD-3-Clause",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/kevinjohncutler/ocdkit"
+  },
+  "engines": {
+    "vscode": "^1.82.0"
+  },
+  "categories": [
+    "Notebooks",
+    "Data Science",
+    "Visualization"
+  ],
+  "keywords": [
+    "jupyter",
+    "remote-ssh",
+    "port forwarding",
+    "ocdkit"
+  ],
+  "extensionKind": [
+    "workspace"
+  ],
+  "activationEvents": [
+    "onStartupFinished",
+    "onRenderer:ocdkit-tiles.bridge"
+  ],
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "ocdkit-tiles.showLog",
+        "title": "ocdkit: Show Live Figure Forwarding Log"
+      }
+    ],
+    "notebookRenderer": [
+      {
+        "id": "ocdkit-tiles.bridge",
+        "displayName": "ocdkit figure bridge",
+        "entrypoint": {
+          "extends": "vscode.builtin-renderer",
+          "path": "./renderer.js"
+        },
+        "requiresMessaging": "optional"
+      }
+    ]
+  }
+}

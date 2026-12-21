@@ -27,9 +27,12 @@ import tornado.web
 from jupyter_server.base.handlers import JupyterHandler
 from jupyter_server.utils import url_path_join
 
-# Mirrors server._STABLE_PORTS (kept literal so importing this module never pulls
-# numpy/the engine into the Jupyter server process).
-_ALLOWED_PORTS = {"8137", "8138", "8139", "8140"}
+from ._ports import LEGACY_PORTS, stable_ports
+
+# This user's tile-server ports (the Jupyter server runs as the same user as its
+# kernels, so it derives the same per-user block), plus the legacy fixed ports
+# used by older ocdkit kernels.
+_ALLOWED_PORTS = {str(p) for p in (*stable_ports(), *LEGACY_PORTS)}
 
 # Engine response headers the viewer reads — forwarded verbatim. Content-Encoding
 # is essential: the engine gzips compressible tiles (mask matrices ~30x), and the

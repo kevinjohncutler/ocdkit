@@ -908,7 +908,7 @@ _SHELL_JS = r"""
       // figure's OWN output box, which never overlaps a code cell — a clean,
       // centered in-place zoom instead of a broken cross-cell overlay.
       const _fig = (currentTile && currentTile.closest) ? currentTile.closest('.ocd-svgfig') : null;
-      if (location.protocol === 'vscode-webview:' && _fig) {
+      if (location.protocol === 'vscode-webview:' && _fig && !window.__ocdFullPage) {
         const fr = _fig.getBoundingClientRect();
         overlay.style.top = fr.top + 'px';
         overlay.style.left = fr.left + 'px';
@@ -3275,6 +3275,9 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       // wrapper-uid lookup still finds it.
       if (overlayHome && overlay.parentElement !== overlayHome) {
         overlayHome.appendChild(overlay);
+      }
+      if (window.__ocdFullPage && window.__ocdFullPage.uid === OCD_UID && window.__ocdFullPage.close) {
+        window.__ocdFullPage.close();
       }
     }
 
@@ -6082,7 +6085,12 @@ _TILE_STREAM_CONTROLLER_JS = r"""
     try {
       var n = document.createElement('div');
       n.className = 'ocd-tile-stale';
-      n.textContent = 'live tiles unavailable - re-run the cell (the kernel/tile server that produced this figure is gone)';
+      var pm = /:(\d+)\//.exec((imgs[0] && imgs[0].getAttribute('data-tile-src')) || '');
+      n.textContent = 'live tiles unavailable: this window cannot reach the tile server that made this figure'
+        + (pm ? ' (port ' + pm[1] + ')' : '') + '. If the kernel restarted, re-run the cell. '
+        + 'With a remote kernel in VS Code, ocdkit forwards the port through its ocdkit live figures '
+        + 'extension, which it installs by itself: look for an [ocdkit] message in the kernel output, or run '
+        + 'python -m ocdkit.tileserve.vscode status in a terminal of that window.';
       n.style.cssText = 'font:11px ui-monospace,SFMono-Regular,Menlo,monospace;color:#f0b000;'
         + 'background:rgba(0,0,0,.55);padding:3px 9px;border-radius:5px;margin:4px 0;display:inline-block';
       (wrapper.parentNode || wrapper).insertBefore(n, wrapper.nextSibling || null);

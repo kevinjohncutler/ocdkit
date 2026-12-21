@@ -46,7 +46,9 @@ def embed_viewer(sid, base, url, full_h, *, background="transparent", wref=WREF)
     from IPython.display import HTML
     import json as _json
     _bg = str(background or "transparent")
-    _port = base.rsplit(":", 1)[1]
+    import re as _re
+    _m = _re.search(r":(\d+)$", base.rstrip("/"))
+    _port = _m.group(1) if _m else ""
     _path = url[len(base):]                       # /grid/{sid}?…
     _iid = f"ocdtile-{sid}"
     _script = (
@@ -58,8 +60,9 @@ def embed_viewer(sid, base, url, full_h, *, background="transparent", wref=WREF)
         "var m=location.pathname.match(/^(.*?\\/)(lab|notebooks|tree|voila|files|nbclassic)(\\/|$)/);"
         "return m?m[1]:'/';}"
         "var jb=jbase();if(jb.slice(-1)!=='/')jb+='/';"
-        "var port=" + _json.dumps(str(_port)) + ",pathabs=" + _json.dumps(_path) + ",sid=" + _json.dumps(sid) + ";"
-        "var directUrl='http://127.0.0.1:'+port+pathabs;"
+        "var port=" + _json.dumps(str(_port)) + ",pathabs=" + _json.dumps(_path) + ",sid=" + _json.dumps(sid)
+        + ",origin=" + _json.dumps(base.rstrip("/")) + ";"
+        "var directUrl=origin+pathabs;"
         "var bases=[jb+'ocdkit-tiles/'+port, jb+'proxy/'+port];"
         "var local=['localhost','127.0.0.1','::1',''].indexOf(location.hostname)>=0"
         "||location.protocol==='vscode-webview:';"
@@ -70,12 +73,35 @@ def embed_viewer(sid, base, url, full_h, *, background="transparent", wref=WREF)
         "on the Jupyter server (jupyter server extension enable ocdkit.tileserve.jupyter_ext), "
         "then RESTART the Jupyter server. probe '+jb+'ocdkit-tiles/'+port+'/ failed ('+(code||'network')+')';"
         "f.parentNode.replaceChild(d,f);}"
+        # VS Code webview: the loopback is THIS computer's, which is the kernel's
+        # only when VS Code runs locally or forwards the port (the ocdkit VS Code
+        # extension does that for a remote kernel; see tileserve.vscode). Probe
+        # first (no-cors: success = reachable) so an unforwarded port gets the fix
+        # instead of a blank frame.
+        "function vsfail(){var d=document.createElement('div');"
+        "d.style.cssText='padding:10px 14px;font:12px ui-monospace,monospace;color:#f87171;"
+        "border:1px solid #f87171;border-radius:6px;background:#0008';"
+        "d.textContent='live figure unavailable: VS Code cannot reach the tile server on port '+port+'. "
+        "If the kernel restarted, re-run the cell. With a remote kernel (Remote-SSH and similar), ocdkit "
+        "forwards the port through its ocdkit live figures VS Code extension, which it installs by itself: "
+        "look for an [ocdkit] message in the kernel output, or run python -m ocdkit.tileserve.vscode status "
+        "in a terminal of this window.';"
+        "f.parentNode.replaceChild(d,f);}"
         # Local browser → load the kernel loopback directly. REMOTE browser → ONLY
         # ever load through the Jupyter proxy; NEVER premount the 127.0.0.1 URL (there
         # it's the viewer's OWN machine → "127.0.0.1 refused to connect"). Retry the
         # probe chain a few times: the in-kernel tile server can be briefly GIL-starved
         # during Run-All, and one failed probe must not strand the figure on an error.
-        "if(local){f.src=directUrl;}else{"
+        # Kernel-channel transport (VS Code remote server, see tileserve.bridge):
+        # the output announced this kernel's tile origin, so load the viewer
+        # THROUGH the kernel connection (srcdoc) instead of a URL this page
+        # cannot reach.
+        "var T=window.__ocdTransport;"
+        "if(T&&T.match(directUrl)){T.loadFrame(f,directUrl).catch(function(e){fail('kernel channel: '+((e&&e.message)||e));});}"
+        "else if(location.protocol==='vscode-webview:'){"
+        "(function probe(n){fetch(origin+'/info/'+sid,{mode:'no-cors',cache:'no-store'})"
+        ".then(function(){f.src=directUrl;},function(){if(n<6){setTimeout(function(){probe(n+1);},500);}else{vsfail();}});})(0);}"
+        "else if(local){f.src=directUrl;}else{"
         "(function tryNext(i,last,attempt){"
         "if(i>=bases.length){"
         "if((attempt||0)<6){setTimeout(function(){tryNext(0,last,(attempt||0)+1);},500);return;}"

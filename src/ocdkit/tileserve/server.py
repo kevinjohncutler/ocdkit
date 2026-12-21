@@ -615,15 +615,14 @@ def _free_port() -> int:
     return port
 
 
-# Stable port candidates so the server keeps the SAME origin across kernel
-# restarts — browsers partition the GPU shader/pipeline disk cache by origin, so
-# a constant port lets a re-run reuse persisted compiled shaders (warm restart).
-_STABLE_PORTS = (8137, 8138, 8139, 8140)
+# Per-user stable ports (same origin across kernel restarts, same ports on every
+# machine sharing the uid); see _ports.
+from ._ports import stable_ports  # noqa: E402
 
 
 def _pick_port() -> int:
     import socket
-    for port in _STABLE_PORTS:
+    for port in stable_ports():
         s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         try:
             s.bind(("127.0.0.1", port))
@@ -653,8 +652,10 @@ def ensure_server() -> str:
             _exts = sorted({getattr(fn, "__module__", "") for fn in _EXTENSIONS} - {""})
             try:
                 _OOP_CLIENT = _proc.spawn(_port, _exts)
-                _SERVER = {"oop": _OOP_CLIENT, "url": _OOP_CLIENT.url}
-                return _OOP_CLIENT.url
+                _url = _public_url(_port, _OOP_CLIENT.url)
+                _SERVER = {"oop": _OOP_CLIENT, "url": _url, "local_url": _OOP_CLIENT.url}
+                _install_transport(_OOP_CLIENT.url)
+                return _url
             except Exception as _e:                  # child won't start → don't break figures
                 import warnings
                 warnings.warn(
@@ -706,9 +707,35 @@ def ensure_server() -> str:
                     break
             except OSError:
                 time.sleep(0.03)
-        url = f"http://127.0.0.1:{port}"
-        _SERVER = {"thread": thread, "server": server, "url": url}
+        local_url = f"http://127.0.0.1:{port}"
+        url = _public_url(port, local_url)
+        _SERVER = {"thread": thread, "server": server, "url": url, "local_url": local_url}
+        _install_transport(local_url)
         return url
+
+
+def _public_url(port: int, local_url: str) -> str:
+    """The base URL figures embed: ``local_url``, or the address the ocdkit VS
+    Code extension forwarded it to when VS Code's remote server runs this kernel
+    (see ``tileserve.vscode``). The kernel-channel transport keeps ``local_url``."""
+    try:
+        from . import bridge, vscode
+        if bridge.transport_mode() == "comm":
+            return local_url
+        return vscode.public_url(port, local_url)
+    except Exception as e:  # noqa: BLE001 - never break figures over forwarding
+        print("[tileserve] VS Code forwarding:", e)
+        return local_url
+
+
+def _install_transport(url: str) -> None:
+    """Route this kernel's tile requests over the kernel connection when the
+    page cannot reach its loopback (VS Code remote server; see ``bridge``)."""
+    try:
+        from . import bridge
+        bridge.install(url)
+    except Exception as e:  # noqa: BLE001 - never break figures over the transport
+        print("[tileserve] transport:", e)
 
 
 def reset_server():
@@ -718,6 +745,11 @@ def reset_server():
     global _SERVER, _OOP_CLIENT
     with _SERVER_LOCK:
         srv, _SERVER = _SERVER, None
+    try:
+        from . import bridge
+        bridge.uninstall()
+    except Exception:
+        pass
     if srv is not None:
         if srv.get("oop") is not None:
             try:
