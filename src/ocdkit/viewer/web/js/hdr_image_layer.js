@@ -154,8 +154,74 @@
   api.draw = function (mat3col9) {
     const m = Array.prototype.slice.call(mat3col9, 0, 9);   // copy: caller reuses the buffer
     if (!ready) { pending.matrix = m; return; }
+    updateSdrRegions();
     renderer.setTransform(m);
   };
+
+  // The image stays in standard range under the glass panels, title pill and
+  // menus: the system glass (and a CSS backdrop blur) blurs an HDR backdrop and
+  // only then clips it to SDR white, so dark cells under a panel read light.
+  // (renderer.setSdrRegions, hdr_colormap.js; ignored while HDR is off.)
+  const GLASS_SELECTOR = '.panel-section, .window-bar, .omni-context-menu, .histogram-menu, .omni-confirm, .omni-tooltip';
+  const SDR_INSET = 2, SDR_FADE = 6, SDR_SMALL = 80;   // CSS px
+  function updateSdrRegions() {
+    if (!ready || !renderer.setSdrRegions || !canvas) return;
+    const c = canvas.getBoundingClientRect();
+    const out = [];
+    document.querySelectorAll(GLASS_SELECTOR).forEach(function (el) {
+      const r = el.getBoundingClientRect();
+      if (r.width < 1 || r.height < 1 || r.right < c.left || r.left > c.right || r.bottom < c.top || r.top > c.bottom) return;
+      if (el.closest('[hidden]')) return;
+      const cs = getComputedStyle(el);
+      if (cs.visibility === 'hidden') return;
+      // (a tooltip or menu that has faded out keeps its box; skip it)
+      let op = 1;
+      for (let e = el; e && e !== document.documentElement && op > 0.05; e = e.parentElement) {
+        op *= parseFloat(getComputedStyle(e).opacity);
+      }
+      if (!(op > 0.05)) return;
+      const rad = parseFloat(cs.borderTopLeftRadius) || 0;
+      // A panel's region starts INSIDE it and fades in: any of the
+      // standard-range image showing outside the glass reads as a dark outline
+      // against the HDR image around it (under the glass the fade is blurred
+      // away). A small element (the title pill, a tooltip) is covered to its
+      // edge: there the fade would be most of it, and the HDR it let through
+      // shows clipped.
+      const small = Math.min(r.width, r.height) < SDR_SMALL;
+      const inset = small ? 0 : SDR_INSET;
+      out.push({ x0: r.left - c.left + inset, y0: r.top - c.top + inset,
+                 x1: r.right - c.left - inset, y1: r.bottom - c.top - inset,
+                 r: Math.max(0, rad - inset), fade: small ? 1 : SDR_FADE });
+    });
+    renderer.setSdrRegions(out);
+  }
+  // panels move without the image redrawing: a column scrolls, a pane folds,
+  // a menu opens; follow them on the next frame
+  let regionsPending = false;
+  function scheduleSdrRegions() {
+    if (regionsPending) return;
+    regionsPending = true;
+    requestAnimationFrame(function () { regionsPending = false; updateSdrRegions(); });
+  }
+  window.addEventListener('scroll', scheduleSdrRegions, { passive: true, capture: true });
+  window.addEventListener('resize', scheduleSdrRegions, { passive: true });
+  if (typeof ResizeObserver === 'function') {
+    const ro = new ResizeObserver(scheduleSdrRegions);
+    const watch = function () { document.querySelectorAll(GLASS_SELECTOR).forEach(function (el) { ro.observe(el); }); };
+    // panes added later (plugins, in the side columns) and menus that open (on
+    // the body): observe them too. Not the whole subtree: text in the panels
+    // changes on every pointer move.
+    const mo = new MutationObserver(function () { watch(); scheduleSdrRegions(); });
+    const start = function () {
+      watch();
+      [document.body, document.getElementById('leftPanel'), document.getElementById('sidebar')].forEach(function (el) {
+        if (el) mo.observe(el, { childList: true });
+      });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', start); else start();
+  }
+  // (folding a pane animates its height; ResizeObserver reports each step)
+  document.addEventListener('transitionend', scheduleSdrRegions, true);
   api._dbg = function () {
     if (!renderer) return { ready: false };
     return { backend: renderer.backend, w: renderer._w, h: renderer._h,

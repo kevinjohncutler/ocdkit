@@ -122,6 +122,7 @@
     setHdr() { /* WebGL2 is SDR-only; no-op for interface parity */ }
     setGain() { /* SDR can't exceed white; no-op for interface parity */ }
     setTransparent() { /* WebGL2 fallback draws opaque; no-op for interface parity */ }
+    setSdrRegions() { /* already SDR everywhere; no-op for interface parity */ }
     setOnLight(on) { on = !!on; if (on === !!this._onLight) return; this._onLight = on; this._setLut(this._cmap); this.requestRedraw(); }
     setTransform(mat3col9) { this._matrix = mat3col9 || null; this.requestRedraw(); }
     _fillMatrix() { const W = this._w || 1, H = this._h || 1; return [2 / W, 0, 0, 0, -2 / H, 0, -1, 1, 1]; }

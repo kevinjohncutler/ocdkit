@@ -70,6 +70,7 @@
     return host;
   }
   let gainSliderEl = null, gainNumEl = null;     // HDR gain slider + number field
+  let uiSliderEl = null, uiNumEl = null;         // HDR UI brightness slider + number field
   function dropdownToggle() {
     const pill = document.getElementById('imageCmapIconPill');   // the colormap icon, when the panel has one
     if (pill) return pill;
@@ -147,6 +148,13 @@
   function apply() {
     const on = hdrOn();
     root.style.setProperty('--hdr-gain', on ? String(api.gain) : '1');
+    // The panels beside an HDR image: a CSS brightness filter on a composited
+    // layer is applied by the system compositor, which keeps values above SDR
+    // white in an EDR window (measured: brightness(k) lights white to about
+    // k^2.2 x SDR white), so the panels' contents (text, icons, controls) are
+    // lifted to api.uiGain x SDR white; the glass stays as it is. The factor is
+    // on gamma-encoded values, hence 1/2.2.
+    root.style.setProperty('--hdr-ui-boost', on ? String(Math.pow(api.uiGain, 1 / 2.2)) : '1');
     root.classList.toggle('hdr-ui', on);
     refreshAccentLinear();
     updatePreview();
@@ -189,11 +197,18 @@
       const el = document.getElementById(id);
       if (el) el.style.display = (on && api.gainVisible) ? '' : 'none';
     }
+    const uiRow = document.getElementById('hdrUiRow');
+    if (uiRow) uiRow.style.display = on ? '' : 'none';
     if (window.ViewerUI && ViewerUI.normalizeLabelWidths) ViewerUI.normalizeLabelWidths();
     // re-measure the gain slider once visible (measured while hidden it is 0 wide)
     if (on && window.ViewerUI && ViewerUI.refreshSlider) {
-      requestAnimationFrame(function () { ViewerUI.refreshSlider('hdrGainSlider'); });
+      requestAnimationFrame(function () { ViewerUI.refreshSlider('hdrGainSlider'); ViewerUI.refreshSlider('hdrUiSlider'); });
     }
+    if (uiSliderEl) {
+      uiSliderEl.value = String(api.uiGain);
+      if (window.ViewerUI && ViewerUI.refreshSlider) ViewerUI.refreshSlider('hdrUiSlider');
+    }
+    if (uiNumEl) { uiNumEl.value = api.uiGain.toFixed(2); uiNumEl.disabled = !on; }
     // (the range input is detached once the slider component registers it, so
     // keep references instead of looking it up by id)
     if (gainSliderEl) {
@@ -218,6 +233,16 @@
 
   api.setEnabled = function (on) { api.enabled = !!on && api.available; _persist(); apply(); };
   api.setGain = function (g) { api.gain = Math.max(0.25, Math.min(4, g)); _persist(); apply(); };
+  // How bright the panels are while HDR is on, as a multiple of SDR white (1 =
+  // as without HDR); saved on its own.
+  const UI_GAIN_STORE = 'ocdkit-hdr-ui-gain';
+  api.uiGain = 2.0;
+  try { const v = parseFloat(localStorage.getItem(UI_GAIN_STORE)); if (v >= 1 && v <= 4) api.uiGain = v; } catch (e) {}
+  api.setUiGain = function (g) {
+    api.uiGain = Math.max(1, Math.min(4, Number.isFinite(g) ? g : 1));
+    try { localStorage.setItem(UI_GAIN_STORE, String(api.uiGain)); } catch (e) {}
+    apply();
+  };
   // Transparent low end, for 2D and 3D; independent of HDR, so saved on its own.
   const TRANSP_STORE = 'ocdkit-cmap-transparent';
   try { api.transparent = localStorage.getItem(TRANSP_STORE) === '1'; } catch (e) {}
@@ -274,7 +299,14 @@
       '#hdrToggleChip { display: none; }\n' +
       ':root.hdr-available #hdrToggleChip { display: flex; }\n' +
 
-      '#hdrHeadroomVal { font-size: 10px; opacity: .75; letter-spacing: .02em; }\n';
+      '#hdrHeadroomVal { font-size: 10px; opacity: .75; letter-spacing: .02em; }\n' +
+      // The contents of each panel, menu and dialog, never the element that
+      // carries the glass or a backdrop blur: a filtered group cuts the glass off
+      // from what is behind it, and it turns opaque. (Each child is its own
+      // composited layer, so the compositor applies the filter.)
+      ':root.hdr-ui .panel-section > *, :root.hdr-ui .window-bar > *, ' +
+      ':root.hdr-ui .omni-context-menu > *, :root.hdr-ui .histogram-menu > *, :root.hdr-ui .omni-confirm > *, ' +
+      ':root.hdr-ui .omni-tooltip > * { filter: brightness(var(--hdr-ui-boost, 1)); will-change: transform; }\n';
     const s = document.createElement('style'); s.id = 'hdrUiStyle'; s.textContent = css;
     document.head.appendChild(s);
   }
@@ -322,7 +354,31 @@
     } else {
       row.appendChild(btn);
     }
-    row.appendChild(gainRow); row.appendChild(hr); panel.appendChild(row);
+    // UI brightness while HDR is on (a multiple of SDR white)
+    const uiRow = document.createElement('div');
+    uiRow.id = 'hdrUiRow'; uiRow.className = 'control slider-inline';
+    uiRow.title = 'Brightness of the panels while HDR is on, as a multiple of standard white (1 = as without HDR)';
+    uiRow.innerHTML =
+      '<span class="control-heading control-heading--lower control-heading--icon" title="Panel brightness under HDR"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M9 4.5v15"/></svg></span>' +
+      '<div class="slider-row">' +
+      '<div class="slider" id="hdrUiSliderRoot" data-slider-type="single">' +
+      '<input type="range" id="hdrUiSlider" min="1" max="4" step="0.05" /></div>' +
+      '<div class="number-field" data-number-id="hdrUiInput">' +
+      '<input type="number" id="hdrUiInput" min="1" max="4" step="0.05" /></div></div>';
+    uiSliderEl = uiRow.querySelector('#hdrUiSlider');
+    uiNumEl = uiRow.querySelector('#hdrUiInput');
+    uiSliderEl.value = String(api.uiGain); uiNumEl.value = api.uiGain.toFixed(2);
+    uiSliderEl.addEventListener('input', function () { api.setUiGain(parseFloat(uiSliderEl.value)); });
+    uiNumEl.addEventListener('change', function () { api.setUiGain(parseFloat(uiNumEl.value) || 1); });
+    if (window.ViewerUI && ViewerUI.attachNumberInputStepper) {
+      ViewerUI.attachNumberInputStepper(uiNumEl, function (d) { api.setUiGain(api.uiGain + d); });
+    }
+    row.appendChild(gainRow); row.appendChild(uiRow); row.appendChild(hr); panel.appendChild(row);
+    const uroot = uiRow.querySelector('#hdrUiSliderRoot');
+    if (window.ViewerUI && ViewerUI.registerSlider) {
+      uroot.dataset.sliderId = 'hdrUiSlider';
+      ViewerUI.registerSlider(uroot);
+    }
     const sroot = gainRow.querySelector('#hdrGainSliderRoot');
     if (window.ViewerUI && ViewerUI.registerSlider) {
       sroot.dataset.sliderId = 'hdrGainSlider';
@@ -346,6 +402,8 @@
   }
   function pollHeadroom() {
     if (!LOCAL) { showHeadroom(); return; }
+    // the desktop app feeds it directly (edr_bridge.start_edr_pump): one source
+    if (window.__edrNative) { showHeadroom(); setTimeout(pollHeadroom, 2000); return; }
     fetch('/api/display_headroom').then(function (r) { return r.json(); }).then(function (d) {
       if (d && d.available) {
         window.__edrHeadroom = d.headroom;     // the potential: never the 'current' value, which

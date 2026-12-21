@@ -275,6 +275,7 @@
   }
 
   // ── WebGPU renderer ──────────────────────────────────────────────────────
+  const MAX_SDR_REGIONS = 32;
   let _devicePromise = null;
   function getDevice() {
     if (!_devicePromise) {
@@ -310,10 +311,18 @@
   // and toneMapping:'extended' lets >1 emit true HDR. The scalar image is sampled
   // with textureLoad (no float-filtering feature needed).
   const SHADER = `
-  struct U { m0: vec4f, m1: vec4f, m2: vec4f, imgSize: vec2f, vmin: f32, vmax: f32, count: f32, gamma: f32, invert: f32, _c: f32 };
+  struct U { m0: vec4f, m1: vec4f, m2: vec4f, imgSize: vec2f, vmin: f32, vmax: f32, count: f32, gamma: f32, invert: f32, nSdr: f32 };
   @group(0) @binding(0) var<uniform> u: U;
   @group(0) @binding(1) var<storage, read> lut: array<vec4f>;
   @group(0) @binding(2) var img: texture_2d<f32>;
+  @group(0) @binding(3) var<storage, read> sdrLut: array<vec4f>;      // the unlifted colormap
+  @group(0) @binding(4) var<storage, read> sdrRegions: array<vec4f>;  // per region: (x0, y0, x1, y1), (radius, fade, 0, 0); device px
+  // signed distance to a rounded rectangle (negative inside)
+  fn rrDist(p: vec2f, r: vec4f, rad: f32) -> f32 {
+    let c = 0.5 * (r.xy + r.zw);
+    let q = abs(p - c) - 0.5 * (r.zw - r.xy) + vec2f(rad);
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - rad;
+  }
   struct VOut { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
   fn l2g(c: f32) -> f32 { let x = max(c, 0.0); if (x <= 0.0031308) { return 12.92 * x; } return 1.055 * pow(x, 1.0 / 2.4) - 0.055; }
   @vertex fn vs(@builtin(vertex_index) i: u32) -> VOut {
@@ -333,7 +342,21 @@
     if (u.invert > 0.5) { t0 = 1.0 - t0; }             // inverted display (dark objects bright)
     let t = pow(t0, u.gamma);
     let idx = min(u32(t * (u.count - 1.0) + 0.5), u32(u.count) - 1u);
-    let cc = lut[idx];
+    var cc = lut[idx];
+    // Standard range under the host's glass panels: the system glass blurs what
+    // is behind it and only then clips it to SDR white, so an HDR image under it
+    // bleeds bright into dark detail (dark cells read light). Inside the regions
+    // the image is the unlifted colormap, faded in over fade px from the edge.
+    let n = u32(u.nSdr);
+    if (n > 0u) {
+      var cover = 0.0;
+      for (var i = 0u; i < n; i = i + 1u) {
+        let g = sdrRegions[2u * i + 1u];
+        let d = rrDist(in.pos.xy, sdrRegions[2u * i], g.x);
+        cover = max(cover, smoothstep(0.0, max(g.y, 1.0), -d));
+      }
+      if (cover > 0.0) { cc = mix(cc, sdrLut[idx], cover); }
+    }
     // premultiplied (the canvas is alphaMode 'premultiplied'); a = 1 unless the
     // transparent-low-end option is on
     return vec4f(vec3f(l2g(cc.r), l2g(cc.g), l2g(cc.b)) * cc.a, cc.a);
@@ -371,6 +394,8 @@
           { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: 'uniform' } },
           { binding: 1, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
           { binding: 2, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: 'unfilterable-float', viewDimension: '2d' } },
+          { binding: 3, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
+          { binding: 4, visibility: GPUShaderStage.FRAGMENT, buffer: { type: 'read-only-storage' } },
         ],
       });
       this.pipeline = this.device.createRenderPipeline({
@@ -384,6 +409,9 @@
       this.backend = 'webgpu'; this.hdr = true;
       this.uBuf = this.device.createBuffer({ size: 80, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       this.lutBuf = this.device.createBuffer({ size: IMAGE_CMAP_LUT_SIZE * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      this.sdrLutBuf = this.device.createBuffer({ size: IMAGE_CMAP_LUT_SIZE * 16, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      this.sdrRegionBuf = this.device.createBuffer({ size: MAX_SDR_REGIONS * 32, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST });
+      this._sdrRegions = [];
       this._mkImageTex(1, 1);
       this._uploadLut();
 
@@ -416,6 +444,8 @@
           { binding: 0, resource: { buffer: this.uBuf } },
           { binding: 1, resource: { buffer: this.lutBuf } },
           { binding: 2, resource: this.imgTex.createView() },
+          { binding: 3, resource: { buffer: this.sdrLutBuf } },
+          { binding: 4, resource: { buffer: this.sdrRegionBuf } },
         ],
       });
     }
@@ -473,6 +503,18 @@
     // the auto/adaptive behavior; <1 dimmer, >1 brighter (clamped by the display).
     setGain(g) { this._gain = g > 0 ? g : 1; this._uploadLut(); this.requestRedraw(); }
 
+    // Regions drawn in standard range while HDR is on: rounded rectangles
+    // [{ x0, y0, x1, y1, r, fade }] in CSS px of the canvas (the host's glass
+    // panels; see the shader), standard range from fade px inside the edge
+    // (HDR at the edge itself). At most MAX_SDR_REGIONS; an empty list turns it off.
+    setSdrRegions(list) {
+      const regions = (list || []).slice(0, MAX_SDR_REGIONS);
+      const key = JSON.stringify(regions);
+      if (key === this._sdrKey) return;
+      this._sdrKey = key; this._sdrRegions = regions;
+      this.requestRedraw();
+    }
+
     _uploadLut() {
       let lut = (this._hdr && !this._onLight)
         ? hdrLutForHeadroom(this._cmap, this._headroomVal, this._gain || 1)
@@ -484,6 +526,14 @@
       }
       if (this._onLight) lut = onLightLut(lut);
       this.device.queue.writeBuffer(this.lutBuf, 0, lut);
+      // the same colormap unlifted, for the standard-range regions
+      let sdr = generateImageCmapLutHdr(this._cmap, { lift: false });
+      if (this._transparent) {
+        const a = transparentAlpha(this._cmap);
+        for (let i = 0; i < a.length; i += 1) sdr[4 * i + 3] = a[i];
+      }
+      if (this._onLight) sdr = onLightLut(sdr);
+      this.device.queue.writeBuffer(this.sdrLutBuf, 0, sdr);
     }
 
     requestRedraw() { if (!this._raf && typeof requestAnimationFrame !== 'undefined') this._raf = requestAnimationFrame(() => this._render()); }
@@ -502,7 +552,16 @@
       u[4] = M[3]; u[5] = M[4]; u[6] = M[5];
       u[8] = M[6]; u[9] = M[7]; u[10] = M[8];
       u[12] = this._w; u[13] = this._h; u[14] = this._vmin; u[15] = this._vmax; u[16] = IMAGE_CMAP_LUT_SIZE; u[17] = this._gamma; u[18] = this._invert ? 1 : 0;
+      const regions = (this._hdr && !this._onLight) ? this._sdrRegions : [];
+      u[19] = regions.length;
       this.device.queue.writeBuffer(this.uBuf, 0, u);
+      if (regions.length) {
+        const r = new Float32Array(regions.length * 8);
+        regions.forEach((g, i) => {
+          r.set([g.x0 * dpr, g.y0 * dpr, g.x1 * dpr, g.y1 * dpr, (g.r || 0) * dpr, (g.fade || 0.5) * dpr, 0, 0], i * 8);
+        });
+        this.device.queue.writeBuffer(this.sdrRegionBuf, 0, r);
+      }
       const enc = this.device.createCommandEncoder();
       const pass = enc.beginRenderPass({ colorAttachments: [{ view: this.ctx.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
       pass.setPipeline(this.pipeline); pass.setBindGroup(0, this._bind); pass.draw(4); pass.end();
