@@ -22,6 +22,7 @@ pip install ocdkit[all]        # everything
 | `ocdkit.spatial` | `kernel_setup`, `get_neighbors`, `get_neigh_inds`, `masks_to_affinity`, `get_contour`, `boundary_to_masks` |
 | `ocdkit.morphology` | `find_boundaries`, `skeletonize` |
 | `ocdkit.measure` | `crop_bbox`, `bbox_to_slice`, `make_square`, `diameters` |
+| `ocdkit.noise` | `simplex_noise`, `simplex_noise_batched`, `simplex_tables` (OpenSimplex on any torch device, Triton on CUDA) |
 | `ocdkit.plot` | `figure`, `image_grid`, `split_list`, `colorize`, `rgb_flow`, `vector_contours`, `apply_ncolor`, `color_swatches`, `recolor_label`, `add_label_background` |
 
 ## Quick start
