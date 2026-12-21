@@ -542,6 +542,9 @@ def imshow(
 
     if not hold:
         display(fig)
+        # Close it so the inline backend does not draw the same figure again at the end of the cell.
+        import matplotlib.pyplot as plt
+        plt.close(fig)
     else:
         return fig
 

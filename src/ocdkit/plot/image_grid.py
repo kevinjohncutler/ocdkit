@@ -23,13 +23,15 @@ Each item is one of:
 * A Scene-like object with ``_rgb_linear_p3`` and/or ``.rgb``
   attributes; ``_rgb_linear_p3`` is preferred for HDR.
 
-``vmin`` / ``vmax`` are accepted for matplotlib-API compatibility but
-ignored on the SVG backend — the absolute-SDR-reference PQ encoder
-uses linear ``1.0`` ⇒ ``sdr_white_nits`` regardless.
+``cmap`` / ``vmin`` / ``vmax`` map plain 2D arrays to display values the way
+``matplotlib.imshow`` does (gray by default, each array's own range when unset);
+RGB items and Scene-like objects are passed through unchanged.
+``column_titles`` / ``row_titles`` label the first row / column on both backends.
 """
 
 from __future__ import annotations
 
+import os
 import math
 from typing import Sequence
 
@@ -39,6 +41,49 @@ from .grid import image_grid_matplotlib
 from .figure import split_list
 from .svg import SVG
 from ..io.figure import SvgFigure
+
+
+_GREEK = {'alpha': 'α', 'beta': 'β', 'gamma': 'γ', 'delta': 'δ', 'epsilon': 'ε', 'theta': 'θ',
+          'lambda': 'λ', 'mu': 'μ', 'pi': 'π', 'sigma': 'σ', 'tau': 'τ', 'phi': 'φ', 'omega': 'ω',
+          'Gamma': 'Γ', 'Delta': 'Δ', 'Sigma': 'Σ', 'Omega': 'Ω'}
+
+
+def _plain_title(t):
+    r"""Matplotlib mathtext title (``r'$\gamma=1/3$'``) as plain SVG text (``'γ = 1/3'``)."""
+    if t is None:
+        return None
+    t = str(t)
+    if '$' not in t:
+        return t
+    import re
+    t = re.sub(r'\\([A-Za-z]+)', lambda m: _GREEK.get(m.group(1), m.group(1)), t)
+    t = t.replace('$', '').replace('{', '').replace('}', '')
+    return re.sub(r'\s*=\s*', ' = ', t)
+
+
+def _display_map(it, cmap, vmin, vmax):
+    """Map a plain 2D array to display RGB the way ``matplotlib.imshow`` does.
+
+    Without this, a float array in [0, 1] is taken as linear light and brightened by the sRGB
+    OETF, and ``vmin``/``vmax`` are ignored, so a deliberately dark image (raw intensities)
+    renders like a normalized one.
+    """
+    if not isinstance(it, np.ndarray):
+        return it
+    a = it[..., 0] if (it.ndim == 3 and it.shape[2] == 1) else it
+    if a.ndim != 2 or a.dtype == bool:
+        return it
+    a = a.astype(np.float32)
+    lo = float(np.nanmin(a)) if vmin is None else float(vmin)
+    hi = float(np.nanmax(a)) if vmax is None else float(vmax)
+    a = np.clip((a - lo) / (hi - lo if hi > lo else 1.0), 0.0, 1.0)
+    if cmap is None or (isinstance(cmap, str) and cmap in ('gray', 'grey', 'Greys_r')):
+        rgb = np.repeat(a[..., None], 3, axis=2)
+    else:
+        import matplotlib
+        cm = matplotlib.colormaps[cmap] if isinstance(cmap, str) else cmap
+        rgb = cm(a)[..., :3]
+    return (rgb * 255.0 + 0.5).astype(np.uint8)
 
 
 def _srgb_oetf(x):
@@ -78,6 +123,14 @@ class _RawF16Source:
                     from ..io.figure_server import resolve_linear_p3
                     lin = resolve_linear_p3(it, target_px=None)
                 a = np.asarray(lin, np.float32)
+                if a.ndim == 3 and a.shape[-1] == 1:
+                    a = a[..., 0]
+                if a.ndim == 2:
+                    # Grayscale: replicate to RGB. Without this, ``a[..., :3]``
+                    # below slices the first three COLUMNS, dstack raises, the
+                    # attach thread swallows it, and the tile polls 204 forever
+                    # (a blank cell for every 2D image in an image_grid).
+                    a = np.repeat(a[..., None], 3, axis=-1)
                 if self._ds > 1:
                     a = a[::self._ds, ::self._ds]
                 h, w = a.shape[:2]
@@ -169,8 +222,17 @@ def image_grid(
     # decode + upload) but ``texImage2D(... RGBA, UNSIGNED_BYTE, bmp)``
     # clamps to 8-bit at upload — never use it on HDR content.
     popup_viewer: 'str | None' = None,
-    # quietly-accepted matplotlib-API kwargs (no-op on SVG)
-    vmin=None, vmax=None, dpi=None,
+    # matplotlib-style display mapping for plain 2D arrays (both backends): values are
+    # scaled to [vmin, vmax] (default: the array's own range) and shown through ``cmap``
+    # (default gray), as display values rather than linear light. RGB items are untouched.
+    cmap=None, vmin=None, vmax=None,
+    # titles above the first row / left of the first column (both backends)
+    column_titles=None, row_titles=None,
+    # Equal-height cells (aspect kept), like a matplotlib grid, when source heights differ.
+    # ``False`` lays cells out at native pixel size, so small images get small cells.
+    # Label tiles and ``link_axes`` grids always use native size (their overlays are in source pixels).
+    uniform_height: bool = True,
+    dpi=None,
     # mpl-backend passthrough
     **mpl_kwargs,
 ):
@@ -189,6 +251,7 @@ def image_grid(
         outline_color = 'currentColor'
 
     # ── normalize input shape (flat list vs nested list) ────────────────
+    _mpl_display_kw = {k: v for k, v in (('cmap', cmap), ('vmin', vmin), ('vmax', vmax)) if v is not None}
     items = list(items)
     if items and isinstance(items[0], (list, tuple)):
         inferred_ncol = max(len(row) for row in items)
@@ -197,6 +260,21 @@ def image_grid(
             ncol = inferred_ncol
     if ncol is None:
         ncol = 5
+    if backend != 'matplotlib':
+        if _mpl_display_kw:
+            items = [_display_map(it, cmap, vmin, vmax) for it in items]
+        if plot_labels is None and (column_titles is not None or row_titles is not None):
+            # SVG has per-cell labels only: column titles label the first row, row titles the
+            # first column (joined when a cell gets both).
+            plot_labels = []
+            for i in range(len(items)):
+                r, c = divmod(i, ncol)
+                parts = []
+                if column_titles is not None and r == 0 and c < len(column_titles):
+                    parts.append(_plain_title(column_titles[c]))
+                if row_titles is not None and c == 0 and r < len(row_titles):
+                    parts.append(_plain_title(row_titles[r]))
+                plot_labels.append(' / '.join(parts) if parts else None)
 
     # plot_labels can mirror the nested shape; flatten the same way.
     if plot_labels is not None:
@@ -334,6 +412,8 @@ def image_grid(
         )
         result = image_grid_matplotlib(
             images,
+            column_titles=column_titles, row_titles=row_titles,
+            **_mpl_display_kw,
             plot_labels=labels,
             figsize=figsize if figsize is not None else ncol,
             fontsize=fontsize, fontcolor=mpl_fontcolor, lpos=lpos,
@@ -436,6 +516,12 @@ def image_grid(
     src_dims = [_native_dims(it, arr) for it, arr in zip(items, arrays)]
     cell_h_pxs = [h for h, _ in src_dims]
     cell_w_pxs = [w for _, w in src_dims]
+    if (uniform_height and len(set(cell_h_pxs)) > 1 and not link_axes
+            and not any(lt is not None for lt in label_tiles)):
+        # Display boxes only: the rasters are untouched and the browser scales them into the box.
+        _H = max(cell_h_pxs)
+        cell_w_pxs = [w * _H / h if h else w for w, h in zip(cell_w_pxs, cell_h_pxs)]
+        cell_h_pxs = [_H] * len(cell_h_pxs)
 
     # We do NOT resize the array to match the cell. The SVG <image>
     # element gives the browser the full bbox (cell dims) and the small
@@ -731,8 +817,13 @@ def image_grid(
     # payload — and the cell display works off-machine. The link_axes / label
     # paths keep base64 (they have their own GL / overlay wiring). Export still
     # works: _rasterizable_svg inlines these tiles server-side for resvg.
+    # Opt-in only (OCDKIT_STREAM_THUMBS=1): a streamed thumbnail exists only on the live tile
+    # server, so a saved notebook, nbconvert output, or static docs page shows an empty cell.
+    # By default the thumbnail stays inline and the figure is self-contained HTML; click-to-zoom
+    # still upgrades to the hi-res attachment when the server is reachable.
     _disp_async = False
-    if (_tsid is not None and _tsattach is not None
+    if (os.environ.get('OCDKIT_STREAM_THUMBS') == '1'
+            and _tsid is not None and _tsattach is not None
             and not link_axes
             and not any(lt is not None for lt in label_tiles)):
         try:
