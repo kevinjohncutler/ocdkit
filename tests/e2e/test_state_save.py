@@ -1,8 +1,10 @@
 """Hand edits on a 2D image are kept, in a real browser with real strokes: over a
-switch to another image, a reload, and a restart of the server, when a save is
-refused, and when two windows show the same image."""
+switch to another image, a reload, and a restart of the server, when the page is
+hidden or closed, when a save is refused, and when two windows show the same image."""
 
 from __future__ import annotations
+
+import time
 
 import imageio.v2 as imageio
 import numpy as np
@@ -85,6 +87,84 @@ def test_a_stroke_made_just_before_the_next_image_is_kept(page, tmp_path):
     page.evaluate("() => navigateDirectory(-1)")
     _wait_for_image(page, "a.png")
     assert _painted(page) == painted > 0
+
+
+def _without_timer(page):
+    """From here on, no save comes by itself some time after a change."""
+    page.evaluate("""() => {
+      const { setTimeout } = window;
+      window.setTimeout = (act, ms, ...rest) => (ms === 600 ? 0 : setTimeout(act, ms, ...rest));
+    }""")
+
+
+def _hide(page):
+    """What a page sees when the user goes to another tab."""
+    page.evaluate("""() => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+
+
+@pytest.mark.parametrize("act", [lambda page: page.locator("#saveStateButton").click(), _hide],
+                         ids=["save button", "hidden tab"])
+def test_a_save_does_not_wait_for_its_timer(page, tmp_path, act):
+    _images(tmp_path, 600, names=("a",))
+    _open(page, tmp_path / "a.png")
+    _without_timer(page)
+    _stroke(page)
+    page.mouse.wheel(0, -240)
+    page.wait_for_timeout(1000)
+    assert page.evaluate("() => ViewerState.isStateDirty()") is True
+    act(page)
+    _wait_until_saved(page)
+    checksum, scale = _checksum(page), page.evaluate("() => viewState.scale")
+    page.evaluate("() => { window.onbeforeunload = (event) => event.stopImmediatePropagation(); }")
+    _reload(page, "a.png")
+    assert _checksum(page) == checksum
+    assert page.evaluate("() => viewState.scale") == scale
+
+
+def test_closing_the_page_asks_while_edits_are_unsaved(page, tmp_path):
+    _images(tmp_path, 600, names=("a",))
+    _open(page, tmp_path / "a.png")
+    _without_timer(page)
+    _stroke(page)
+    edits, asked = _file(tmp_path / "a.png"), []
+
+    def stay(dialog):
+        deadline = time.monotonic() + 10
+        while not edits.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)   # the save goes on while the page waits for the answer
+        asked.append((dialog.type, edits.exists()))
+        dialog.dismiss()
+
+    page.on("dialog", stay)
+    page.close(run_before_unload=True)
+    _wait_until_saved(page)
+    assert asked == [("beforeunload", True)]
+
+    # the page works on
+    def picture():
+        page.mouse.move(5, 5)
+        page.wait_for_timeout(300)
+        return page.locator("#viewer").screenshot()
+
+    before = picture()
+    _stroke(page, 120)
+    after = picture()
+    assert after != before
+    page.evaluate("() => ViewerState.saveViewerState()")
+
+    # also when the user has left it and comes back with the Back button
+    page.evaluate("() => { for (const type of ['pagehide', 'pageshow']) window.dispatchEvent(new Event(type)); }")
+    page.evaluate("() => undo()")
+    assert picture() != after
+    page.evaluate("() => ViewerState.saveViewerState()")
+
+    # nothing is unsaved now
+    with page.expect_event("close"):
+        page.close(run_before_unload=True)
+    assert len(asked) == 1
 
 
 @pytest.fixture

@@ -38,7 +38,6 @@ const buildDotCursorCss = ViewerUI.buildDotCursorCss;
 const stateDebugLog = ViewerState.stateDebugLog;
 const scheduleStateSave = ViewerState.scheduleStateSave;
 const scheduleSettingsSave = ViewerState.scheduleSettingsSave;
-const saveViewerState = ViewerState.saveViewerState;
 const requestImageChange = ViewerFileNav.requestImageChange;
 const selectImageFolder = ViewerFileNav.selectImageFolder;
 const selectImageFile = ViewerFileNav.selectImageFile;
@@ -2588,9 +2587,7 @@ if (resetViewButton) {
   });
 }
 if (saveStateButton) {
-  saveStateButton.addEventListener('click', () => {
-    saveViewerState().catch(() => {});  // a notice tells about a failure
-  });
+  saveStateButton.addEventListener('click', () => ViewerState.saveNow());
 }
 // rotate: in 3D, 90 degrees about the chosen axis (the View pane's axis button);
 // in 2D, the image in its plane
@@ -11068,11 +11065,15 @@ window.addEventListener('keyup', (evt) => {
   }
 });
 
+// A hidden page can go away without another event.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') ViewerState.saveNow();
+});
+
 // The page cannot wait for a save while it is closed, so the browser asks first.
 window.addEventListener('beforeunload', (evt) => {
-  ViewerState.flushSettings();
+  ViewerState.saveNow();
   if (!ViewerState.isStateDirty()) return;
-  saveViewerState().catch(() => {});
   evt.preventDefault();
   evt.returnValue = '';
 });
@@ -12237,9 +12238,15 @@ window.addEventListener('pywebviewready', () => {
   flushLogs();
   boot();
 });
-window.addEventListener('beforeunload', () => {
+// Not in beforeunload, after which the user can still stay on the page.
+window.addEventListener('pagehide', () => {
   shuttingDown = true;
   clearLogQueue();
+});
+window.addEventListener('pageshow', () => {
+  if (!shuttingDown) return;
+  shuttingDown = false;   // the Back button of the browser has brought the page back
+  draw();
 });
 
 if (typeof window !== 'undefined') {

@@ -132,7 +132,7 @@ await test("the labels of a volume are not sent", async () => {
   await open({ name: "stack.tif", width: 4, height: 2, localKey: "VIEWER_STATE:stack" });
   S.scheduleStateSave();
   assert.equal(S.isStateDirty(), false);
-  S.flushSettings();
+  S.saveNow();
   assert.equal(JSON.parse(kept.get("VIEWER_STATE:stack")).view, 2);
   assert.equal(requests.length, answered);
   await open(a);
@@ -262,10 +262,9 @@ await test("labels that an earlier version kept in the browser go to the server"
   assert.deepEqual(opened.undoStack, [{ indices: Uint32Array.of(1), before: Uint32Array.of(0), after: Uint32Array.of(3) }]);
   assert.equal(S.isStateDirty(), true);
   S.scheduleSettingsSave();
-  S.flushSettings();
-  const failed = S.saveViewerState();
+  S.saveNow();
   (await nextRequest()).resolve(answer(500, { error: "disk error" }));
-  await assert.rejects(failed);
+  while (!notices.has("unsaved-edits")) await new Promise((r) => setTimeout(r, 1));
   assert.deepEqual(JSON.parse(kept.get("VIEWER_STATE:a")), old);   // still the only copy
   const saved = S.saveViewerState();
   (await nextRequest()).resolve(answer(200, { ok: true, revision: 1 }));

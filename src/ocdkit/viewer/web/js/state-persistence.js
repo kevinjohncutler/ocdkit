@@ -269,13 +269,14 @@
     }
   }
 
-  // Before the page goes away: do not wait for the timer.
   function flushSettings() {
     if (_settingsTimer !== null) saveSettings();
   }
 
-  // Save where nobody waits for the outcome. The notice tells about a failure.
+  // Save what waits for a timer, where nobody waits for the outcome. The notice tells about
+  // a failure.
   function saveNow() {
+    flushSettings();
     saveViewerState().catch(function () {});
   }
 
@@ -400,7 +401,7 @@
     // Save scheduling
     scheduleStateSave: scheduleStateSave,
     scheduleSettingsSave: scheduleSettingsSave,
-    flushSettings: flushSettings,
+    saveNow: saveNow,
     saveViewerState: saveViewerState,
     saveBeforeLeaving: saveBeforeLeaving,
     isStateDirty: isStateDirty,
