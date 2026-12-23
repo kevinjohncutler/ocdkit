@@ -347,6 +347,32 @@ def test_two_windows_on_one_image(page, tmp_path):
     _wait_until_saved(page)
 
 
+def test_edits_that_could_not_be_loaded_are_not_replaced_unasked(page, tmp_path, monkeypatch):
+    _images(tmp_path, 600)
+    _open(page, tmp_path / "a.png")
+    _stroke(page)
+    _wait_until_saved(page)
+    checksum, saved = _checksum(page), _file(tmp_path / "a.png").read_bytes()
+    _open(page, tmp_path / "b.png")
+
+    def unreadable(key):
+        raise APIError("the disk does not answer")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(STATE_STORE, "load", unreadable)
+        _open(page, tmp_path / "a.png")
+    assert "could not be loaded" in page.locator("[data-notice='unreadable-edits']").inner_text()
+    assert _painted(page) == 0
+    _stroke(page, 120)
+    notice = page.locator(NOTICE)
+    notice.wait_for(timeout=10000)
+    assert _file(tmp_path / "a.png").read_bytes() == saved
+    notice.get_by_role("button", name="Reload").click()
+    notice.wait_for(state="detached", timeout=10000)
+    _wait_for_image(page, "a.png")
+    assert _checksum(page) == checksum
+
+
 def test_labels_that_an_earlier_version_kept_in_the_browser_load_once(page, tmp_path):
     _images(tmp_path, 64, names=("a", "b"))
     path = str(tmp_path / "a.png")

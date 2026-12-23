@@ -102,7 +102,7 @@
   var MAX_RETRY_DELAY_MS = 60000;
   var UNSAVED = 'unsaved-edits';        // notices
   var UNREADABLE = 'unreadable-edits';
-  var PAGE = Math.random().toString(36).slice(2, 14);  // tells this page from other windows
+  var PAGE = randomId();                // tells this page from other windows
 
   var _server = global.ViewerWorker.at('/static/js/state-worker.js');  // makes the requests
 
@@ -119,6 +119,10 @@
   var _collectLabels = null;
   var _collectSettings = null;
   var _reopenImage = null;
+
+  function randomId() {
+    return Math.random().toString(36).slice(2, 14);
+  }
 
   // Another image is shown: { name, width, height, localKey }, and { key, exists } if its
   // labels can be saved. `saved` resolves to its saved state or null. Nothing is saved
@@ -142,6 +146,7 @@
 
   async function loadSaved(image) {
     image.revision = 0;
+    image.page = PAGE;
     const local = loadLocalViewerState(image.localKey);
     try {
       if (image.exists) {
@@ -203,10 +208,11 @@
     }
   }
 
-  // The page goes on without the saved edits. With revision 0, a save from here cannot
-  // replace them unasked.
+  // The page goes on without the saved edits. With revision 0 and as a page that has saved
+  // nothing yet, a save from here cannot replace them unasked, not even this page's own.
   function showUnreadable(image, err) {
     image.revision = 0;
+    image.page = randomId();
     if (image !== _image) return;
     global.ViewerNotice.show(UNREADABLE, `The saved edits of ${image.name} could not be loaded (${err.message}).`, {
       actions: [
@@ -294,7 +300,7 @@
     if (changes === _savedChanges) return;
     stateDebugLog('save start', { seq: changes });
     try {
-      const query = new URLSearchParams({ base: image.revision, page: PAGE });
+      const query = new URLSearchParams({ base: image.revision, page: image.page });
       const state = { settings: _collectSettings(), labels: _collectLabels() };
       const { revision } = await _server.call({ method: 'PUT', url: `/api/state/${image.key}?${query}`, state });
       image.revision = revision;
