@@ -23,7 +23,7 @@ import threading
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from fastapi import Request  # noqa: F401  (resolved by FastAPI annotation introspection)
 
@@ -43,6 +43,9 @@ logger = logging.getLogger("ocdkit.viewer")
 
 # Body-size limit on POST endpoints (bytes). Overridable via env var.
 MAX_BODY_BYTES = int(os.environ.get("OCDKIT_VIEWER_MAX_BODY_BYTES", str(64 * 1024 * 1024)))
+
+# Plugins given with --plugin, as a comma-separated list of module:attr.
+PLUGINS_ENV = "OCDKIT_VIEWER_PLUGINS"
 
 # Default fallback for window/page/docs title when no override is set.
 DEFAULT_TITLE = "ocdkit.viewer"
@@ -64,14 +67,10 @@ def _env_list(name: str) -> list[str]:
     return [v.strip() for v in os.environ.get(name, "").split(",") if v.strip()]
 
 
-def _allow_host_names(*names: str) -> None:
-    """Let the viewer answer to ``names`` too (see :class:`OriginGuardMiddleware`).
-
-    They go into the environment because the process that ``--reload`` starts
-    builds its own app.
-    """
-    known = dict.fromkeys([*_env_list(ALLOWED_HOSTS_ENV), *names])
-    os.environ[ALLOWED_HOSTS_ENV] = ",".join(known)
+def _add_to_env_list(name: str, values: Iterable[str]) -> None:
+    """Add to such a list, also for the process that ``--reload`` starts: it builds its
+    own app and does not see the command line."""
+    os.environ[name] = ",".join(dict.fromkeys([*_env_list(name), *values]))
 
 
 SCRIPT_START = time.perf_counter()
@@ -223,13 +222,7 @@ def create_app() -> "Any":
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        # Always register the bundled threshold (skimage) plugin — discover()
-        # only handles entry-point plugins, and uvicorn's reload worker runs
-        # lifespan but not the supervisor's _autoload_plugins().
-        from .plugins.threshold import plugin as _threshold_plugin
-        if _threshold_plugin.name not in REGISTRY:
-            REGISTRY.register(_threshold_plugin)
-        REGISTRY.discover()
+        _autoload_plugins()  # the process that --reload starts has none yet
         active = ACTIVE_PLUGIN.current()
         if active and active.warmup is not None:
             try:
@@ -433,7 +426,7 @@ def run_server(
     """
     if title:
         os.environ["OCDKIT_VIEWER_TITLE"] = title
-    _allow_host_names(host)
+    _add_to_env_list(ALLOWED_HOSTS_ENV, [host])
     _autoload_plugins(plugins)
 
     if https_dev and (ssl_cert or ssl_key):
@@ -467,7 +460,7 @@ def run_server(
         try:
             from . import assets as _assets
             sans = _tls._resolve_hostnames(hostnames, kwargs.get("hostmap_path"))
-            _allow_host_names(*sans)
+            _add_to_env_list(ALLOWED_HOSTS_ENV, sans)
             _assets.set_trust_probe_origins(
                 [f"https://{n}:{port}" for n in sans]
             )
@@ -676,7 +669,7 @@ def run_desktop(
         relaunch_via_bundle(VIEWER_APP)
 
     serve_host = host or "127.0.0.1"
-    _allow_host_names(serve_host)
+    _add_to_env_list(ALLOWED_HOSTS_ENV, [serve_host])
     serve_port = port if port and port > 0 else _pick_free_port(serve_host)
     scheme = "https" if (ssl_cert and ssl_key) else "http"
 
@@ -941,13 +934,15 @@ def _collect_reload_dirs() -> list[str]:
 def _autoload_plugins(extra: list[str] | None = None) -> None:
     """Discover entry-point plugins and load extras specified via --plugin.
 
-    Always ensures the bundled ``threshold`` reference plugin is registered.
+    Always ensures the bundled ``threshold`` reference plugin is registered. The
+    extras are kept in ``OCDKIT_VIEWER_PLUGINS``, so a later call loads them too.
     """
+    _add_to_env_list(PLUGINS_ENV, extra or [])
     REGISTRY.discover()
     from .plugins.threshold import plugin as threshold_plugin
     if threshold_plugin.name not in REGISTRY:
         REGISTRY.register(threshold_plugin)
-    for spec in extra or []:
+    for spec in _env_list(PLUGINS_ENV):
         module_path, _, attr = spec.partition(":")
         if not attr:
             print(f"[viewer] --plugin {spec!r} must be 'module:attr'", file=sys.stderr)
