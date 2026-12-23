@@ -166,6 +166,29 @@ def test_a_segmentation_and_its_sliders_are_one_step(labeled, colors):
     assert _state(page) == second
 
 
+@pytest.mark.parametrize("run", ["runSegmentation", "triggerMaskRebuild"])
+def test_a_segmentation_that_comes_late_does_not_change_the_next_image(page, tmp_path, run):
+    _images(tmp_path, SIZE)
+    _open(page, tmp_path / "a.png")
+    page.evaluate("""() => {
+      canRebuildMask = true;
+      const { fetch } = window;
+      window.fetch = async (url, options) => {
+        const response = await fetch(url, options);
+        if (/segment$/.test(url)) await new Promise((answer) => { window.answer = answer; });
+        return response;
+      };
+    }""")
+    page.evaluate("(run) => { window[run](); }", run)
+    page.wait_for_function("() => window.answer", timeout=10000)
+    _open(page, tmp_path / "b.png")
+    page.evaluate("() => window.answer()")
+    page.wait_for_function("() => !isSegmenting", timeout=10000)
+    assert not _shown(page).any()
+    assert _steps(page) == [0, 0]
+    assert page.evaluate("() => ViewerState.isStateDirty()") is False
+
+
 def test_the_steps_need_little_memory(labeled):
     page = labeled
     _switch(page)

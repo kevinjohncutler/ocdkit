@@ -2144,6 +2144,7 @@ let pendingMaskRebuild = false;
 let canRebuildMask = false;
 // Queue for segmentation payloads that arrive while painting; applied after stroke completes
 let pendingSegmentationPayload = null;
+let shownImage = null;  // what ViewerState.openImage() returned for the image on the page
 // Default ON: the affinity graph is the headline omnipose visualization, so
 // it auto-shows after a segment. The host-rendered `#affinityGraphToggle`
 // must reflect this — `DISPLAY_TOGGLES` in plugin-panel.js declares
@@ -4453,8 +4454,7 @@ async function loadSidecarMask(opening) {
     const res = await fetch('/api/sidecar_mask/' + encodeURIComponent(sessionId));
     if (!res.ok) return;
     const payload = await res.json();
-    if (!opening.isCurrent()) return;
-    await showSegmentation(payload);
+    if (!await showSegmentation(payload, opening)) return;
     if (typeof ViewerHistory.clear === 'function') ViewerHistory.clear();
     updateHistoryButtons();
   } catch (err) {
@@ -9298,6 +9298,7 @@ async function triggerMaskRebuild(interactive = false) {
   }
   pendingMaskRebuild = false;
   isSegmenting = true;
+  const image = shownImage;
   const startTime = Date.now();
   setSegmentStatus('Updating mask…');
   try {
@@ -9306,7 +9307,10 @@ async function triggerMaskRebuild(interactive = false) {
     if (payload && payload.error) {
       throw new Error(payload.error);
     }
-    await showSegmentation(payload);
+    if (!await showSegmentation(payload, image)) {
+      setSegmentStatus('');
+      return;
+    }
     setSegmentStatus('Masks updated.');
     const endTime = Date.now();
     lastRebuildTime = endTime;
@@ -9764,9 +9768,11 @@ function decodeMaskLabels(encoded) {
   throw new Error('mask size mismatch (' + bytes.length + ' bytes vs expected ' + (maskValues.length * 4) + ')');
 }
 
-// Show a mask from the server. In N-color mode its cells are colored first, so
-// labels are never drawn in the group palette.
-async function showSegmentation(payload) {
+// Show a mask from the server for `image`, unless another one was opened meanwhile. In
+// N-color mode its cells are colored first, so labels are never drawn in the group
+// palette. Resolves to whether the mask is shown.
+async function showSegmentation(payload, image = shownImage) {
+  if (!image.isCurrent()) return false;
   if (nColorActive && payload && payload.mask && !payload.nColorGroups) {
     try {
       const labels = decodeMaskLabels(payload.mask);
@@ -9775,7 +9781,9 @@ async function showSegmentation(payload) {
       console.warn('[ncolor] coloring failed:', err);
     }
   }
+  if (!image.isCurrent()) return false;
   applySegmentationMask(payload);
+  return true;
 }
 
 function applySegmentationMask(payload) {
@@ -9939,6 +9947,7 @@ async function runSegmentation() {
     return;
   }
   isSegmenting = true;
+  const image = shownImage;
   segmentButton.disabled = true;
   setSegmentButtonLoading(true);
   setSegmentStatus('');
@@ -9956,7 +9965,10 @@ async function runSegmentation() {
     if (payload.error) {
       throw new Error(payload.error);
     }
-    await showSegmentation(payload);
+    if (!await showSegmentation(payload, image)) {
+      setSegmentStatus('');
+      return;
+    }
     if (nColorActive) {
       updateColorModeLabel();
       updateMaskLabel();
@@ -10890,6 +10902,8 @@ function initialize() {
   const opening = ViewerState.openImage({
     name: currentImageName, width: imgWidth, height: imgHeight, localKey: localStateKey, ...savedState,
   });
+  shownImage = opening;
+  pendingSegmentationPayload = null;
   img.onload = async () => {
     if (!opening.isCurrent()) return;               // another image was opened meanwhile
     const _decodeT = typeof performance !== 'undefined' ? performance.now() : 0;
