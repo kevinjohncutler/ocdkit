@@ -2,8 +2,9 @@
 
 import os
 import re
-import shutil
-import tempfile
+import ssl
+import sys
+import uuid
 from urllib.request import urlopen
 
 from .imports import *
@@ -102,37 +103,48 @@ def get_image_files(folder, mask_filter='_masks', img_filter='',
     return filtered
 
 
+def _https_context():
+    """The context for ``urlopen``: ``None`` keeps Python's own certificate checks.
+
+    Some installations, such as the macOS one from python.org, start without any
+    certificates and refuse every server. The certificates of ``certifi`` stand
+    in for the missing ones when it is installed. The checks are never turned off.
+    """
+    store = ssl.get_default_verify_paths()
+    if sys.platform == "win32" or store.cafile or (store.capath and os.listdir(store.capath)):
+        return None
+    try:
+        import certifi
+    except ImportError:
+        return None
+    return ssl.create_default_context(cafile=certifi.where())
+
+
 def download_url_to_file(url, dst, progress=True):
     """Download object at the given URL to a local path.
 
-    Uses a temporary file and atomic rename so partial downloads never
-    leave a corrupt *dst*.
+    The data goes to a temporary file that is renamed once it is complete, so a
+    partial download never becomes *dst*: it raises and leaves *dst* as it was.
+    The folder of *dst* is created when it is missing.
     """
-    import ssl
-    ssl._create_default_https_context = ssl._create_unverified_context
-    u = urlopen(url)
-    meta = u.info()
-    content_length = (
-        meta.getheaders("Content-Length")
-        if hasattr(meta, "getheaders")
-        else meta.get_all("Content-Length")
-    )
-    file_size = int(content_length[0]) if content_length else None
-    dst = os.path.expanduser(dst)
-    dst_dir = os.path.dirname(dst)
-    f = tempfile.NamedTemporaryFile(delete=False, dir=dst_dir)
+    dst = os.path.abspath(os.path.expanduser(dst))
+    # Not a ``tempfile``: only its owner could read the finished file.
+    part = f"{dst}.{uuid.uuid4().hex[:8]}.part"
     try:
-        with tqdm(total=file_size, disable=not progress,
-                  unit="B", unit_scale=True, unit_divisor=1024) as pbar:
-            while True:
-                buffer = u.read(8192)
-                if len(buffer) == 0:
-                    break
-                f.write(buffer)
-                pbar.update(len(buffer))
-        f.close()
-        shutil.move(f.name, dst)
+        with urlopen(url, context=_https_context()) as response:
+            size = response.headers.get("Content-Length")
+            size = int(size) if size else None
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            with open(part, "xb") as f, tqdm(total=size, disable=not progress,
+                                             unit="B", unit_scale=True, unit_divisor=1024) as pbar:
+                while buffer := response.read(8192):
+                    f.write(buffer)
+                    pbar.update(len(buffer))
+                received = f.tell()
+        # A dropped connection ends the loop above just like the end of the file does.
+        if size is not None and received != size:
+            raise OSError(f"{url}: got {received} of {size} bytes")
+        os.replace(part, dst)
     finally:
-        f.close()
-        if os.path.exists(f.name):
-            os.remove(f.name)
+        if os.path.exists(part):
+            os.remove(part)
