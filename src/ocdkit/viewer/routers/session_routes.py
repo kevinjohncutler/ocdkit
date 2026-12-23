@@ -462,16 +462,17 @@ def api_fill_cell(session_id: str, z: int = 0, axis: int = 0, y: int = 0, x: int
 
 
 @router.get("/ncolor_volume/{session_id}")
-def api_ncolor_volume(session_id: str, kind: str = "group") -> Response:
+def api_ncolor_volume(session_id: str, kind: str = "group", limit: int = 0) -> Response:
     """Raw label volume bytes (Z·Y·X order) for re-uploading the 3D label texture
     in place after an edit, which avoids a destroy/recreate flash. ``kind='group'``
     sends the ncolor groups (uint8), ``kind='instance'`` the cell labels in the
-    smallest uint that holds them (dtype in X-Mask-Dtype)."""
+    smallest uint that holds them (dtype in X-Mask-Dtype). ``limit`` as in
+    ``/volume_raw``."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    arr = SESSION_MANAGER.label_volume(state, kind)
+    arr = SESSION_MANAGER.label_volume(state, kind, limit)
     if arr is None:
         raise NotFound("no_mask")
     nz, ny, nx = arr.shape
@@ -568,15 +569,17 @@ def api_volume_histogram(session_id: str) -> dict:
 
 
 @router.get("/volume_raw/{session_id}")
-def api_volume_raw(session_id: str, kind: str = "group") -> Response:
+def api_volume_raw(session_id: str, kind: str = "group", limit: int = 0) -> Response:
     """Binary 3D volume for the WebGPU view: float16 intensity (normalized)
     followed by the label volume (ncolor groups, or the cell labels with
-    ``kind='instance'``); layout in X-Shape / X-Image / X-Mask-Dtype."""
+    ``kind='instance'``); layout in X-Shape / X-Image / X-Mask-Dtype. ``limit`` is the
+    most voxels per axis the view's graphics device holds (0: any number): a longer
+    axis keeps every k-th voxel, with the k of each axis in X-Step."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    out = SESSION_MANAGER.encode_volume_raw(state, kind)
+    out = SESSION_MANAGER.encode_volume_raw(state, kind, limit)
     if out is None:
         raise NotFound("not_a_volume")
     body, headers = out

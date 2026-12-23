@@ -38,6 +38,49 @@ def test_volume_detected_and_metadata(tmp_path):
     assert state.current_image.shape == (40, 40)
 
 
+def _voxel_size(tmp_path, name, **tags):
+    """The voxel size in the page's config, for a volume file written with these options."""
+    path = tmp_path / name
+    tifffile.imwrite(str(path), np.zeros((10, 16, 16), np.uint16), **tags)
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, path)
+    return SESSION_MANAGER.build_config(state, embed_image=False)["voxelSize"]
+
+
+def _imagej(axes="ZYX", **tags):
+    return dict(imagej=True, metadata={"axes": axes, "spacing": 0.5, "unit": "um"}, **tags)
+
+
+def _ome(axes="ZYX", x=0.1, z=0.5, **units):
+    return dict(metadata={"axes": axes, "PhysicalSizeX": x, "PhysicalSizeY": x, "PhysicalSizeZ": z, **units})
+
+
+@pytest.mark.parametrize("name, tags", [
+    ("imagej.tif", _imagej(resolution=(10, 10))),
+    ("no_axis_names.tif", _imagej(None, resolution=(10, 10))),
+    ("size.ome.tif", _ome()),
+    ("no_axis_names.ome.tif", _ome(None)),
+    ("units.ome.tif", _ome(x=100, PhysicalSizeXUnit="nm", PhysicalSizeYUnit="nm")),
+])
+def test_voxel_size_of_the_file(tmp_path, name, tags):
+    z, y, x = _voxel_size(tmp_path, name, **tags)
+    assert (z / x, y / x) == pytest.approx((5, 1))
+
+
+@pytest.mark.parametrize("name, tags", [
+    ("plain.tif", {}),
+    ("no_pixel_size.tif", _imagej()),
+    ("time_lapse.tif", _imagej("TYX", resolution=(10, 10))),
+    ("time_lapse.ome.tif", _ome("TYX")),
+    ("zero.ome.tif", _ome(z=0)),
+    ("nan.ome.tif", _ome(z="nan")),
+    ("huge.ome.tif", _ome(PhysicalSizeZUnit="mm")),
+    ("unknown_unit.ome.tif", _ome(PhysicalSizeZUnit="pixel")),
+])
+def test_no_voxel_size_without_a_usable_one(tmp_path, name, tags):
+    assert _voxel_size(tmp_path, name, **tags) is None
+
+
 def test_2d_image_not_volume(tmp_path):
     p = tmp_path / "img.tif"
     tifffile.imwrite(str(p), (np.random.default_rng(1).random((48, 48)) * 255).astype(np.uint8))
@@ -510,3 +553,27 @@ def test_negative_labels_are_background_in_2d(tmp_path):
     SESSION_MANAGER.set_image(state, tmp_path / "img.tif")
     labels = np.frombuffer(base64.b64decode(api_sidecar_mask(state.session_id)["mask"]), np.uint32)
     assert np.array_equal(labels.reshape(mask.shape), np.where(mask == 300, 300, 0))
+
+
+def test_axes_too_long_for_a_texture_keep_every_kth_voxel(tmp_path):
+    """A graphics device holds only so many voxels per axis. An axis with more keeps every
+    k-th one, the same ones in the intensity and the labels; a volume that fits is sent
+    whole."""
+    from ocdkit.viewer.routers.session_routes import api_ncolor_volume, api_volume_raw
+    shape = (6, 32, 2304)
+    path = _write_volume(tmp_path, shape)
+    labels = np.random.default_rng(1).integers(0, 900, shape).astype(np.uint16)
+    tifffile.imwrite(str(tmp_path / "vol_masks.tif"), labels)
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, path)
+    whole, _ = _decode_raw(*SESSION_MANAGER.encode_volume_raw(state))
+    assert whole.shape == shape
+    for limit, sent, (kx, ky, kz) in ((2048, (6, 32, 1152), (2, 1, 1)),
+                                      (4, (3, 4, 4), (576, 8, 2)),
+                                      (2304, shape, (1, 1, 1)), (0, shape, (1, 1, 1))):
+        reply = api_volume_raw(state.session_id, kind="instance", limit=limit)
+        image, cells = _decode_raw(reply.body, reply.headers)
+        assert image.shape == sent and reply.headers["X-Step"] == f"{kx},{ky},{kz}"
+        np.testing.assert_array_equal(image, whole[::kz, ::ky, ::kx])
+        np.testing.assert_array_equal(cells, labels[::kz, ::ky, ::kx])
+        assert api_ncolor_volume(state.session_id, kind="instance", limit=limit).body == cells.tobytes()

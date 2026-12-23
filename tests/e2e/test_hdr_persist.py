@@ -40,17 +40,6 @@ _INIT = """(saved) => {
 }"""
 
 
-@pytest.fixture(scope="module")
-def gpu_browser(playwright_instance):
-    try:
-        b = playwright_instance.chromium.launch(
-            channel="chrome", headless=True, args=["--headless=new", "--enable-unsafe-webgpu"])
-    except Exception as exc:  # Chrome not installed
-        pytest.skip(f"Google Chrome unavailable: {exc}")
-    yield b
-    b.close()
-
-
 @pytest.mark.parametrize("enabled", [False, True])
 def test_saved_hdr_choice_reaches_the_image_layer(gpu_browser, viewer_server, enabled):
     # (dark theme: the light theme suspends HDR by design)

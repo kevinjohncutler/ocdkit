@@ -96,6 +96,31 @@ canvas.histogram {
 }
 #volumeViewer[hidden] { display: none; }
 
+/* The status line above a volume: messages, and the frame rate while it turns. */
+#volumeStatus {
+  position: absolute;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 6;            /* above #volumeViewer */
+  max-width: min(60%, 520px);
+  padding: 4px 12px;
+  border: 1px solid var(--panel-border);
+  border-radius: calc(var(--slider-track-height) / 2);
+  background: var(--panel-surface);
+  color: var(--panel-text-color);
+  backdrop-filter: blur(var(--control-blur));
+  -webkit-backdrop-filter: blur(var(--control-blur));
+  font-size: 0.75rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+#volumeStatus.visible { opacity: 1; }
+
 /* View pane toggles (2D/3D, projection, load masks) — themed to match the app */
 .view-mode-row { display: flex; gap: 4px; }
 .view-mode-row[hidden] { display: none; }   /* hidden must win over display:flex (2D-only axis row in 3D) */

@@ -188,7 +188,20 @@
   }
 
   class VolumeGPU {
-    static async create(canvas, decoded, opts = {}) {
+    constructor() {
+      // what a view has running in the page, all of it ended by destroy()
+      this._listeners = new AbortController();     // (its signal is on every listener)
+      this._frames = new Set();                    // animation frames still to come
+    }
+
+    /** A view of a volume on `canvas`, or null where the browser offers no graphics
+     *  device. `volume` is the decoded volume, or a function that loads it, given the
+     *  most voxels per axis the device holds in a texture: a longer axis has to come as
+     *  every k-th voxel, with the k of each axis in the volume's `step`. Throws when the
+     *  view cannot be built. `opts.onLost` is called if the browser takes the device away
+     *  later on (the GPU process restarted, the computer slept): the view is dead then,
+     *  and a new one has to take its place. */
+    static async create(canvas, volume, opts = {}) {
       if (typeof navigator === "undefined" || !navigator.gpu) return null;
       let adapter, device;
       try {
@@ -201,6 +214,16 @@
 
       const self = new VolumeGPU();
       self.canvas = canvas; self.device = device; self.ctx = ctx;
+      const lost = device.lost.then(() => { throw new Error("the graphics device was lost"); });
+      const load = async () => (typeof volume === "function" ? volume(device.limits.maxTextureDimension3D) : volume);
+      try { await Promise.race([self._start(load(), opts), lost]); }
+      catch (e) { self.destroy(); throw e; }
+      device.lost.then(() => { if (!self._destroyed && opts.onLost) opts.onLost(); });
+      return self;
+    }
+
+    async _start(volume, opts) {
+      const self = this, { device, ctx } = this;
       // Whine experiment: opts.sdrCanvas configures a plain 8-bit sRGB surface
       // (exactly what a WebGL mesh viewer uses) instead of our 16-bit-float
       // display-p3 extended one — to test if the per-frame present of the wide
@@ -220,14 +243,15 @@
       }
 
       const _v = (typeof window !== "undefined" && window.__AV__) ? ("?v=" + window.__AV__) : "";
-      // Fetch every shader source in parallel. Only the compute march (the default
-      // path) and its blit are compiled now; the fragment march and the cube
-      // renderer are A/B alternatives, compiled on first use (setRenderMode).
+      // Fetch the volume and every shader source in parallel. Only the compute march
+      // (the default path) and its blit are compiled now; the fragment march is the
+      // A/B alternative, compiled on first use (setRenderMode).
       const _get = (u) => fetch(u + _v).then((r) => r.text());
-      const [fragCode, cubesCode, ccode, bcode] = await Promise.all([
-        _get(opts.shaderUrl || "js/raymarch.wgsl"), _get(opts.cubesUrl || "js/cubes.wgsl").catch(() => null),
+      const [decoded, fragCode, ccode, bcode] = await Promise.all([
+        volume, _get(opts.shaderUrl || "js/raymarch.wgsl"),
         _get(opts.computeUrl || "js/raymarch_compute.wgsl"), _get(opts.blitUrl || "js/blit.wgsl")]);
-      self._fragCode = fragCode; self._cubesCode = cubesCode;
+      if (self._destroyed) return;                     // (the device was lost meanwhile)
+      self._fragCode = fragCode;
       self.bgl = device.createBindGroupLayout({
         entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
@@ -275,7 +299,9 @@
       } catch (e) { self.computePipeline = null; console.warn("[compute] pipeline init failed", e); }
 
       self._initState(decoded, opts);
+      device.pushErrorScope("out-of-memory"); device.pushErrorScope("validation");
       self._uploadTextures(decoded);
+      const errors = Promise.all([device.popErrorScope(), device.popErrorScope()]);
       if (self._winData) self._applyWindow(self._winData[0], self._winData[1]);
       self._makeBindGroup();
       self._prewarmComputePipelines();
@@ -283,23 +309,26 @@
         try { self.overlays = await window.OverlayLayer.create(device, self.format, decoded, opts); }
         catch (e) { self.overlays = null; }
       }
+      // a texture the device refused would leave the view blank, with no other sign of it
+      const error = (await errors).find((e) => e);
+      if (error) throw new Error("the graphics device cannot hold the volume (" + error.message + ")");
+      if (self._destroyed) return;
       self._initCamera(opts);
       self.render();
-      return self;
     }
 
     _initState(decoded, opts) {
       const m = decoded.meta;
-      this.NX = m.width; this.NY = m.height; this.NZ = m.depth;
+      // The volume's size in voxels, and what the textures hold of it: every step-th
+      // voxel of each axis (all of them unless an axis is too long for a texture)
+      this.size = [m.width, m.height, m.depth];
+      this.step = decoded.step || [1, 1, 1];
+      [this.NX, this.NY, this.NZ] = this.size.map((n, a) => Math.ceil(n / this.step[a]));
       this.decoded = decoded;
       this.mode = opts.mode != null ? opts.mode : 1;   // MIP
       this._invert = !!opts.invert;                    // inverted display (setInvert)
       this._facesMix = Math.min(1, Math.max(0, +opts.facesMix || 0));   // voxel shading in EA / MIDA (setFacesMix)
-      // Render-path experiment: "raymarch" (image-order) | "cubes" (object-order
-      // MIP, all occupied voxels) | "minimal" (a few hundred cubes — a trivially
-      // light raster load, to test whether the whine is the workload or the
-      // per-frame WebGPU present into the extended HDR canvas).
-      this._renderMode = opts.renderMode || "raymarch";
+      this._renderMode = opts.renderMode || "raymarch";   // "raymarch" | "compute" (setRenderMode)
       // Compute-shader march is pixel-identical to the fragment path and measurably
       // faster at high resolution (holds frame rate on fast orbits where the
       // fragment path floors its adaptive resolution). Fall back if it failed init.
@@ -344,7 +373,7 @@
         } catch (e) { /* no probe; keep the 4× fallback */ }
       }
       this.ambient = 0.4; this.specular = 0.0; this.shininess = 24.0; this.headlight = 1.0;
-      this.zScale = opts.zScale != null ? opts.zScale : 1.0;
+      this.scale = (opts.scale || [1, 1, 1]).slice();   // world size of one of the volume's voxels, x, y, z
       // Adaptive resolution while moving: a ray-march costs O(pixels·steps), so
       // zoomed-in orbit (most pixels hit the volume) is the slow case. Render at a
       // dynamic fraction of native pixels chosen to hold the interactive frame
@@ -373,7 +402,7 @@
       // frame rate. The settled frame uses the full step count for a clean still.
       this.nstepsInteract = Math.max(96, Math.round(this.nsteps * 0.5));
       // Camera = quaternion arcball (free rotation, no three.js); see _initCamera.
-      this.uniform = device_buf(this.device, 60 * 4);
+      this.uniform = device_buf(this.device, 64 * 4);
       // Display window (the 2D histogram bounds), in the volume's data units.
       // valueRange maps those units to the normalized texture; see setWindow.
       this.valueRange = decoded.valueRange || null;
@@ -520,15 +549,13 @@
       this._volF16Leveled = null;    // frames leveled (setLevelFrames), built on first use
       this._volF16Faded = {};        // z ends faded (setFadeZEnds), per leveling state
       f16 = this._displayF16();
-      this._volF16 = f16;            // kept for the cube renderer and the EA exposure estimate
-      this._cubesBuilt = false;
+      this._volF16 = f16;            // kept for the 3D brush and the EA exposure estimate
       this.volTex = device.createTexture({
         size: [NX, NY, NZ], dimension: "3d", format: "r16float",
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
       device.queue.writeTexture({ texture: this.volTex }, f16.buffer,
         { bytesPerRow: NX * 2, rowsPerImage: NY }, [NX, NY, NZ]);
-      if (this._renderMode === "cubes" || this._renderMode === "minimal") this._ensureCubes();
       this._scheduleExposure();
 
       // brick grids for the compute march's empty-space skipping
@@ -625,17 +652,6 @@
       }
     }
 
-    /** Build the object-order cube renderer's instance buffer on first use (it is
-     *  an A/B experiment, so a normal load doesn't pay for it). */
-    _ensureCubes() {
-      this._initCubePipeline();
-      if (this._cubesBuilt || !this.cubePipeline || !this._volF16) return;
-      const H = halfTable(), h = this._volF16, f = new Float32Array(h.length);
-      for (let i = 0; i < h.length; i++) f[i] = H[h[i]];
-      this._buildCubeInstances(f);
-      this._cubesBuilt = true;
-    }
-
     _makeBindGroup() {
       this.bindGroup = this.device.createBindGroup({
         layout: this.bgl,
@@ -662,113 +678,15 @@
       return this.pipeline;
     }
 
-    /** Object-order cube renderer (A/B experiment), built on first use. */
-    _initCubePipeline() {
-      if (this.cubePipeline !== undefined || !this._cubesCode) return;
-      const device = this.device;
-      // ── Object-order cube renderer (MIP prototype; toggle via setRenderMode) ──
-      // Rasterises each occupied voxel as a unit cube with MAX blend = MIP, no ray
-      // loop. A/B against the raymarch to test whether the coil whine tracks the
-      // pipeline (raster vs compute) rather than the workload.
-      try {
-        const cmod = device.createShaderModule({ code: this._cubesCode });
-        this.cubeBgl = device.createBindGroupLayout({
-          entries: [
-            { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
-            { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
-          ],
-        });
-        this.cubePipeline = device.createRenderPipeline({
-          layout: device.createPipelineLayout({ bindGroupLayouts: [this.cubeBgl] }),
-          vertex: {
-            module: cmod, entryPoint: "vs",
-            buffers: [
-              { arrayStride: 12, attributes: [{ shaderLocation: 0, format: "float32x3", offset: 0 }] },
-              { arrayStride: 16, stepMode: "instance", attributes: [{ shaderLocation: 1, format: "float32x4", offset: 0 }] },
-            ],
-          },
-          fragment: {
-            module: cmod, entryPoint: "fs",
-            targets: [{
-              format: this.format,
-              blend: {   // MAX blend -> order-independent maximum intensity projection
-                color: { operation: "max", srcFactor: "one", dstFactor: "one" },
-                alpha: { operation: "max", srcFactor: "one", dstFactor: "one" },
-              },
-            }],
-          },
-          primitive: { topology: "triangle-list", cullMode: "none" },   // MIP: no cull, no depth
-        });
-        const corners = new Float32Array([
-          -0.5,-0.5,-0.5,  0.5,-0.5,-0.5,  0.5,0.5,-0.5,  -0.5,0.5,-0.5,
-          -0.5,-0.5, 0.5,  0.5,-0.5, 0.5,  0.5,0.5, 0.5,  -0.5,0.5, 0.5,
-        ]);
-        const idx = new Uint16Array([
-          0,1,2, 0,2,3,  4,6,5, 4,7,6,  0,3,7, 0,7,4,
-          1,5,6, 1,6,2,  0,4,5, 0,5,1,  3,2,6, 3,6,7,
-        ]);
-        this.cubeVertBuf = device.createBuffer({ size: corners.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-        device.queue.writeBuffer(this.cubeVertBuf, 0, corners);
-        this.cubeIdxBuf = device.createBuffer({ size: idx.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-        device.queue.writeBuffer(this.cubeIdxBuf, 0, idx);
-        this.cubeUniform = device.createBuffer({ size: 28 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      } catch (e) { this.cubePipeline = null; console.warn("[cubes] pipeline init failed", e); }
-      if (this.cubePipeline) {
-        this.cubeBindGroup = device.createBindGroup({
-          layout: this.cubeBgl,
-          entries: [
-            { binding: 0, resource: { buffer: this.cubeUniform } },
-            { binding: 1, resource: this.lutTex.createView() },
-          ],
-        });
-      }
-    }
-
-    /** Build the per-voxel instance buffer for the cube renderer: one (i,j,k,value)
-     *  entry per OCCUPIED voxel. Capped so a dense volume can't allocate unboundedly
-     *  (the prototype targets sparse volumes; dense needs culling/slicing later). */
-    _buildCubeInstances(f) {
-      if (!this.cubePipeline) return;
-      const { NX, NY, NZ, device } = this;
-      const eps = 0.02;              // occupancy threshold (contributes to MIP)
-      const CAP = 4000000;
-      let n = 0;
-      for (let i = 0; i < f.length; i++) if (f[i] > eps) n++;
-      const count = Math.min(n, CAP);
-      const data = new Float32Array(count * 4);
-      let w = 0;
-      for (let z = 0; z < NZ && w < count; z++) {
-        for (let y = 0; y < NY && w < count; y++) {
-          const row = y * NX + z * NX * NY;
-          for (let x = 0; x < NX; x++) {
-            const v = f[row + x];
-            if (v > eps) { const o = w * 4; data[o] = x; data[o + 1] = y; data[o + 2] = z; data[o + 3] = v; if (++w >= count) break; }
-          }
-        }
-      }
-      this.cubeInstanceCount = w;
-      if (n > CAP) console.warn(`[cubes] ${n} occupied voxels exceed cap ${CAP}; rendering first ${w} (dense volume — needs culling/slicing)`);
-      if (this.cubeInstBuf) this.cubeInstBuf.destroy();
-      this.cubeInstBuf = device.createBuffer({ size: Math.max(16, data.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(this.cubeInstBuf, 0, data);
-    }
-
-    _writeCubeUniform(cam) {
-      const box = this._box();
-      const u = new Float32Array(28);
-      u.set(cam.viewProj, 0);
-      u.set([box.min[0], box.min[1], box.min[2], 0], 16);
-      u.set([box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2], this.gamma], 20);
-      u.set([this.NX, this.NY, this.NZ, 0], 24);
-      this.device.queue.writeBuffer(this.cubeUniform, 0, u);
-    }
-
     _box() {
       // Centred, right-handed (no axis reflection -> orbit rotation stays correct).
-      const sx = this.NX, sy = this.NY, sz = this.NZ * this.zScale;
+      const [sx, sy, sz] = this.size.map((n, a) => n * this.scale[a]);
       return { min: [-sx / 2, -sy / 2, -sz / 2], max: [sx / 2, sy / 2, sz / 2],
                diag: Math.hypot(sx, sy, sz) };
     }
+
+    /** The world size of one of the textures' voxels. */
+    _voxelSize() { return this.step.map((k, a) => k * this.scale[a]); }
 
     // Quaternion arcball: free rotation in any orientation — no gimbal lock /
     // pole limit, no three.js. orient = camera orientation; eye = target +
@@ -783,7 +701,7 @@
         Mat4.quatFromAxisAngle([0, 0, 1], 0.6),
         Mat4.quatFromAxisAngle([1, 0, 0], Math.PI / 2 - 0.5)));
       this.fovy = ((opts.fovy != null ? opts.fovy : 45)) * Math.PI / 180;
-      this.radius = Math.hypot(this.NX, this.NY, this.NZ * this.zScale) * 1.5;
+      this.radius = this._box().diag * 1.5;
       this._home = { orient: this.orient.slice(), radius: this.radius, target: this.target.slice() };
       this._attachInput();
     }
@@ -800,7 +718,7 @@
     /** Back to the stock orientation (the home rotation and pan point), keeping
      *  the zoom. */
     resetOrientation() {
-      if (this._rotRaf) { cancelAnimationFrame(this._rotRaf); this._rotRaf = 0; this._rotEnd = null; }
+      if (this._rotRaf) { this._cancelFrame(this._rotRaf); this._rotRaf = 0; this._rotEnd = null; }
       this.orient = this._home.orient.slice();
       this.target = this._home.target.slice();
       this.render();
@@ -813,7 +731,7 @@
     }
 
     _camera() {
-      const diag = Math.hypot(this.NX, this.NY, this.NZ * this.zScale);
+      const { diag } = this._box();
       const eye = this._eye();
       const up = Mat4.quatRotate(this.orient, [0, 1, 0]);
       const view = Mat4.lookAt(eye, this.target, up);
@@ -889,7 +807,7 @@
     pickBrush(px, py, opts) {
       opts = opts || {};
       const ray = this.pickRayWorld(px, py), box = this._box();
-      const NX = this.NX, NY = this.NY, NZ = this.NZ, res = [NX, NY, NZ];
+      const { NX, NY, NZ, size, step } = this, res = [NX, NY, NZ];
       const span = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
       const len = Math.hypot(ray.rd[0], ray.rd[1], ray.rd[2]) || 1;
       const rd = ray.rd.map((v) => v / len), ro = ray.ro;
@@ -902,29 +820,30 @@
       }
       tn = Math.max(tn, 0);
       if (!(tn < tf)) return null;
-      const dv = rd.map((v, a) => { const d = v / span[a] * res[a]; return Math.abs(d) < 1e-9 ? 1e-9 : d; });
+      const dv = rd.map((v, a) => { const d = v / span[a] * size[a]; return Math.abs(d) < 1e-9 ? 1e-9 : d; });
       const dvLen = Math.hypot(dv[0], dv[1], dv[2]);
-      const p0 = ro.map((v, a) => (v + rd[a] * tn - box.min[a]) / span[a] * res[a]);
+      const p0 = ro.map((v, a) => (v + rd[a] * tn - box.min[a]) / span[a] * size[a]);
       const at = (t) => p0.map((v, a) => v + dv[a] * t);
-      const hitAt = (t) => { const p = at(t); return { point: p, voxel: p.map((v, a) => Math.min(res[a] - 1, Math.max(0, Math.floor(v)))) }; };
-      // the samples along the ray: every voxel it crosses, with its parameter range
-      const vox = p0.map((v, a) => Math.min(res[a] - 1, Math.max(0, Math.floor(v))));
-      const stp = dv.map(Math.sign), tDelta = dv.map((d) => Math.abs(1 / d));
-      const tMax = vox.map((v, a) => (v + Math.max(stp[a], 0) - p0[a]) / dv[a]);
+      const hitAt = (t) => { const p = at(t); return { point: p, voxel: p.map((v, a) => Math.min(size[a] - 1, Math.max(0, Math.floor(v)))) }; };
+      // the samples along the ray: every texture voxel it crosses, with its parameter range
+      const vox = p0.map((v, a) => Math.min(res[a] - 1, Math.max(0, Math.floor(v / step[a]))));
+      const stp = dv.map(Math.sign), tDelta = dv.map((d, a) => Math.abs(step[a] / d));
+      const tMax = vox.map((v, a) => ((v + Math.max(stp[a], 0)) * step[a] - p0[a]) / dv[a]);
       const H = this._halfTable || (this._halfTable = halfTable());
       const vol = this._volF16, lab = this._labHost;
       const lo = this._win[0], sc = this._win[1];
       const S = [];                                    // { t0, t1, s (raw), sw (windowed), lab }
       let tPrev = 0;
+      const tEnd = tf - tn;                            // (where a texture's last voxel can be cut off)
       for (let n = 0; n < NX + NY + NZ + 3; n++) {
         const idx = (vox[2] * NY + vox[1]) * NX + vox[0];
-        const tExit = Math.min(tMax[0], tMax[1], tMax[2]);
+        const tExit = Math.min(tMax[0], tMax[1], tMax[2], tEnd);
         const sRaw = H[vol[idx]];
         S.push({ t0: tPrev, t1: tExit, s: sRaw, sw: Math.min(1, Math.max(0, (sRaw - lo) * sc)), lab: lab ? lab[idx] : 0 });
         tPrev = tExit;
         const a = (tMax[0] < tMax[1] && tMax[0] < tMax[2]) ? 0 : (tMax[1] < tMax[2] ? 1 : 2);
         vox[a] += stp[a]; tMax[a] += tDelta[a];
-        if (vox[a] < 0 || vox[a] >= res[a]) break;
+        if (vox[a] < 0 || vox[a] >= res[a] || tExit >= tEnd) break;
       }
       if (!S.length) return null;
       // stroke continuity: the depth window around the previous point
@@ -986,22 +905,21 @@
 
     /** Paint a brush ball into the 3D label texture right away (the server's
      *  result replaces it when the stroke is committed): voxels whose centers are
-     *  within `radius` of `center` get `value` (what the label texture holds: an
-     *  ncolor group or a cell label; 0 erases). */
+     *  within `radius` of `center` (voxel-index coordinates) get `value` (what the
+     *  label texture holds: an ncolor group or a cell label; 0 erases). */
     stampLabels(center, radius, value) {
       if (!this._labHost || !this.labTex) return;
       this._makeLabelTexture(Math.max(value, this._labFmt === "r32uint" ? 0x10000 : this._labFmt === "r16uint" ? 0x100 : 0));
       const lab = this._labHost;
-      const NX = this.NX, NY = this.NY, NZ = this.NZ, R = Math.max(0.5, radius), r2 = R * R;
-      const x0 = Math.max(0, Math.floor(center[0] - R)), x1 = Math.min(NX, Math.ceil(center[0] + R) + 1);
-      const y0 = Math.max(0, Math.floor(center[1] - R)), y1 = Math.min(NY, Math.ceil(center[1] + R) + 1);
-      const z0 = Math.max(0, Math.floor(center[2] - R)), z1 = Math.min(NZ, Math.ceil(center[2] + R) + 1);
+      const { NX, NY, NZ, step } = this, R = Math.max(0.5, radius), r2 = R * R;
+      const [x0, y0, z0] = center.map((c, a) => Math.max(0, Math.floor((c - R) / step[a])));
+      const [x1, y1, z1] = [NX, NY, NZ].map((n, a) => Math.min(n, Math.ceil((center[a] + R) / step[a]) + 1));
       if (x1 <= x0 || y1 <= y0 || z1 <= z0) return;
       const w = x1 - x0, h = y1 - y0, d = z1 - z0, C = this._labCtor || Uint8Array;
       const sub = new C(w * h * d);
       for (let z = z0; z < z1; z++) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
         const i = (z * NY + y) * NX + x;
-        const dx = x + 0.5 - center[0], dy = y + 0.5 - center[1], dz = z + 0.5 - center[2];
+        const dx = x * step[0] + 0.5 - center[0], dy = y * step[1] + 0.5 - center[1], dz = z * step[2] + 0.5 - center[2];
         if (dx * dx + dy * dy + dz * dz <= r2) lab[i] = value;
         sub[((z - z0) * h + (y - y0)) * w + (x - x0)] = lab[i];
       }
@@ -1045,10 +963,11 @@
     }
 
     _attachInput() {
-      const c = this.canvas, self = this;
+      const c = this.canvas, self = this, { signal } = this._listeners;
+      const on = (type, fn, opts) => c.addEventListener(type, fn, { ...opts, signal });
       let drag = 0, lx = 0, ly = 0;   // 0 none, 1 rotate, 2 pan
       let painting = null;             // a 3D brush stroke: { tool, value, centers }
-      c.addEventListener("contextmenu", (e) => e.preventDefault());
+      on("contextmenu", (e) => e.preventDefault());
       // ── 3D brush: hover preview and painting (draw / erase tools) ──
       const brushTool = () => {
         const h = self._brushHandler;
@@ -1077,8 +996,8 @@
         self.setBrush(b ? b.center : null, b ? b.radius : 0);
         return b;
       };
-      c.addEventListener("pointerleave", () => { if (!painting && self._brush) self.setBrush(null); });
-      c.addEventListener("pointerdown", (e) => {
+      on("pointerleave", () => { if (!painting && self._brush) self.setBrush(null); });
+      on("pointerdown", (e) => {
         const tool = e.button === 0 && !e.shiftKey && !spaceDown() ? brushTool() : null;
         if (tool) {                                     // paint (space + drag rotates instead)
           const h = self._brushHandler, value = h.value(tool);
@@ -1105,7 +1024,7 @@
         lx = e.clientX; ly = e.clientY; c.setPointerCapture(e.pointerId);
         if (self._brush) self.setBrush(null);
       });
-      c.addEventListener("pointerup", (e) => {
+      on("pointerup", (e) => {
         if (painting) {                                 // commit the stroke (one undo step)
           const p = painting; painting = null;
           try { c.releasePointerCapture(e.pointerId); } catch (_) {}
@@ -1138,10 +1057,10 @@
         const tick = (t) => {
           if (last) best = Math.min(best, t - last);
           last = t;
-          if (++n < 8) requestAnimationFrame(tick);
+          if (++n < 8) self._nextFrame(tick);
           else self._displayPeriod = best;
         };
-        if (typeof requestAnimationFrame === "function") requestAnimationFrame((t) => { last = t; requestAnimationFrame(tick); });
+        self._nextFrame((t) => { last = t; self._nextFrame(tick); });
       })();
       const tuneScale = () => {
         const nowMs = _now();
@@ -1191,7 +1110,7 @@
                          self.target[2] - right[2] * px + up[2] * py];
         }
         if (pz !== 0) {                                 // dolly (radius *= exp(k * wheel delta))
-          const diag = Math.hypot(self.NX, self.NY, self.NZ * self.zScale);
+          const { diag } = self._box();
           self.radius = Math.max(diag * 0.2, Math.min(diag * 10, self.radius * Math.exp(pz * 0.0015)));
         }
         pdx = 0; pdy = 0; ppx = 0; ppy = 0; pz = 0;
@@ -1203,11 +1122,11 @@
         const nowT = _now();
         const throttled = capMs > 0 && drag && (nowT - self._lastRenderT) < capMs * 0.98;
         if (!throttled) { self.render(); self._lastRenderT = nowT; if (self._onCam) self._onCam(); }
-        else anim = requestAnimationFrame(step);        // render the held-back frame next vsync
+        else anim = self._nextFrame(step);              // render the held-back frame next vsync
       };
-      const ensureAnim = () => { if (!anim) anim = requestAnimationFrame(step); };
+      const ensureAnim = () => { if (!anim) anim = self._nextFrame(step); };
 
-      c.addEventListener("pointermove", (e) => {
+      on("pointermove", (e) => {
         if (painting) {
           const b = previewAt(e);
           if (b) {
@@ -1228,7 +1147,7 @@
         if (drag === 2) { ppx += dx; ppy += dy; } else { pdx += dx; pdy += dy; }
         ensureAnim();
       });
-      c.addEventListener("wheel", (e) => {
+      on("wheel", (e) => {
         e.preventDefault();
         // the 2D view's wheel zoom (pinch follows the fingers, a mouse notch is
         // 10 %), as a dolly: pz * 0.0015 is the log step, so zoom in = closer
@@ -1260,9 +1179,9 @@
           this.orient = Mat4.quatNormalize(Mat4.quatMul(q, this.orient));
           this.render();
         }
-        this._spinRaf = requestAnimationFrame(tick);
+        this._spinRaf = this._nextFrame(tick);
       };
-      this._spinRaf = requestAnimationFrame(tick);
+      this._spinRaf = this._nextFrame(tick);
     }
     /** Turn the view `deg` degrees about volume axis `a` (0 x, 1 y, 2 z) through the
      *  volume's center, eased over ~250 ms (the same sense as spin). The camera and
@@ -1270,7 +1189,7 @@
     rotateAbout(a, deg) {
       const axis = [a === 0 ? 1 : 0, a === 1 ? 1 : 0, a === 2 ? 1 : 0];
       const total = (deg * Math.PI) / 180;
-      if (this._rotRaf) { cancelAnimationFrame(this._rotRaf); this._rotRaf = 0; if (this._rotEnd) this._rotEnd(); }
+      if (this._rotRaf) { this._cancelFrame(this._rotRaf); this._rotRaf = 0; if (this._rotEnd) this._rotEnd(); }
       const o0 = this.orient.slice(), t0 = this.target.slice();
       const apply = (f) => {
         const q = Mat4.quatFromAxisAngle(axis, total * f);
@@ -1285,9 +1204,9 @@
         const u = Math.min(1, (t - start) / dur);
         if (u >= 1) { this._rotRaf = 0; this._rotEnd(); return; }
         apply(u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2);   // ease in-out
-        this._rotRaf = requestAnimationFrame(tick);
+        this._rotRaf = this._nextFrame(tick);
       };
-      this._rotRaf = requestAnimationFrame(tick);
+      this._rotRaf = this._nextFrame(tick);
     }
     isSpinning() { return !!this._spin; }
     setSpinAxis(a) { this._spinAxis = (a === 0 || a === 1) ? a : 2; }
@@ -1305,13 +1224,14 @@
     }
 
     _writeUniform(cam) {
-      const box = this._box();
-      const u = new Float32Array(60);
+      const box = this._box(), vox = this._voxelSize(), dims = [this.NX, this.NY, this.NZ];
+      const u = new Float32Array(64);
       u.set(cam.invViewProj, 0);
       u.set([cam.eye[0], cam.eye[1], cam.eye[2], 1], 16);
       u.set([box.min[0], box.min[1], box.min[2], this._onLight ? 1 : 0], 20);   // w: a light backdrop (imagePixel)
-      u.set([box.max[0], box.max[1], box.max[2], 0], 24);
-      u.set([this.NX, this.NY, this.NZ, this.mode], 28);
+      // to the end of the textures' last voxels (past the volume where step does not divide it)
+      u.set(dims.map((n, a) => box.min[a] + n * vox[a]), 24);
+      u.set([...dims, this.mode], 28);
       const steps = this._interacting ? (this.nstepsInteract || this.nsteps) : this.nsteps;
       u.set([steps, this.density, this.labelOpacity, this.showLabels], 32);
       u.set([1.0, this.showImage, this.shadeLabels, this.gamma], 36);   // iscale, showImage, shadeLabels, gamma
@@ -1324,6 +1244,7 @@
       u.set([cb.min[0], cb.min[1], cb.min[2], this._depthCue || 0], 48);
       u.set([cb.max[0], cb.max[1], cb.max[2], blk && !this._amipSelf ? 1 : 0], 52);   // w: AMIP without self-dimming
       u.set(this._brush || [0, 0, 0, 0], 56);                           // 3D brush preview (radius 0 = off)
+      u.set(this.step, 60);
       this.device.queue.writeBuffer(this.uniform, 0, u);
     }
 
@@ -1336,13 +1257,22 @@
     _requestRender() {
       if (this._rafPending) return;
       this._rafPending = true;
-      const raf = (typeof requestAnimationFrame === "function")
-        ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
-      raf(() => { this._rafPending = false; this.render(); });
+      this._nextFrame(() => { this._rafPending = false; this.render(); });
     }
 
+    /** requestAnimationFrame for this view: destroy() cancels it. */
+    _nextFrame(cb) {
+      if (this._destroyed) return 0;
+      const id = requestAnimationFrame((t) => { this._frames.delete(id); cb(t); });
+      this._frames.add(id);
+      return id;
+    }
+    _cancelFrame(id) { cancelAnimationFrame(id); this._frames.delete(id); }
+
     render() {
-      if (!this.orient) return;   // a deferred render (exposure update) can land before the camera exists
+      // a deferred render (exposure update) can land before the camera exists, and a
+      // caller can still hold a view that is gone
+      if (!this.orient || this._destroyed) return;
       const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
       // Render at native device pixels. CRUCIAL: cap the backing to the device's
       // max 2D texture size — on a big Retina display clientWidth*dpr can exceed
@@ -1356,10 +1286,8 @@
       if (w > maxDim || h > maxDim) { const k = maxDim / Math.max(w, h); w = Math.max(1, Math.floor(w * k)); h = Math.max(1, Math.floor(h * k)); }
       if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
       const cam = this._camera();
-      const rm = this._renderMode;
-      const useCompute = rm === "compute" && this._ensureComputeTargets(w, h);
-      const useCubes = (rm === "cubes" || rm === "minimal") && this.cubePipeline && this.cubeInstanceCount > 0;
-      if (useCubes) this._writeCubeUniform(cam); else this._writeUniform(cam);
+      const useCompute = this._renderMode === "compute" && this._ensureComputeTargets(w, h);
+      this._writeUniform(cam);
       const enc = this.device.createCommandEncoder();
       if (useCompute) {
         // Image-order march as a compute dispatch -> rgba16float storage texture.
@@ -1377,21 +1305,12 @@
       });
       if (useCompute) {
         rp.setPipeline(this.blitPipeline); rp.setBindGroup(0, this.blitBindGroup); rp.draw(3);
-      } else if (useCubes) {
-        // Object-order MIP: rasterise the occupied voxels, MAX-blended. No ray loop.
-        rp.setPipeline(this.cubePipeline);
-        rp.setBindGroup(0, this.cubeBindGroup);
-        rp.setVertexBuffer(0, this.cubeVertBuf);
-        rp.setVertexBuffer(1, this.cubeInstBuf);
-        rp.setIndexBuffer(this.cubeIdxBuf, "uint16");
-        const n = (rm === "minimal") ? Math.min(this.cubeInstanceCount, 300) : this.cubeInstanceCount;
-        rp.drawIndexed(36, n);
       } else {
         rp.setPipeline(this._ensureFragmentPipeline()); rp.setBindGroup(0, this.bindGroup); rp.draw(3);
       }
       if (this.overlays) {
         const box = this._box();
-        this.overlays.draw(rp, cam.viewProj, box.min, box.max, [this.NX, this.NY, this.NZ]);
+        this.overlays.draw(rp, cam.viewProj, box.min, box.max, this.size);
       }
       rp.end();
       this.device.queue.submit([enc.finish()]);
@@ -1427,17 +1346,11 @@
       return true;
     }
 
-    /** Render-path experiment. "raymarch" (image-order) | "cubes" (object-order
-     *  MIP) | "minimal" (~300 cubes, trivially light raster). Returns the new mode. */
+    /** Which of the two ray marchers draws, to compare them: "compute" or
+     *  "raymarch" (the fragment shader). Returns the new mode. */
     setRenderMode(mode) {
-      const ok = { raymarch: 1, compute: 1, cubes: 1, minimal: 1 };
-      this._renderMode = ok[mode] ? mode : "raymarch";
-      if (this._renderMode === "cubes" || this._renderMode === "minimal") this._ensureCubes();
+      this._renderMode = mode === "compute" ? "compute" : "raymarch";
       this._requestRender(); return this._renderMode;
-    }
-    toggleRenderMode() {   // cycle raymarch -> compute -> cubes -> minimal -> raymarch
-      const next = { raymarch: "compute", compute: "cubes", cubes: "minimal", minimal: "raymarch" };
-      return this.setRenderMode(next[this._renderMode] || "compute");
     }
     getRenderMode() { return this._renderMode; }
 
@@ -1466,10 +1379,8 @@
      *  depends only on the data (and inversion), never on the window, gamma or
      *  colormap, so moving those never makes the image rescale itself. */
     _scheduleExposure() {
-      if (this._expPending) return;
-      this._expPending = true;
-      const run = () => { this._expPending = false; this._updateExposure(); this._requestRender(); };
-      if (typeof setTimeout === "function") setTimeout(run, 0); else run();
+      if (this._expTimer) return;
+      this._expTimer = setTimeout(() => { this._expTimer = 0; this._updateExposure(); this._requestRender(); }, 0);
     }
     _updateExposure() {
       const v = this._volF16;
@@ -1482,7 +1393,7 @@
         if (q > 1) q = 1;
         emit[h] = q * q;
       }
-      const dims = [NX, NY, NZ], strides = [1, NX, NX * NY];
+      const dims = [NX, NY, NZ], strides = [1, NX, NX * NY], vox = this._voxelSize();
       let top = 0;
       for (let m = 0; m < 3; m += 1) {                    // sums do not depend on direction
         const p = (m + 1) % 3, q = (m + 2) % 3;
@@ -1495,7 +1406,7 @@
             for (let iq = 0; iq < dims[q]; iq += 2, k += 1) sums[k] += emit[v[rowBase + iq * strides[q]]];
           }
         }
-        for (let k = 0; k < n; k += 1) if (sums[k] > top) top = sums[k];
+        for (let k = 0; k < n; k += 1) if (sums[k] * vox[m] > top) top = sums[k] * vox[m];
       }
       this._eaExposure = top > 0 ? -Math.log(0.05) / top : 1.0;          // the brightest ray reads 0.95
     }
@@ -1523,8 +1434,8 @@
     _updateCueBox() {
       const bm = this._brickMaxHost;
       if (!bm || !this._win) { this._cueBox = null; return; }
-      const box = this._box();
-      const { NX, NY, NZ } = this, [bx, by, bz] = brickDims(NX, NY, NZ, BRICK), lo = this._win[0];
+      const box = this._box(), vox = this._voxelSize();
+      const [bx, by, bz] = brickDims(this.NX, this.NY, this.NZ, BRICK), lo = this._win[0];
       let x0 = bx, y0 = by, z0 = bz, x1 = -1, y1 = -1, z1 = -1;
       for (let z = 0, i = 0; z < bz; z++) for (let y = 0; y < by; y++) for (let x = 0; x < bx; x++, i++) {
         if (bm[i] > lo) {
@@ -1533,11 +1444,9 @@
         }
       }
       if (x1 < 0) { this._cueBox = null; return; }
-      const zs = this.zScale || 1;
       this._cueBox = {
-        min: [box.min[0] + x0 * BRICK, box.min[1] + y0 * BRICK, box.min[2] + z0 * BRICK * zs],
-        max: [box.min[0] + Math.min(NX, (x1 + 1) * BRICK), box.min[1] + Math.min(NY, (y1 + 1) * BRICK),
-              box.min[2] + Math.min(NZ, (z1 + 1) * BRICK) * zs],
+        min: [x0, y0, z0].map((b, a) => box.min[a] + b * BRICK * vox[a]),
+        max: [x1, y1, z1].map((b, a) => Math.min(box.max[a], box.min[a] + (b + 1) * BRICK * vox[a])),
       };
     }
     /** Depth cue strength, 0 (off) .. 0.99: fades each voxel by 1 / (1 + d / L)^2
@@ -1601,13 +1510,11 @@
         const { device, NX, NY, NZ } = this;
         const f16 = this._displayF16();
         this._volF16 = f16;
-        this._cubesBuilt = false;
         device.queue.writeTexture({ texture: this.volTex }, f16.buffer, { bytesPerRow: NX * 2, rowsPerImage: NY }, [NX, NY, NZ]);
         const bd = brickDims(NX, NY, NZ, BRICK);
         this._brickMaxHost = brickMax(f16, NX, NY, NZ, BRICK, true);
         device.queue.writeTexture({ texture: this.brickImgTex }, _toF16(this._brickMaxHost).buffer,
           { bytesPerRow: bd[0] * 2, rowsPerImage: bd[1] }, bd);
-        if (this._renderMode === "cubes" || this._renderMode === "minimal") this._ensureCubes();
       }
       if (this._winData) this._applyWindow(this._winData[0], this._winData[1]);
       this._scheduleExposure();
@@ -1660,10 +1567,26 @@
     setDensity(d) { this.density = +d; this._requestRender(); }
     setLabelOpacity(o) { this.labelOpacity = +o; this._requestRender(); }
     setShowLabels(on) { this.showLabels = on ? 1 : 0; this._requestRender(); }
-    setZScale(z) { this.zScale = +z; this._requestRender(); }
+    /** The world size of a voxel along z. The camera keeps turning about the same voxel,
+     *  and the volume keeps its size on the screen. */
+    setZScale(z) {
+      const { diag } = this._box(), stretch = z / this.scale[2];
+      this.scale[2] = +z;
+      const grown = this._box().diag / diag;
+      for (const view of [this, this._home]) { view.radius *= grown; view.target[2] *= stretch; }
+      this._updateCueBox();
+      this._scheduleExposure();                      // (EA sums the light over world lengths; it draws, too)
+    }
 
+    /** End this view: everything it has running in the page (listeners, animation
+     *  frames, timers), then its GPU resources. The canvas is left for the next view. */
     destroy() {
-      this._spin = false;
+      if (this._destroyed) return;                   // (the canvas may belong to the next view by now)
+      this._destroyed = true;
+      this._listeners.abort();
+      for (const id of this._frames) this._cancelFrame(id);
+      clearTimeout(this._expTimer);
+      if (this._hh) this._hh.stop();                 // the display headroom poll
       try { this.ctx.unconfigure(); } catch (_) {}
       try { this.device.destroy(); } catch (_) {}
     }
