@@ -85,10 +85,24 @@ def _externalize(obj, shms):
     return obj
 
 
+def _open_block(name):
+    """Open a shared-memory block of the kernel without taking it over.
+
+    Python also notes a block that is only opened as one to free when this process
+    ends, although the kernel frees it. Python 3.13 added ``track`` to prevent that.
+    """
+    if sys.version_info >= (3, 13):
+        return _shm.SharedMemory(name=name, track=False)
+    from multiprocessing import resource_tracker
+    blk = _shm.SharedMemory(name=name)
+    resource_tracker.unregister(blk._name, "shared_memory")
+    return blk
+
+
 def _internalize(obj):
     """Reconstruct ndarrays from _ShmRef (copy out so it survives the kernel's free)."""
     if isinstance(obj, _ShmRef):
-        blk = _shm.SharedMemory(name=obj.name, track=False)   # 3.13: kernel owns the unlink
+        blk = _open_block(obj.name)
         try:
             arr = np.ndarray(obj.shape, np.dtype(obj.dtype), buffer=blk.buf).copy()
         finally:

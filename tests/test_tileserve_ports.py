@@ -1,10 +1,13 @@
-"""Per-user tile-server ports, the Remote-SSH forward helper, and the
-out-of-process control socket's private directory."""
+"""Per-user tile-server ports, the Remote-SSH forward helper, and the control
+socket and array transfer of the out-of-process mode."""
 import json
 import os
+import pickle
 import stat
+import subprocess
 import sys
 
+import numpy as np
 import pytest
 
 from ocdkit.tileserve import _ports, forward
@@ -84,3 +87,23 @@ def test_oop_control_socket_is_private(tmp_path):
     finally:
         client.close()
     assert not os.path.exists(d)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="AF_UNIX control socket")
+def test_large_array_reaches_the_other_process():
+    from ocdkit.tileserve import _proc
+    array, blocks = np.arange(20000.0), []
+    message = pickle.dumps(_proc._externalize(array, blocks))
+    try:
+        assert blocks                                    # large enough for shared memory
+        child = subprocess.run([sys.executable, "-c", (
+            "import pickle, sys; from ocdkit.tileserve import _proc;"
+            "array = _proc._internalize(pickle.load(sys.stdin.buffer));"
+            "sys.stdout.buffer.write(array.tobytes())")],
+            input=message, capture_output=True, timeout=60)
+        assert child.stdout == array.tobytes(), child.stderr.decode()
+        assert b"leaked" not in child.stderr             # a warning at exit
+    finally:
+        for block in blocks:
+            block.close()
+            block.unlink()                               # fails when the child freed it
