@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
@@ -12,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
 from ..dependencies import get_session_state
-from ..exceptions import BadRequest, NotFound, UnknownSession
+from ..exceptions import APIError, BadRequest, ImageNotOpen, NotFound, UnknownSession
 from ..routes import _choose_path_osascript
 from ..schemas import (
     OpenImageFolderPayload,
@@ -66,6 +67,40 @@ def _native_picker(kind: str, default_location: Optional[str] = None) -> Optiona
                 root.destroy()
             except Exception:
                 pass
+
+
+def _edit_reply(state: SessionState, **result) -> dict:
+    """The answer of every route that edits the mask of a volume. ``saveError`` is
+    why the edited mask could not be written to its file, or None."""
+    return {"ok": True, **result, "canUndo": SESSION_MANAGER.can_undo(state),
+            "canRedo": SESSION_MANAGER.can_redo(state), "saveError": state.save_error}
+
+
+@contextmanager
+def _editing(session_id: str, image: Optional[str]):
+    """The session, held for an edit made on ``image`` (the page config's imagePath).
+    The session may have opened another one since, in another tab for example, whose mask
+    the edit must not reach. None skips the check."""
+    try:
+        state = SESSION_MANAGER.get(session_id)
+    except KeyError as exc:
+        raise UnknownSession() from exc
+    with state.lock:
+        if image is not None and image != str(state.current_path):
+            raise ImageNotOpen(detail="another image was opened in this session; reload the page")
+        yield state
+
+
+# The routes that work on a volume are plain functions: these run in worker threads, so
+# that other requests do not wait for them. The body is read before that, here.
+
+
+async def _raw_body(request: Request) -> bytes:
+    return await request.body()
+
+
+async def _json_body(request: Request) -> dict:
+    return await request.json()
 
 
 # ----- routes -------------------------------------------------------------
@@ -320,19 +355,16 @@ def api_mask_slice(session_id: str, z: int = 0, axis: int = 0, kind: str = "grou
 
 
 @router.post("/mask_slice/{session_id}")
-async def api_put_mask_slice(session_id: str, request: Request, z: int = 0, axis: int = 0) -> dict:
+def api_put_mask_slice(session_id: str, request: Request, z: int = 0, axis: int = 0,
+                       data: bytes = Depends(_raw_body), image: Optional[str] = None) -> dict:
     """Persist edited label bytes back into mask slice ``z`` along ``axis``."""
-    try:
-        state = SESSION_MANAGER.get(session_id)
-    except KeyError as exc:
-        raise UnknownSession() from exc
-    dtype = request.headers.get("X-Mask-Dtype", "uint32")
-    data = await request.body()
-    try:
-        SESSION_MANAGER.set_mask_slice(state, z, data, dtype, axis)
-    except ValueError as exc:
-        raise BadRequest("mask_write_failed", detail=str(exc)) from exc
-    return {"ok": True}
+    with _editing(session_id, image) as state:
+        dtype = request.headers.get("X-Mask-Dtype", "uint32")
+        try:
+            SESSION_MANAGER.set_mask_slice(state, z, data, dtype, axis)
+        except ValueError as exc:
+            raise BadRequest("mask_write_failed", detail=str(exc)) from exc
+        return _edit_reply(state)
 
 
 @router.get("/ncolor_map/{session_id}")
@@ -349,76 +381,57 @@ def api_ncolor_map(session_id: str) -> dict:
 
 
 @router.post("/paint_sphere/{session_id}")
-async def api_paint_sphere(session_id: str, request: Request, z: int = 0, axis: int = 0,
-                           group: int = 1, radius: int = 0, label: int = -1) -> dict:
+def api_paint_sphere(session_id: str, z: int = 0, axis: int = 0, group: int = 1, radius: int = 0,
+                     label: int = -1, data: bytes = Depends(_raw_body), image: Optional[str] = None) -> dict:
     """Brush stroke → volume, in ncolor colour space. ``group`` is the selected
     colour; the stroke merges into adjacent same-colour cells (group 0 erases).
     ``label >= 0`` paints that cell label exactly instead (shuffled / sequential
     coloring; 0 erases). radius 0 = current slice, R = a true ball. Returns the
     affected label."""
-    try:
-        state = SESSION_MANAGER.get(session_id)
-    except KeyError as exc:
-        raise UnknownSession() from exc
-    import numpy as _np
-    vol = state.current_volume
-    if vol is None:
-        raise BadRequest("no_volume")
-    sshape = [vol.shape[a] for a in range(3) if a != (int(axis) % 3)]
-    data = await request.body()
-    try:
-        footprint = _np.frombuffer(data, dtype=_np.uint8).reshape(sshape).astype(bool)
-        written = SESSION_MANAGER.paint_sphere(state, z, axis, group, radius, footprint,
-                                               label=label if label >= 0 else None)
-    except ValueError as exc:
-        raise BadRequest("paint_failed", detail=str(exc)) from exc
-    return {"ok": True, "label": written,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    with _editing(session_id, image) as state:
+        vol = state.current_volume
+        if vol is None:
+            raise BadRequest("no_volume")
+        sshape = [vol.shape[a] for a in range(3) if a != (int(axis) % 3)]
+        try:
+            footprint = np.frombuffer(data, dtype=np.uint8).reshape(sshape).astype(bool)
+            written = SESSION_MANAGER.paint_sphere(state, z, axis, group, radius, footprint,
+                                                   label=label if label >= 0 else None)
+        except ValueError as exc:
+            raise BadRequest("paint_failed", detail=str(exc)) from exc
+        return _edit_reply(state, label=written)
 
 
 @router.post("/paint_balls/{session_id}")
-async def api_paint_balls(session_id: str, request: Request, group: int = 1,
-                          radius: float = 1.0, snap: int = 0, label: int = -1) -> dict:
+def api_paint_balls(session_id: str, group: int = 1, radius: float = 1.0, snap: int = 0,
+                    label: int = -1, body: dict = Depends(_json_body), image: Optional[str] = None) -> dict:
     """3D-view brush stroke (body: ``{"centers": [[x, y, z], ...]}`` in voxel-index
     coordinates): paint the swept union of balls of ``radius`` voxels with colour
     ``group``, merged into adjacent same-color cells (group 0 erases), or with
     cell ``label`` exactly when ``label >= 0``."""
-    try:
-        state = SESSION_MANAGER.get(session_id)
-    except KeyError as exc:
-        raise UnknownSession() from exc
-    body = await request.json()
-    try:
-        written = SESSION_MANAGER.paint_balls(state, body.get("centers") or [], radius, group, bool(snap),
-                                              label=label if label >= 0 else None)
-    except ValueError as exc:
-        raise BadRequest("paint_failed", detail=str(exc)) from exc
-    return {"ok": True, "label": written,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    with _editing(session_id, image) as state:
+        try:
+            written = SESSION_MANAGER.paint_balls(state, body.get("centers") or [], radius, group, bool(snap),
+                                                  label=label if label >= 0 else None)
+        except ValueError as exc:
+            raise BadRequest("paint_failed", detail=str(exc)) from exc
+        return _edit_reply(state, label=written)
 
 
 @router.post("/undo/{session_id}")
-def api_undo(session_id: str) -> dict:
+def api_undo(session_id: str, image: Optional[str] = None) -> dict:
     """Undo the last volume mask edit (server-owned history)."""
-    try:
-        state = SESSION_MANAGER.get(session_id)
-    except KeyError as exc:
-        raise UnknownSession() from exc
-    changed = SESSION_MANAGER.undo(state)
-    return {"ok": True, "changed": changed,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    with _editing(session_id, image) as state:
+        changed = SESSION_MANAGER.undo(state)
+        return _edit_reply(state, changed=changed)
 
 
 @router.post("/redo/{session_id}")
-def api_redo(session_id: str) -> dict:
+def api_redo(session_id: str, image: Optional[str] = None) -> dict:
     """Redo the last undone volume mask edit (server-owned history)."""
-    try:
-        state = SESSION_MANAGER.get(session_id)
-    except KeyError as exc:
-        raise UnknownSession() from exc
-    changed = SESSION_MANAGER.redo(state)
-    return {"ok": True, "changed": changed,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    with _editing(session_id, image) as state:
+        changed = SESSION_MANAGER.redo(state)
+        return _edit_reply(state, changed=changed)
 
 
 @router.get("/label_at/{session_id}")
@@ -434,31 +447,28 @@ def api_label_at(session_id: str, z: int = 0, axis: int = 0, y: int = 0, x: int 
 
 @router.post("/fill_cell/{session_id}")
 def api_fill_cell(session_id: str, z: int = 0, axis: int = 0, y: int = 0, x: int = 0,
-                  group: int = -1, target: int = 0, erase: int = 0) -> dict:
+                  group: int = -1, target: int = 0, erase: int = 0, image: Optional[str] = None) -> dict:
     """3D whole-cell fill: ``erase`` deletes the clicked cell; ``target>0`` merges
     it into that label (identity merge); else ``group`` recolours/colour-merges it.
     Returns the resulting label + history availability."""
-    try:
-        state = SESSION_MANAGER.get(session_id)
-    except KeyError as exc:
-        raise UnknownSession() from exc
-    lab = SESSION_MANAGER.fill_cell(state, z, axis, y, x, group=group,
-                                    target_label=target, erase=bool(erase))
-    return {"ok": True, "label": lab,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    with _editing(session_id, image) as state:
+        lab = SESSION_MANAGER.fill_cell(state, z, axis, y, x, group=group,
+                                        target_label=target, erase=bool(erase))
+        return _edit_reply(state, label=lab)
 
 
 @router.get("/ncolor_volume/{session_id}")
-def api_ncolor_volume(session_id: str, kind: str = "group") -> Response:
+def api_ncolor_volume(session_id: str, kind: str = "group", limit: int = 0) -> Response:
     """Raw label volume bytes (Z·Y·X order) for re-uploading the 3D label texture
     in place after an edit, which avoids a destroy/recreate flash. ``kind='group'``
     sends the ncolor groups (uint8), ``kind='instance'`` the cell labels in the
-    smallest uint that holds them (dtype in X-Mask-Dtype)."""
+    smallest uint that holds them (dtype in X-Mask-Dtype). ``limit`` as in
+    ``/volume_raw``."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    arr = SESSION_MANAGER.label_volume(state, kind)
+    arr = SESSION_MANAGER.label_volume(state, kind, limit)
     if arr is None:
         raise NotFound("no_mask")
     nz, ny, nx = arr.shape
@@ -468,60 +478,59 @@ def api_ncolor_volume(session_id: str, kind: str = "group") -> Response:
 
 
 @router.post("/pick_ray/{session_id}")
-async def api_pick_ray(session_id: str, request: Request) -> dict:
+def api_pick_ray(session_id: str, body: dict = Depends(_json_body)) -> dict:
     """3D pick: ray-march the label volume (body: ro, rd, boxMin, boxMax) and
     return the first labelled cell hit under the cursor."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    body = await request.json()
     lab, grp, vc = SESSION_MANAGER.pick_ray(
         state, body.get("ro"), body.get("rd"), body.get("boxMin"), body.get("boxMax"))
     return {"label": lab, "group": grp, "voxel": vc}
 
 
 @router.post("/fill_ray/{session_id}")
-async def api_fill_ray(session_id: str, request: Request, group: int = -1,
-                       target: int = 0, erase: int = 0) -> dict:
+def api_fill_ray(session_id: str, group: int = -1, target: int = 0, erase: int = 0,
+                 body: dict = Depends(_json_body), image: Optional[str] = None) -> dict:
     """3D-view fill: ray-pick the cell (body: ro, rd, boxMin, boxMax) and fill its
     connected component (contiguous region only)."""
-    try:
-        state = SESSION_MANAGER.get(session_id)
-    except KeyError as exc:
-        raise UnknownSession() from exc
-    body = await request.json()
-    lab = SESSION_MANAGER.fill_ray(state, body.get("ro"), body.get("rd"),
-                                   body.get("boxMin"), body.get("boxMax"),
-                                   group=group, target_label=target, erase=bool(erase))
-    return {"ok": True, "label": lab,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    with _editing(session_id, image) as state:
+        lab = SESSION_MANAGER.fill_ray(state, body.get("ro"), body.get("rd"),
+                                       body.get("boxMin"), body.get("boxMax"),
+                                       group=group, target_label=target, erase=bool(erase))
+        return _edit_reply(state, label=lab)
 
 
 @router.post("/fill_label/{session_id}")
 def api_fill_label(session_id: str, label: int = 0, group: int = -1,
-                   target: int = 0, erase: int = 0) -> dict:
+                   target: int = 0, erase: int = 0, image: Optional[str] = None) -> dict:
     """Whole-cell op on a given label (used by the 3D picker/fill): erase deletes,
     target>0 identity-merges, else group recolours/colour-merges."""
-    try:
-        state = SESSION_MANAGER.get(session_id)
-    except KeyError as exc:
-        raise UnknownSession() from exc
-    lab = SESSION_MANAGER.fill_label(state, label, group=group, target_label=target, erase=bool(erase))
-    return {"ok": True, "label": lab,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    with _editing(session_id, image) as state:
+        lab = SESSION_MANAGER.fill_label(state, label, group=group, target_label=target, erase=bool(erase))
+        return _edit_reply(state, label=lab)
 
 
 @router.post("/save_mask/{session_id}")
-def api_save_mask(session_id: str) -> dict:
+def api_save_mask(session_id: str, pending: int = 0) -> dict:
     """Force an immediate save of the edited mask to its *_edited sibling (the
     debounced server autosave also does this automatically after edits settle)."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    path = SESSION_MANAGER.save_edited_mask(state)
-    return {"ok": path is not None, "path": path}
+    try:
+        if pending:                    # only what the autosave has not written yet
+            if not SESSION_MANAGER.flush_autosave(state):
+                raise OSError(state.save_error)
+            return {"ok": True}
+        path = SESSION_MANAGER.save_edited_mask(state)
+    except Exception as exc:
+        raise APIError("save_failed", detail=state.save_error) from exc
+    if path is None:
+        raise NotFound("no_mask")
+    return {"ok": True, "path": path}
 
 
 @router.get("/volume_bundle/{session_id}")
@@ -554,15 +563,17 @@ def api_volume_histogram(session_id: str) -> dict:
 
 
 @router.get("/volume_raw/{session_id}")
-def api_volume_raw(session_id: str, kind: str = "group") -> Response:
+def api_volume_raw(session_id: str, kind: str = "group", limit: int = 0) -> Response:
     """Binary 3D volume for the WebGPU view: float16 intensity (normalized)
     followed by the label volume (ncolor groups, or the cell labels with
-    ``kind='instance'``); layout in X-Shape / X-Image / X-Mask-Dtype."""
+    ``kind='instance'``); layout in X-Shape / X-Image / X-Mask-Dtype. ``limit`` is the
+    most voxels per axis the view's graphics device holds (0: any number): a longer
+    axis keeps every k-th voxel, with the k of each axis in X-Step."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    out = SESSION_MANAGER.encode_volume_raw(state, kind)
+    out = SESSION_MANAGER.encode_volume_raw(state, kind, limit)
     if out is None:
         raise NotFound("not_a_volume")
     body, headers = out

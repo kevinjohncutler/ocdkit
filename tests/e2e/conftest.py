@@ -111,6 +111,19 @@ def browser(playwright_instance):
     browser.close()
 
 
+@pytest.fixture(scope="package")
+def gpu_browser(playwright_instance):
+    """The installed Google Chrome, for what needs WebGPU: the bundled Chromium has
+    none. Chrome can still lack a graphics device, so a test asks for an adapter too."""
+    try:
+        browser = playwright_instance.chromium.launch(
+            channel="chrome", headless=True, args=["--headless=new", "--enable-unsafe-webgpu"])
+    except Exception as exc:  # Chrome not installed
+        pytest.skip(f"Google Chrome unavailable: {exc}")
+    yield browser
+    browser.close()
+
+
 @pytest.fixture
 def page(browser, viewer_server):
     """A fresh page (and context) per test, pointed at the running viewer."""

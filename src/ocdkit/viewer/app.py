@@ -222,6 +222,7 @@ def create_app() -> "Any":
     from fastapi.middleware.cors import CORSMiddleware
 
     from .routers import index, log, mask, plugin, segment, session_routes, system, trust, volume
+    from .session import SESSION_MANAGER
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -232,8 +233,11 @@ def create_app() -> "Any":
                 active.warmup("")
             except Exception:
                 logger.exception("plugin warmup failed during lifespan startup")
-        yield
-        remove_uploads()
+        try:
+            yield
+        finally:                       # a second Ctrl+C cancels the wait here instead of ending it
+            SESSION_MANAGER.flush_all()    # first: the masks of an upload are written beside it
+            remove_uploads()
 
     app = FastAPI(title=viewer_title(), lifespan=lifespan)
 
@@ -798,6 +802,9 @@ def run_desktop(
     )
     if inset_titlebar:
         window.events.before_show += mac_chrome.install
+    # Cmd+Q on macOS ends the process without the shutdown step of the app.
+    from .session import SESSION_MANAGER
+    window.events.closing += SESSION_MANAGER.flush_all
 
     # Feed the live macOS EDR headroom into the page (window.__edrHeadroom) so
     # HDR image colormaps adapt to the display. No-op off macOS / on an SDR

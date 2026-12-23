@@ -842,7 +842,10 @@ function applyMaskRedrawImmediate() {
 
 ViewerFileNav.init({
   getSessionId: function () { return sessionId; },
-  saveBeforeNavigate: function () { return saveViewerState({ immediate: true }); },
+  saveBeforeNavigate: async function () {
+    if (window.__viewerVolumeEditsSent) await window.__viewerVolumeEditsSent();
+    return saveViewerState({ immediate: true });
+  },
   onReinitialize: function (config) { reinitializeForNewImage(config); },
 });
 

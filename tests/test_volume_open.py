@@ -38,6 +38,49 @@ def test_volume_detected_and_metadata(tmp_path):
     assert state.current_image.shape == (40, 40)
 
 
+def _voxel_size(tmp_path, name, **tags):
+    """The voxel size in the page's config, for a volume file written with these options."""
+    path = tmp_path / name
+    tifffile.imwrite(str(path), np.zeros((10, 16, 16), np.uint16), **tags)
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, path)
+    return SESSION_MANAGER.build_config(state, embed_image=False)["voxelSize"]
+
+
+def _imagej(axes="ZYX", **tags):
+    return dict(imagej=True, metadata={"axes": axes, "spacing": 0.5, "unit": "um"}, **tags)
+
+
+def _ome(axes="ZYX", x=0.1, z=0.5, **units):
+    return dict(metadata={"axes": axes, "PhysicalSizeX": x, "PhysicalSizeY": x, "PhysicalSizeZ": z, **units})
+
+
+@pytest.mark.parametrize("name, tags", [
+    ("imagej.tif", _imagej(resolution=(10, 10))),
+    ("no_axis_names.tif", _imagej(None, resolution=(10, 10))),
+    ("size.ome.tif", _ome()),
+    ("no_axis_names.ome.tif", _ome(None)),
+    ("units.ome.tif", _ome(x=100, PhysicalSizeXUnit="nm", PhysicalSizeYUnit="nm")),
+])
+def test_voxel_size_of_the_file(tmp_path, name, tags):
+    z, y, x = _voxel_size(tmp_path, name, **tags)
+    assert (z / x, y / x) == pytest.approx((5, 1))
+
+
+@pytest.mark.parametrize("name, tags", [
+    ("plain.tif", {}),
+    ("no_pixel_size.tif", _imagej()),
+    ("time_lapse.tif", _imagej("TYX", resolution=(10, 10))),
+    ("time_lapse.ome.tif", _ome("TYX")),
+    ("zero.ome.tif", _ome(z=0)),
+    ("nan.ome.tif", _ome(z="nan")),
+    ("huge.ome.tif", _ome(PhysicalSizeZUnit="mm")),
+    ("unknown_unit.ome.tif", _ome(PhysicalSizeZUnit="pixel")),
+])
+def test_no_voxel_size_without_a_usable_one(tmp_path, name, tags):
+    assert _voxel_size(tmp_path, name, **tags) is None
+
+
 def test_2d_image_not_volume(tmp_path):
     p = tmp_path / "img.tif"
     tifffile.imwrite(str(p), (np.random.default_rng(1).random((48, 48)) * 255).astype(np.uint8))
@@ -409,3 +452,148 @@ def test_volume_raw_none_for_2d(tmp_path):
     state = SESSION_MANAGER.get_or_create(None)
     SESSION_MANAGER.set_image(state, p)
     assert SESSION_MANAGER.encode_volume_raw(state) is None
+
+
+# ----- the two copies of the image: uint8 to segment, uint16 to show -----------
+
+
+def _formulas(a):
+    """Both copies and the range, worked out on the whole array at once."""
+    f = a.astype(np.float32)
+    f -= f.min()
+    f /= f.max() or 1
+    lo, hi = float(a.min()), float(a.max())
+    u = (a.astype(np.float64) - lo) * (65535.0 / ((hi - lo) or 1))
+    return (f * 255.0).astype(np.uint8), np.rint(u).astype(np.uint16), (lo, hi)
+
+
+def _load(tmp_path, a):
+    """The copies of *a* and its range, read from a file (no uint16 copy of an RGB image)."""
+    tifffile.imwrite(str(tmp_path / "a.tif"), a, photometric="rgb" if a.shape[-1] == 3 else "minisblack")
+    u8, is_rgb, is_volume, source = SESSION_MANAGER._load_image_from_path(tmp_path / "a.tif")
+    assert (is_rgb, is_volume) == (a.shape[-1] == 3, a.ndim == 3 and a.shape[-1] != 3)
+    return u8, *(source or (None, None))
+
+
+@pytest.mark.parametrize("shape", [(7, 133, 141), (301, 507), (90, 80, 3)], ids=["stack", "2D", "RGB"])
+@pytest.mark.parametrize("dtype", ["uint8", "uint16", "int16", "uint32", "float32", "float64"])
+def test_images_are_normalized_as_a_whole(tmp_path, shape, dtype):
+    a = np.random.default_rng(0).uniform(10, 240, shape)
+    if dtype != "uint8":
+        a = a * 100 - (12000 if dtype in ("int16", "float32", "float64") else 0)
+    a = a.astype(dtype)
+    u8, u16, ends = _load(tmp_path, a)
+    expected = _formulas(a)
+    assert u8.dtype == np.uint8 and np.array_equal(u8, expected[0])
+    if shape[-1] != 3:
+        assert u16.dtype == np.uint16 and np.array_equal(u16, expected[1]) and ends == expected[2]
+    flat = np.full_like(a, 7)                          # nothing to stretch
+    assert not _load(tmp_path, flat)[0].any()
+
+
+@pytest.mark.parametrize("shape", [(8, 100, 120), (300, 320)], ids=["stack", "2D"])
+@pytest.mark.parametrize("dtype", ["float32", "float64"])
+def test_nan_and_infinity_leave_the_rest_visible(tmp_path, shape, dtype):
+    a = np.random.default_rng(1).uniform(-3, 5, shape).astype(dtype)
+    b, odd = a.copy(), [(0,) * a.ndim, (3,) * a.ndim, tuple(n - 1 for n in shape)]
+    for at, value in zip(odd, (np.nan, np.inf, -np.inf)):
+        a[at], b[at] = 0, value
+    whole, holed = _load(tmp_path, a), _load(tmp_path, b)
+    assert holed[2] == whole[2]
+    for i, top in ((0, 255), (1, 65535)):
+        assert [holed[i][at] for at in odd] == [0, top, 0]
+        for at in odd:
+            whole[i][at] = holed[i][at]
+        assert np.array_equal(whole[i], holed[i])
+    u8, u16, ends = _load(tmp_path, np.full(shape, np.nan, dtype))
+    assert not u8.any() and not u16.any() and ends == (0, 0)
+
+
+def test_opening_a_stack_takes_little_more_memory_than_its_copies(tmp_path):
+    import tracemalloc
+
+    a = np.random.default_rng(2).integers(0, 4000, (32, 512, 512)).astype(np.uint16)
+    tifffile.imwrite(str(tmp_path / "a.tif"), a)
+    tracemalloc.start()
+    try:
+        SESSION_MANAGER._load_image_from_path(tmp_path / "a.tif")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 3.5 * a.nbytes                       # the file, 1x and 0.5x for the copies
+
+
+# ----- labels with a negative background ---------------------------------------
+
+
+@pytest.mark.parametrize("dtype", ["int8", "int16", "int32", "float32"])
+def test_negative_labels_are_background(tmp_path, dtype):
+    shape = (6, 20, 20)
+    mask = np.full(shape, -1, dtype)
+    mask[1:3, 4:8, 4:8] = 3
+    mask[0, 0, 0] = -100
+    if dtype == "float32":
+        mask[5] = np.nan
+    tifffile.imwrite(str(tmp_path / "vol_masks.tif"), mask)
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, _write_volume(tmp_path, shape))
+    assert state.current_mask_volume.dtype == np.uint8
+    assert np.array_equal(state.current_mask_volume, np.where(mask == 3, 3, 0))
+    assert SESSION_MANAGER.ncolor_map(state)[:3] == [0, 0, 0] and len(SESSION_MANAGER.ncolor_map(state)) == 4
+
+
+@pytest.mark.parametrize("top", [2**32 - 1, 2**40 + 7])
+def test_enormous_labels_are_renumbered(tmp_path, top):
+    """The colors are sent as a list as long as the highest label: billions of entries here."""
+    shape = (6, 20, 20)
+    mask = np.zeros(shape, np.uint32 if top < 2**32 else np.uint64)
+    mask[1:3, 4:8, 4:8] = 7
+    mask[1:3, 10:14, 4:8] = top
+    tifffile.imwrite(str(tmp_path / "vol_masks.tif"), mask)
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, _write_volume(tmp_path, shape))
+    for value in (7, top):
+        cell = state.current_mask_volume[mask == value]
+        assert cell.min() == cell.max() and np.count_nonzero(state.current_mask_volume == cell[0]) == cell.size
+    assert np.array_equal(state.current_mask_volume > 0, mask > 0)
+    assert len(SESSION_MANAGER.ncolor_map(state)) == 3
+    with pytest.raises(ValueError):
+        SESSION_MANAGER.paint_sphere(state, 0, 0, 1, 0, np.ones(shape[1:], bool), label=2**32 - 1)
+    assert np.array_equal(state.current_mask_volume > 0, mask > 0) and not SESSION_MANAGER.can_undo(state)
+
+
+def test_negative_labels_are_background_in_2d(tmp_path):
+    from ocdkit.viewer.routers.session_routes import api_sidecar_mask
+
+    mask = np.full((40, 50), -1, np.int16)
+    mask[4:9, 5:12] = 300
+    tifffile.imwrite(str(tmp_path / "img.tif"), np.random.default_rng(3).integers(0, 255, mask.shape, np.uint8))
+    tifffile.imwrite(str(tmp_path / "img_masks.tif"), mask)
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, tmp_path / "img.tif")
+    labels = np.frombuffer(base64.b64decode(api_sidecar_mask(state.session_id)["mask"]), np.uint32)
+    assert np.array_equal(labels.reshape(mask.shape), np.where(mask == 300, 300, 0))
+
+
+def test_axes_too_long_for_a_texture_keep_every_kth_voxel(tmp_path):
+    """A graphics device holds only so many voxels per axis. An axis with more keeps every
+    k-th one, the same ones in the intensity and the labels; a volume that fits is sent
+    whole."""
+    from ocdkit.viewer.routers.session_routes import api_ncolor_volume, api_volume_raw
+    shape = (6, 32, 2304)
+    path = _write_volume(tmp_path, shape)
+    labels = np.random.default_rng(1).integers(0, 900, shape).astype(np.uint16)
+    tifffile.imwrite(str(tmp_path / "vol_masks.tif"), labels)
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, path)
+    whole, _ = _decode_raw(*SESSION_MANAGER.encode_volume_raw(state))
+    assert whole.shape == shape
+    for limit, sent, (kx, ky, kz) in ((2048, (6, 32, 1152), (2, 1, 1)),
+                                      (4, (3, 4, 4), (576, 8, 2)),
+                                      (2304, shape, (1, 1, 1)), (0, shape, (1, 1, 1))):
+        reply = api_volume_raw(state.session_id, kind="instance", limit=limit)
+        image, cells = _decode_raw(reply.body, reply.headers)
+        assert image.shape == sent and reply.headers["X-Step"] == f"{kx},{ky},{kz}"
+        np.testing.assert_array_equal(image, whole[::kz, ::ky, ::kx])
+        np.testing.assert_array_equal(cells, labels[::kz, ::ky, ::kx])
+        assert api_ncolor_volume(state.session_id, kind="instance", limit=limit).body == cells.tobytes()

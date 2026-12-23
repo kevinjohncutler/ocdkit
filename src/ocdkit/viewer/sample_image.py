@@ -1,4 +1,4 @@
-"""Default-sample-image helpers and uint8 normalization utilities."""
+"""Default-sample-image helpers and normalization utilities."""
 
 from __future__ import annotations
 
@@ -159,7 +159,7 @@ def generate_sample_volume(shape=(64, 128, 128), n_cells=6, n_beads=4,
     blurred = (blurred + fftconvolve(beads, psf, mode="same")).clip(0, None)
     photons = 400.0 * (blurred / blurred.max()) + 20.0             # signal + background
     noisy = rng.poisson(photons).astype(np.float32)
-    image = _normalize_uint8(noisy)
+    image = normalize(noisy, np.uint8)
     return image, labels
 
 
@@ -256,21 +256,49 @@ def _ensure_spatial_last(array: ArrayLike) -> ArrayLike:
     return array
 
 
-def _normalize_uint8(array: ArrayLike) -> ArrayLike:
-    array = np.asarray(array)
-    array = array.astype(np.float32)
-    array -= array.min()
-    maxv = array.max()
-    if maxv > 0:
-        array /= maxv
-    return np.clip(array * 255.0, 0, 255).astype(np.uint8)
+def _in_parts(array: ArrayLike):
+    """*array* as ``(slice, values)``, 65536 values at a time, so that copies of the
+    values in another type stay small no matter how large a stack is."""
+    flat = np.asarray(array).reshape(-1)
+    for start in range(0, flat.size, 2**16):
+        part = slice(start, start + 2**16)
+        yield part, flat[part]
+
+
+def value_range(array: ArrayLike) -> tuple[float, float]:
+    """The smallest and the largest value of *array*, leaving out NaN and infinity."""
+    ends = []
+    for _, values in _in_parts(array):
+        if values.dtype.kind == "f" and not np.isfinite(values).all():
+            values = values[np.isfinite(values)]
+        if values.size:
+            ends += [values.min(), values.max()]
+    return (float(min(ends)), float(max(ends))) if ends else (0.0, 0.0)
+
+
+def normalize(array: ArrayLike, dtype, ends: Optional[tuple[float, float]] = None) -> ArrayLike:
+    """An image or volume with its :func:`value_range` (*ends*, if known) stretched to
+    all of *dtype*, uint8 or uint16. A constant one is all 0. NaN becomes 0, and
+    infinity the end it lies beyond."""
+    # uint8 is worked out in 32 bits and rounded down, uint16 in 64 bits and to the nearest
+    in_uint8 = np.dtype(dtype) == np.uint8
+    lo, hi = (np.float32 if in_uint8 else np.float64)(value_range(array) if ends is None else ends)
+    out = np.zeros(np.size(array), dtype)
+    if hi > lo:
+        for part, values in _in_parts(array):
+            if values.dtype.kind == "f" and not np.isfinite(values).all():
+                values = np.nan_to_num(np.clip(values, lo, hi), nan=lo)
+            values = values.astype(lo.dtype) - lo
+            values = values / (hi - lo) * 255.0 if in_uint8 else np.rint(values * (65535.0 / (hi - lo)))
+            out[part] = np.clip(values, 0, np.iinfo(dtype).max)
+    return out.reshape(np.shape(array))
 
 
 def load_image_uint8(as_rgb: bool = False) -> ArrayLike:
     """Load the default sample image and normalize it to uint8."""
     data = _load_raw()
     data = _ensure_spatial_last(data)
-    data = _normalize_uint8(data)
+    data = normalize(data, np.uint8)
     if as_rgb:
         if data.ndim == 2:
             data = np.repeat(data[..., None], 3, axis=-1)
