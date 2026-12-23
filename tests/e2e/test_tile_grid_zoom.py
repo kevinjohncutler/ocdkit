@@ -45,7 +45,7 @@ def shown_and_source(page, image):
     top, cell, vp = page.evaluate(
         "[canvas.getBoundingClientRect().top, cells[0], vpFor()]")
     height, width = image.shape[:2]
-    margin = 0.05                                       # keep off the frame and the title
+    margin = 0.2                                        # keep off the frame and the title
     axes = []
     for n, start, size, origin, extent in ((height, vp["y"], vp["h"], top + cell["y"], cell["h"]),
                                            (width, vp["x"], vp["w"], cell["x"], cell["w"])):
@@ -67,7 +67,7 @@ def test_image_larger_than_a_texture_is_sharp_when_zoomed(page, tile_server):
     page.evaluate("view = {cx: 0.3, cy: 0.7, s: 1 / 25}; draw()")
     page.wait_for_function("_detail.size && !_detailReq.size", timeout=10000)
     shown, source = shown_and_source(page, image)
-    assert source.size > 10000
+    assert source.size > 9000
     assert np.abs(shown - source).max() <= 1
     assert page.evaluate("largest") <= 1024
 

@@ -565,7 +565,8 @@ def make_app():
         panel_axes = ie.get("panel_axes") or ie.get("spectra_axes")
         layers = {lbl: None for lbl in src.layers()}
         return JSONResponse(compute_layout(src.grid, layers, panel_axes, w,
-                                           label_pos=label_pos))
+                                           label_pos=label_pos,
+                                           cell_aspect=src.height / max(1, src.width)))
 
     @app.get("/tile/{sid}/{label:path}/{level}")
     async def tile(sid: str, label: str, level: int, fmt: str = "raw", f32: int = 0,

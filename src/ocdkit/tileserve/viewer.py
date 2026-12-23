@@ -225,19 +225,9 @@ function _sizeBars(){
 // clipped to this radius with a CSS mask (rounded white rects over the canvas),
 // so the rounded frame and the image corners match. 0 = sharp.
 const RX=(()=>{ const v=parseFloat(new URLSearchParams(_LOC.search).get('rx')); return isNaN(v)?2:Math.max(0,v); })();
-// Tile-title position — mirrors ocdkit image_grid._label_position (same names +
-// pad semantics) so the option set is unified: top_middle (default) / top_left /
-// bottom_middle / bottom_left / above_middle. Returns [tx,ty,anchor,baseline].
+// Tile-title position, for /layout: the names of ocdkit image_grid._label_position
+// (top_middle / top_left / bottom_middle / bottom_left / above_middle).
 const LPOS=(new URLSearchParams(_LOC.search).get('lpos'))||'top_middle';
-function _labelPos(x,y,w,h,lpos,pad){
-  switch(lpos){
-    case 'top_left':      return [x+pad,   y+pad,   'start', 'hanging'];
-    case 'bottom_middle': return [x+w/2,   y+h-pad, 'middle','alphabetic'];
-    case 'bottom_left':   return [x+pad,   y+h-pad, 'start', 'alphabetic'];
-    case 'above_middle':  return [x+w/2,   y-pad,   'middle','alphabetic'];
-    case 'top_middle': default: return [x+w/2, y+pad, 'middle','hanging'];
-  }
-}
 // Axis tick stroke width: ?tickw= (CSS px at Wref scale); 0/absent = match the
 // axes/frame stroke width (bw) — the default per user preference.
 const TICKW=(()=>{ const v=parseFloat(new URLSearchParams(_LOC.search).get('tickw')); return isNaN(v)?0:Math.max(0,v); })();
@@ -941,26 +931,7 @@ async function refreshLayoutGeom(){
   }catch(e){ _G=null; }
 }
 function layout(){
-  // ``exc*`` layers are AUXILIARY data for the RGB cell's live composite
-  // (toggleable per-excitation), NOT their own cells — skip them in layout.
   const W0=window.innerWidth;
-  // Prefer the 2D LAYOUT grid (info.grid) so the arrangement matches the host's
-  // intended layout (label cells, reference columns, reduction layers in the
-  // gaps, blank cells for absent entries). null = blank cell. Fall back to a
-  // flat wrap when no grid is supplied.
-  let cols, rows, placed;
-  if(info.grid && info.grid.length){
-    rows=info.grid.length;
-    cols=info.grid.reduce((m,r)=>Math.max(m,r.length),0);
-    placed=[];
-    info.grid.forEach((grow,r)=>grow.forEach((lbl,col)=>{
-      if(typeof lbl==='string') placed.push({label:lbl,r,col});
-      else if(lbl && lbl.empty) placed.push({empty:lbl.empty,r,col}); }));   // absent readout
-  } else {
-    const order=Object.keys(info.layers).filter(l=>!/^exc\d+$/.test(l));
-    cols=order.length<=6?order.length:7; rows=cols?Math.ceil(order.length/cols):0;   // cols=0 (panel-only) → rows=0, not NaN
-    placed=order.map((lbl,i)=>({label:lbl,r:Math.floor(i/cols),col:i%cols}));
-  }
   // ── SCALE-TO-FIT (matches the SVG figure, which scales the whole grid+spectra
   // unit to the container at a FIXED aspect). The panel keeps a proper aspect
   // (PANEL_ASPECT × plot width) instead of "whatever height is left", which
@@ -974,27 +945,22 @@ function layout(){
   // ── WIDTH-DRIVEN scale (aspect set by the COMPOSED ELEMENTS, not a fixed box).
   // The whole figure (tiles, gaps, axes, FONTS) is designed at a reference width
   // ``Wref`` and uniformly scaled by ``k=W0/Wref`` to the actual container width.
-  // Consequences: (1) the layout ASPECT is constant — set by cols/rows + whether
-  // the panel is present — so the embedding iframe (aspect-ratio in scene_layers)
-  // fits with NO letterbox / zoom-out; (2) the figure grows/shrinks with the
+  // Consequences: (1) the layout ASPECT is constant, set by cols/rows, the image
+  // proportions, and whether the panel is present, so the embedding iframe
+  // (aspect-ratio in embed_viewer) fits with NO letterbox / zoom-out; (2) the figure grows/shrinks with the
   // output-box width; (3) text scales WITH the figure (wider box → bigger text)
   // instead of shrinking when the panel is added (the OLD H-fit shrank k as
   // fullH0 grew, which is why the fonts got smaller once the spectra plot landed).
   const TA=(hasAx&&!isXY)?AX.top_axis:null;     // readout top-axis layout (data, not geometry)
-  // GEOMETRY — prefer the server-computed layout (_G, Python compute_layout =
-  // single source of truth); fall back to the inline width-driven math otherwise.
   let k, cw, gap, totH, vgap=0, XLAB_H=0, TOPAX_H, contentLeft, contentW, topAxTop, panelTop, plotW, plotH, fullH;
-  let SERVERCELLS=null;
   // GEOMETRY — the server-computed layout (_G = Python compute_layout, served at
   // /layout) is the SINGLE source of truth. It is fetched in refreshLayoutGeom()
   // before every layout() (init + resize), so it's always present here; there is
-  // no inline duplicate of the layout math. (cols/rows/hasAx above are derived
-  // from the same info compute_layout used, so _G always agrees.)
+  // no inline duplicate of the layout math.
   if(!_G){ console.warn('layout(): /layout geometry (_G) unavailable — skipping draw'); return; }
   k=_G.k; cw=_G.cw; gap=_G.gap; totH=_G.canvas_h; TOPAX_H=_G.top_ax_h;
   contentLeft=_G.content_left; contentW=_G.content_w; topAxTop=_G.top_ax_top;
   panelTop=_G.panel_top; plotW=_G.panel_w; plotH=_G.panel_h; fullH=_G.full_h;
-  SERVERCELLS=_G.cells;
   const fs=px=>Math.max(7, px*k);
   // Canvas spans the FULL container width (dpr maps cleanly); the grid sits in
   // [contentLeft, contentLeft+contentW].
@@ -1002,6 +968,9 @@ function layout(){
   canvas.width=Math.round(W0*dpr); canvas.height=Math.round(totH*dpr);
   const _wrap=canvas.parentNode; if(_wrap&&_wrap.style) _wrap.style.height=fullH+'px';
   _kNow=k; _sizeBars();   // ctl strip above + hud strip below scale with the figure
+  // The frame around an embedded figure was sized before its images were known.
+  if(_sgEmbedded) window.parent.postMessage({__ocdFigAspect:
+    W0/(fullH+k*(_G.ctl_h+_G.hud_h+(info.title?_G.title_h:0)))}, '*');
   // SVG OVERLAY — vector annotation layer (cell frames + labels AND the spectra
   // axes) on TOP of the canvas, spanning grid + panel. Built ONCE here (on
   // layout/resize), NOT per zoom frame → zero per-frame cost.
@@ -1016,30 +985,20 @@ function layout(){
   // tile-box / plot-box stroke (shared so the spectra box matches the tiles).
   const bw=Math.max(1, cw*0.012);
   // cell frames + labels (grid in the same x-extent as the plot)
-  // Unified cell list: server geometry (_G.cells, with label positions) when
-  // present, else the inline placed→rect math. Same drawing path for both.
-  const _cells = SERVERCELLS ? SERVERCELLS.map(c=>({
-      x:c.x, y:c.y, w:c.w, h:c.h, lx:c.label_x, ly:c.label_y,
-      anchor:c.anchor, baseline:c.baseline, label:c.label, empty:c.empty }))
-    : placed.map(p=>{
-      const x=contentLeft+gap+p.col*(cw+gap), y=gap+p.r*(cw+gap);
-      const LP=_labelPos(x,y,cw,cw,LPOS,4*k);   // unified ocdkit-style title position
-      return {x, y, w:cw, h:cw, lx:LP[0], ly:LP[1], anchor:LP[2], baseline:LP[3],
-              label:p.label, empty:p.empty}; });
-  _cells.forEach(c=>{
+  _G.cells.forEach(c=>{
     const bl=c.baseline==='hanging'?'hanging':'auto';
     if(c.empty){
       // ABSENT readout: translucent frame + faded label, no tile/data.
       ovl.appendChild(_svg('rect',{x:c.x+bw/2,y:c.y+bw/2,width:Math.max(0,c.w-bw),
         height:Math.max(0,c.h-bw),fill:'none',stroke:'#888','stroke-width':bw,rx:RX,opacity:0.3}));
-      _txt(c.lx, c.ly, c.empty, {fill:'#fff','font-family':'system-ui,sans-serif',
+      _txt(c.label_x, c.label_y, c.empty, {fill:'#fff','font-family':'system-ui,sans-serif',
         'font-size':fs(12),opacity:0.3,'text-anchor':c.anchor,'dominant-baseline':bl});
       return;
     }
     cells.push({label:c.label,x:c.x,y:c.y,w:c.w,h:c.h});
     ovl.appendChild(_svg('rect',{x:c.x+bw/2,y:c.y+bw/2,width:Math.max(0,c.w-bw),
       height:Math.max(0,c.h-bw),fill:'none',stroke:'#888','stroke-width':bw,rx:RX}));
-    const _lt=_txt(c.lx, c.ly, c.label, {fill:'#fff','font-family':'system-ui,sans-serif',
+    const _lt=_txt(c.label_x, c.label_y, c.label, {fill:'#fff','font-family':'system-ui,sans-serif',
       'font-size':fs(12),'text-anchor':c.anchor,'dominant-baseline':bl});
     if(c.label==='Masks'){   // clickable → toggle the ncolor pixel-segmentation underlay
       _lt.style.cursor='pointer'; _lt.style.pointerEvents='auto';
@@ -1732,15 +1691,15 @@ async function loadCellInfo(){
   console.log('CELLINFO loaded '+_cellBoxes.size+' boxes, idmap '+_idW+'x'+_idH
               +', contours '+(_cellContours?_cellContours.size:0));
 }
-// Snap-to-cell: zoom the (shared) grid view to a SQUARE crop centred on the cell
-// + SNAP_PAD image px. The cell is ALWAYS centred — for edge cells the crop runs
-// off the image (transparent beyond the FOV) rather than shifting inward, so the
-// cell never drifts from the middle. (Deliberately NOT ocdkit make_square, which
-// clamps the box to stay in bounds and would off-centre edge cells.)
+// Snap-to-cell: zoom the (shared) grid view to the part of the image around the
+// cell + SNAP_PAD image px, in the proportions of the image. The cell is ALWAYS
+// centered: for edge cells the view runs off the image (transparent beyond the FOV)
+// rather than shifting inward, so the cell never drifts from the middle.
+// (Deliberately NOT setView, which keeps the view inside the image.)
 function snapToCell(id){
   if(!_cellBoxes || !info) return; const b=_cellBoxes.get(id); if(!b) return;
   const W=info.width, H=info.height;
-  const side=Math.max(b[2]-b[0], b[3]-b[1])+2*SNAP_PAD;  // square crop side (px)
+  const side=Math.max(b[2]-b[0], b[3]-b[1])+2*SNAP_PAD;  // what has to be in view (px)
   view.cx=((b[0]+b[2])/2)/W; view.cy=((b[1]+b[3])/2)/H;  // exact cell centre, no clamp
   view.s=Math.min(1, Math.max(side/W, side/H));
   stopAutoZoom(); draw();

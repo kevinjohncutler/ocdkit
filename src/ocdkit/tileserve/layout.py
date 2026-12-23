@@ -6,8 +6,8 @@ compositor BOTH consume this so the interactive figure and a script-side export
 are pixel-identical — one layout, not one-per-backend.
 
 The figure is designed at a reference width ``Wref`` and uniformly scaled by
-``k = container_w / Wref`` (width-driven: the aspect is fixed by cols/rows +
-whether a panel is present, so an embedding iframe fits with no letterbox and
+``k = container_w / Wref`` (width-driven: the aspect is fixed by cols/rows, the
+proportions of the images, and whether a panel is present, so an embedding iframe fits with no letterbox and
 fonts scale with the figure). Everything below mirrors the JS constants and math
 exactly; a parity test pins it to the live viewer (≤1 px).
 
@@ -22,6 +22,8 @@ import re
 # output as `_G` and no longer re-derives any of these.
 WREF = 1000.0
 PAD = 0.05
+# A line profile stays visible, and a very tall image fits on a canvas.
+MAX_CELL_ASPECT = 8.0
 YAXW0 = 50.0      # y-axis strip reserved left of the grid (when a panel is present)
 RM0 = 8.0         # right margin (matches, so tiles + panel share x-extent)
 XLAB_H0 = 46.0    # x-label strip height below the panel
@@ -72,7 +74,7 @@ def _placed(grid, layers):
 
 
 def compute_layout(grid, layers, panel_axes, container_w, *,
-                   label_pos="top_middle", label_pad=4.0):
+                   label_pos="top_middle", label_pad=4.0, cell_aspect=1.0):
     """Pixel geometry for the tile grid + optional panel, at ``container_w``.
 
     Parameters mirror the viewer's ``info``:
@@ -80,6 +82,8 @@ def compute_layout(grid, layers, panel_axes, container_w, *,
       ``layers``      — ``info.layers`` dict (used only for the flat-wrap fallback).
       ``panel_axes``  — ``info.panel_axes`` or ``info.spectra_axes`` (or None).
       ``container_w`` — the container width in CSS px (the JS ``window.innerWidth``).
+      ``cell_aspect``: image height divided by width, so that images keep their
+                        proportions (up to ``MAX_CELL_ASPECT`` to 1 either way).
 
     Returns a dict with: ``k``, ``cols``, ``rows``, ``cells`` (each
     ``{label|empty, x, y, w, h, label_x, label_y, anchor, baseline}``),
@@ -101,9 +105,10 @@ def compute_layout(grid, layers, panel_axes, container_w, *,
     padR0 = RM0 if has_ax else 0.0
     contentW0 = max(20.0, WREF - padL0 - padR0)
     cw0 = contentW0 / (cols + (cols + 1) * PAD) if cols else contentW0
+    ch0 = cw0 * min(max(cell_aspect, 1 / MAX_CELL_ASPECT), MAX_CELL_ASPECT)
     gap0 = PAD * cw0
-    totH0 = rows * cw0 + gap0 * (rows + 1)
-    gridSpanH0 = rows * cw0 + max(0, rows - 1) * gap0
+    totH0 = rows * ch0 + gap0 * (rows + 1)
+    gridSpanH0 = rows * ch0 + max(0, rows - 1) * gap0
 
     TA = (AX.get("top_axis") if (has_ax and not is_xy) else None)
     # ── PANEL-ONLY mode (no image grid): the spectra panel IS the whole figure.
@@ -130,14 +135,15 @@ def compute_layout(grid, layers, panel_axes, container_w, *,
     else:
         vgap0 = 0.0 if (TA or is_xy) else max(6.0, PAD * cw0)
         plotW0 = max(20.0, contentW0 - 2 * gap0)
-        plotH0 = gridSpanH0 if has_ax else 0.0
+        # as high as a grid of square cells, whatever the images are
+        plotH0 = rows * cw0 + max(0, rows - 1) * gap0 if has_ax else 0.0
         TOPAX_H0 = (TA["top_axis_h"] if (TA and TA.get("top_axis_h") is not None)
                     else (TOPAX0 if (has_ax and not is_xy) else 0.0))
         fullH0 = (totH0 + vgap0 + TOPAX_H0 + plotH0 + XLAB_H0) if has_ax else totH0
 
     # scale Wref-units → px
     padL = padL0 * k
-    cw = cw0 * k
+    cw, ch = cw0 * k, ch0 * k
     gap = gap0 * k
     totH = totH0 * k
     vgap = vgap0 * k
@@ -155,9 +161,9 @@ def compute_layout(grid, layers, panel_axes, container_w, *,
     lpad = label_pad * k
     for p in placed:
         x = content_left + gap + p["col"] * (cw + gap)
-        y = gap + p["r"] * (cw + gap)
-        lx, ly, anchor, baseline = _label_pos(x, y, cw, cw, label_pos, lpad)
-        cell = {"x": x, "y": y, "w": cw, "h": cw,
+        y = gap + p["r"] * (ch + gap)
+        lx, ly, anchor, baseline = _label_pos(x, y, cw, ch, label_pos, lpad)
+        cell = {"x": x, "y": y, "w": cw, "h": ch,
                 "label_x": lx, "label_y": ly, "anchor": anchor, "baseline": baseline}
         if "empty" in p:
             cell["empty"] = p["empty"]
@@ -167,7 +173,7 @@ def compute_layout(grid, layers, panel_axes, container_w, *,
 
     return {
         "k": k, "cols": cols, "rows": rows, "cells": cells,
-        "cw": cw, "gap": gap,                       # cell side + gap (px) — viewer needs both
+        "cw": cw, "gap": gap,                       # cell width + gap (px); viewer needs both
         "canvas_w": W0, "canvas_h": totH,
         "content_left": content_left, "content_w": content_w, "grid_h": gridSpanH0 * k,
         "has_panel": has_ax, "is_xy": is_xy,
