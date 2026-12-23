@@ -585,7 +585,7 @@ def make_app():
 
     # ── generic viewer HTML (the zoomable colormap tile grid + LinkedPanel) ──
     from fastapi.responses import HTMLResponse
-    from .viewer import grid_html
+    from .viewer import GONE_HTML, grid_html
 
     @app.get("/grid/{sid}", response_class=HTMLResponse)
     async def grid(sid: str, panel: str = "spectra", hdr_gain: str = "auto",
@@ -595,6 +595,8 @@ def make_app():
         # headroom, a number forces the HDR multiplier. hdr_cmap: a colormap name
         # lifts intensity tiles through the HDR pipeline. ref_re: optional host
         # regex (token chars only) that lights up matching reference overlays.
+        if get_source(sid) is None:
+            return HTMLResponse(GONE_HTML, status_code=404)
         return grid_html(sid, panel=panel, hdr_cmap=hdr_cmap, hdr_gain=hdr_gain,
                          ref_token_re=ref_re)
 

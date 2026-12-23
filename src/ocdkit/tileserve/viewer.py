@@ -106,7 +106,7 @@ _GRID_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>key sli
 <script>__SPECTRA_GL__</script>
 <script>__SCATTER_GL__</script>
 <script>
-const SID="__SID__";
+const SID=__SID__;
 // Base path for this viewer's own requests — works at the origin root (/grid/<sid>)
 // OR behind a sub-path proxy (…/proxy/<port>/grid/<sid>, e.g. jupyter-server-proxy).
 // _LOC: the page's location, or the virtual one the kernel-channel transport
@@ -2263,6 +2263,14 @@ canvas.addEventListener('wheel',e=>{e.preventDefault(); stopAutoZoom(); pauseWar
 init();
 </script></body></html>"""
 
+# Shown when the source of a page is gone, for example when a saved notebook opens
+# its figures after the kernel restarted. Dark scheme and no background, like the
+# viewer page, because a frame of another scheme is painted opaque.
+GONE_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Figure not available</title>
+<style>html{color-scheme:dark;background:transparent}
+ body{margin:0;padding:12px;color:gray;font:13px/1.4 system-ui,sans-serif}</style></head>
+<body>This figure is no longer in memory. Run its cell again to show it.</body></html>"""
+
 
 def grid_html(sid: str, *, panel: str = "spectra", hdr_cmap: str = "",
               hdr_gain: str = "auto", ref_token_re: str = "") -> str:
@@ -2273,6 +2281,7 @@ def grid_html(sid: str, *, panel: str = "spectra", hdr_cmap: str = "",
     ``ref_token_re``: optional regex (token chars only) -> when a cell label
     matches, the matching reference overlays light up; "" disables it.
     """
+    import json as _json
     import re as _re
     try:
         g = 0.0 if hdr_gain == "auto" else max(0.0, float(hdr_gain))
@@ -2284,12 +2293,18 @@ def grid_html(sid: str, *, panel: str = "spectra", hdr_cmap: str = "",
     # the common metacharacters) — blocks `/`, `<`, `;`, quotes → no injection.
     safe = ref_token_re if ref_token_re and _re.fullmatch(r"[\w\\+*?.|()\[\]^$-]+", ref_token_re) else ""
     re_js = ("/%s/g" % safe) if safe else "null"
-    return (_GRID_HTML.replace("__SPECTRA_GL__", _spectra_gl_js())
-            .replace("__SCATTER_GL__", _scatter_gl_js())
-            .replace("__PANEL_KIND__", panel if panel in ("spectra", "scatter") else "spectra")
-            .replace("__REF_TOKEN_RE__", re_js)
-            .replace("__SID__", sid)
-            .replace("__LUTS__", _luts_hdr_json() if hc else _luts_json())
-            .replace("__LUTS_SDR__", _luts_sdr_float_json() if hc else "{}")
-            .replace("__HDR_CMAP__", hc)
-            .replace("__HRGAIN__", repr(g)))
+    values = {
+        "__SPECTRA_GL__": _spectra_gl_js(),
+        "__SCATTER_GL__": _scatter_gl_js(),
+        "__PANEL_KIND__": panel if panel in ("spectra", "scatter") else "spectra",
+        "__REF_TOKEN_RE__": re_js,
+        # The id comes from the address, so it is quoted as a string, and "<" is
+        # escaped because "</script>" ends a script even inside a string.
+        "__SID__": _json.dumps(sid).replace("<", "\\u003c"),
+        "__LUTS__": _luts_hdr_json() if hc else _luts_json(),
+        "__LUTS_SDR__": _luts_sdr_float_json() if hc else "{}",
+        "__HDR_CMAP__": hc,
+        "__HRGAIN__": repr(g),
+    }
+    # One pass, so that a placeholder name inside an inserted value stays text.
+    return _re.sub("|".join(values), lambda m: values[m.group()], _GRID_HTML)
