@@ -18,26 +18,34 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from contextlib import closing
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Iterable, Optional
 
 from fastapi import Request  # noqa: F401  (resolved by FastAPI annotation introspection)
 
 from .assets import WEB_DIR
 from . import exceptions as _exc_module
-from .middleware import BodySizeLimitMiddleware
+from .middleware import (
+    ALLOWED_HOSTS_ENV,
+    ALLOWED_ORIGINS_ENV,
+    BodySizeLimitMiddleware,
+    OriginGuardMiddleware,
+)
 from .plugins.base import SegmentationPlugin
 from .plugins.registry import REGISTRY
 from .segmentation import ACTIVE_PLUGIN
+from .uploads import remove_uploads, upload_dir
 
 logger = logging.getLogger("ocdkit.viewer")
 
 # Body-size limit on POST endpoints (bytes). Overridable via env var.
 MAX_BODY_BYTES = int(os.environ.get("OCDKIT_VIEWER_MAX_BODY_BYTES", str(64 * 1024 * 1024)))
+
+# Plugins given with --plugin, as a comma-separated list of module:attr.
+PLUGINS_ENV = "OCDKIT_VIEWER_PLUGINS"
 
 # Default fallback for window/page/docs title when no override is set.
 DEFAULT_TITLE = "ocdkit.viewer"
@@ -53,8 +61,19 @@ def viewer_title() -> str:
     """
     return os.environ.get("OCDKIT_VIEWER_TITLE") or DEFAULT_TITLE
 
+
+def _env_list(name: str) -> list[str]:
+    """The comma-separated values of an environment variable."""
+    return [v.strip() for v in os.environ.get(name, "").split(",") if v.strip()]
+
+
+def _add_to_env_list(name: str, values: Iterable[str]) -> None:
+    """Add to such a list, also for the process that ``--reload`` starts: it builds its
+    own app and does not see the command line."""
+    os.environ[name] = ",".join(dict.fromkeys([*_env_list(name), *values]))
+
+
 SCRIPT_START = time.perf_counter()
-_DEV_CERT_DIR = Path(tempfile.gettempdir()) / "ocdkit_viewer_dev_ssl"
 
 
 # -----------------------------------------------------------------------------
@@ -63,10 +82,14 @@ _DEV_CERT_DIR = Path(tempfile.gettempdir()) / "ocdkit_viewer_dev_ssl"
 
 
 def _ensure_dev_certificate() -> tuple[str, str]:
-    _DEV_CERT_DIR.mkdir(exist_ok=True)
-    cert_path = _DEV_CERT_DIR / "localhost.pem"
-    key_path = _DEV_CERT_DIR / "localhost.key"
-    if cert_path.exists() and key_path.exists():
+    from ..tls.local_ca import _local_cert_valid
+    from ..tls.paths import config_dir
+
+    folder = config_dir() / "dev"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)  # nobody else may read the key
+    cert_path = folder / "localhost.pem"
+    key_path = folder / "localhost.key"
+    if key_path.exists() and _local_cert_valid(cert_path, threshold_hours=24):
         return str(cert_path), str(key_path)
     openssl = shutil.which("openssl")
     if openssl is None:
@@ -138,12 +161,13 @@ def _wait_for_port(
 
 
 # -----------------------------------------------------------------------------
-# Static-file mount with cache headers
+# Static-file mount with cache and cross-origin headers
 # -----------------------------------------------------------------------------
 
 
 class _CachedStaticFiles:
-    """Lazy wrapper that adds long-lived Cache-Control to static responses.
+    """Lazy wrapper that adds long-lived Cache-Control to static responses, and
+    lets pages from other origins use the files, which hold no user data.
 
     The viewer's index template emits ``?v=<mtime>`` query params on every
     JS/CSS reference (see :func:`assets.render_index`), so we can safely tell
@@ -167,16 +191,17 @@ class _CachedStaticFiles:
         # requests (e.g. the 3D volume page + its js/wgsl) must revalidate, else
         # an edit is never picked up without a manual hard-refresh.
         versioned = b"v=" in scope.get("query_string", b"")
-        async def _send_with_cache(message):
+        async def _send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
                 if not any(k == b"cache-control" for k, _ in headers):
                     cc = b"public, max-age=31536000, immutable" if versioned else b"no-cache"
                     headers.append((b"cache-control", cc))
+                headers.append((b"access-control-allow-origin", b"*"))
                 message = {**message, "headers": headers}
             await send(message)
 
-        await self._app(scope, receive, _send_with_cache)
+        await self._app(scope, receive, _send_with_headers)
 
 
 # -----------------------------------------------------------------------------
@@ -185,7 +210,13 @@ class _CachedStaticFiles:
 
 
 def create_app() -> "Any":
-    """Create and configure the FastAPI application."""
+    """Create and configure the FastAPI application.
+
+    Two environment variables, each a comma-separated list, open the viewer to
+    more than its own page: ``OCDKIT_VIEWER_ALLOWED_HOSTS`` holds further names
+    under which it can be reached (behind a proxy, for example), and
+    ``OCDKIT_VIEWER_ALLOWED_ORIGINS`` the websites whose scripts may use it.
+    """
     from contextlib import asynccontextmanager
     from fastapi import FastAPI
     from fastapi.middleware.cors import CORSMiddleware
@@ -194,13 +225,7 @@ def create_app() -> "Any":
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
-        # Always register the bundled threshold (skimage) plugin — discover()
-        # only handles entry-point plugins, and uvicorn's reload worker runs
-        # lifespan but not the supervisor's _autoload_plugins().
-        from .plugins.threshold import plugin as _threshold_plugin
-        if _threshold_plugin.name not in REGISTRY:
-            REGISTRY.register(_threshold_plugin)
-        REGISTRY.discover()
+        _autoload_plugins()  # the process that --reload starts has none yet
         active = ACTIVE_PLUGIN.current()
         if active and active.warmup is not None:
             try:
@@ -208,20 +233,24 @@ def create_app() -> "Any":
             except Exception:
                 logger.exception("plugin warmup failed during lifespan startup")
         yield
+        remove_uploads()
 
     app = FastAPI(title=viewer_title(), lifespan=lifespan)
 
-    # Body-size cap BEFORE CORS so oversized bodies get 413 before CORS work.
+    # The middleware added last sees a request first.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
-    # CORS: ``allow_credentials=True`` with ``allow_origins=["*"]`` is invalid
-    # per the CORS spec — browsers reject it. We don't use cross-origin cookies,
-    # so disable credentials and keep the wildcard origin.
+    # No wildcard: without a login, any website could then read the user's images.
+    allowed_origins = [o.rstrip("/").lower() for o in _env_list(ALLOWED_ORIGINS_ENV)]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
+        allow_origins=allowed_origins,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+    app.add_middleware(
+        OriginGuardMiddleware,
+        allowed_hosts=_env_list(ALLOWED_HOSTS_ENV),
+        allowed_origins=allowed_origins,
     )
 
     # Standard error envelope across all routes + Pydantic validation errors.
@@ -401,6 +430,7 @@ def run_server(
     """
     if title:
         os.environ["OCDKIT_VIEWER_TITLE"] = title
+    _add_to_env_list(ALLOWED_HOSTS_ENV, [host])
     _autoload_plugins(plugins)
 
     if https_dev and (ssl_cert or ssl_key):
@@ -434,6 +464,7 @@ def run_server(
         try:
             from . import assets as _assets
             sans = _tls._resolve_hostnames(hostnames, kwargs.get("hostmap_path"))
+            _add_to_env_list(ALLOWED_HOSTS_ENV, sans)
             _assets.set_trust_probe_origins(
                 [f"https://{n}:{port}" for n in sans]
             )
@@ -455,6 +486,7 @@ def run_server(
     # per watched dir per cycle) and only enabled when --reload is on.
     if reload:
         os.environ.setdefault("WATCHFILES_FORCE_POLLING", "true")
+        upload_dir()  # made here, so that uploads outlive the processes a reload starts
 
     # Use current() (which auto-selects a default), not name() — name() returns
     # the raw stored value which is None at startup before discovery has set
@@ -462,6 +494,12 @@ def run_server(
     _active = ACTIVE_PLUGIN.current()
     print(f"[viewer] active plugin: {_active.name if _active else '(none)'}", flush=True)
     print(f"[viewer] registered: {REGISTRY.names() or '(none)'}", flush=True)
+    if host.startswith("127.") or host in ("localhost", "::1"):
+        print("[viewer] Only this computer can open the viewer, which has no login. "
+              "Use --host 0.0.0.0 to open it from other devices.", flush=True)
+    else:
+        print("[viewer] Anyone on your network can open the viewer, and the images on this "
+              "computer with it: it has no login.", flush=True)
 
     # When TLS is on, listen on a single public port that demuxes HTTPS vs HTTP:
     #   https:// hits the viewer; http:// hits the trust install page.
@@ -636,6 +674,7 @@ def run_desktop(
         relaunch_via_bundle(VIEWER_APP)
 
     serve_host = host or "127.0.0.1"
+    _add_to_env_list(ALLOWED_HOSTS_ENV, [serve_host])
     serve_port = port if port and port > 0 else _pick_free_port(serve_host)
     scheme = "https" if (ssl_cert and ssl_key) else "http"
 
@@ -664,6 +703,7 @@ def run_desktop(
             ]
             if WEB_DIR.exists():
                 args.extend(["--reload-dir", str(WEB_DIR)])
+            upload_dir()  # made here, so that uploads outlive the processes a reload starts
             if ssl_cert and ssl_key:
                 args.extend(["--ssl-certfile", ssl_cert, "--ssl-keyfile", ssl_key])
             srv["proc"] = subprocess.Popen(args, stdout=sys.stdout, stderr=sys.stderr)
@@ -692,12 +732,33 @@ def run_desktop(
             serve_host, serve_port, timeout=_startup_timeout(), proc=srv["proc"]
         )
 
+    def _stop_server() -> None:
+        server, server_thread, server_proc = srv["server"], srv["thread"], srv["proc"]
+        if server is not None:
+            server.should_exit = True
+        if server_proc is not None:
+            try:
+                server_proc.terminate()
+                try:
+                    server_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    server_proc.kill()
+                    server_proc.wait(timeout=2)
+            except Exception as exc:
+                print(f"[viewer] server_proc shutdown error: {exc}", file=sys.stderr)
+        if server_thread is not None:
+            server_thread.join(timeout=5)
+            if server_thread.is_alive():
+                print("[viewer] uvicorn thread did not exit cleanly", file=sys.stderr)
+        remove_uploads()
+
     # ?ui=desktop tells the index renderer to swap body to translucent so the
     # OS-native vibrancy / blur shows through.
     window_url = f"{scheme}://{serve_host}:{serve_port}/?ui=desktop"
     # macOS: the page draws the title bar as a pill like the panels, with the
     # traffic lights moved into it (see mac_chrome).
     from . import mac_chrome
+    mac_chrome.on_quit(_stop_server)
     inset_titlebar = mac_chrome.supported()
     if inset_titlebar:
         from urllib.parse import quote
@@ -850,23 +911,7 @@ def run_desktop(
     try:
         webview.start(on_start)
     finally:
-        server, server_thread, server_proc = srv["server"], srv["thread"], srv["proc"]
-        if server is not None:
-            server.should_exit = True
-        if server_proc is not None:
-            try:
-                server_proc.terminate()
-                try:
-                    server_proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    server_proc.kill()
-                    server_proc.wait(timeout=2)
-            except Exception as exc:
-                print(f"[viewer] server_proc shutdown error: {exc}", file=sys.stderr)
-        if server_thread is not None:
-            server_thread.join(timeout=5)
-            if server_thread.is_alive():
-                print("[viewer] uvicorn thread did not exit cleanly", file=sys.stderr)
+        _stop_server()
 
 
 def _collect_reload_dirs() -> list[str]:
@@ -900,13 +945,15 @@ def _collect_reload_dirs() -> list[str]:
 def _autoload_plugins(extra: list[str] | None = None) -> None:
     """Discover entry-point plugins and load extras specified via --plugin.
 
-    Always ensures the bundled ``threshold`` reference plugin is registered.
+    Always ensures the bundled ``threshold`` reference plugin is registered. The
+    extras are kept in ``OCDKIT_VIEWER_PLUGINS``, so a later call loads them too.
     """
+    _add_to_env_list(PLUGINS_ENV, extra or [])
     REGISTRY.discover()
     from .plugins.threshold import plugin as threshold_plugin
     if threshold_plugin.name not in REGISTRY:
         REGISTRY.register(threshold_plugin)
-    for spec in extra or []:
+    for spec in _env_list(PLUGINS_ENV):
         module_path, _, attr = spec.partition(":")
         if not attr:
             print(f"[viewer] --plugin {spec!r} must be 'module:attr'", file=sys.stderr)

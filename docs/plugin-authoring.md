@@ -146,6 +146,18 @@ from ocdkit.viewer import register_plugin
 register_plugin(plugin)
 ```
 
+### Option C: `--plugin` (to try a plugin before packaging it)
+
+In the folder that holds the module:
+
+```bash
+python -m ocdkit.viewer serve --plugin my_tool.ocdkit_plugin:plugin
+```
+
+The part after the colon is the name of the `SegmentationPlugin` in the module.
+Repeat the option for more plugins. It works the same with `desktop`, and the
+environment variable `OCDKIT_VIEWER_PLUGINS` takes the same list, separated by commas.
+
 ## Validation
 
 Both `WidgetSpec(...)` and `SegmentationPlugin(...)` validate their arguments

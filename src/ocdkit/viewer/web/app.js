@@ -2149,6 +2149,8 @@ const SEGMENTATION_UPDATE_DELAY = 180;
 let segmentationUpdateTimer = null;
 let pendingMaskRebuild = false;
 let canRebuildMask = false;
+// Counts the images shown, to tell an answer for an earlier image from a current one
+let imageGeneration = 0;
 // Queue for segmentation payloads that arrive while painting; applied after stroke completes
 let pendingSegmentationPayload = null;
 // Default ON: the affinity graph is the headline omnipose visualization, so
@@ -9425,9 +9427,9 @@ function getSegmentationSettingsPayload() {
   if (sessionId) {
     payload.sessionId = sessionId;
   }
-  if (currentImagePath) {
-    payload.image_path = currentImagePath;
-  }
+  payload.image_path = currentImagePath || '';   // empty for the sample image
+  // on a stack: the slice on screen
+  if (window.__viewerVolumeSlice) Object.assign(payload, window.__viewerVolumeSlice());
   return payload;
 }
 
@@ -9486,6 +9488,13 @@ function scheduleMaskRebuild({ interactive = false } = {}) {
   }, delay);
 }
 
+// The server's own words for a failed request, or its status code.
+async function responseError(response) {
+  const body = await response.json().catch(() => null) || {};
+  const words = [body.error, body.detail].filter((text) => typeof text === 'string' && text);
+  return new Error(words.join(': ') || 'HTTP ' + response.status);
+}
+
 async function requestMaskRebuild() {
   const payload = getSegmentationSettingsPayload();
   payload.mode = 'recompute';
@@ -9505,10 +9514,28 @@ async function requestMaskRebuild() {
       response = await _fetchSegmentationEndpoint('/api/segment', payload);
     }
     if (!response.ok) {
-      throw new Error('HTTP ' + response.status);
+      throw await responseError(response);
     }
   }
   return response.json();
+}
+
+// Request a mask and show it. Resolves to false if another image was opened in the
+// meantime: the answer, or the error, is then dropped.
+async function updateSegmentation(request) {
+  const generation = imageGeneration;
+  const isOpen = () => generation === imageGeneration;
+  try {
+    const raw = await request();
+    const payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (payload && payload.error) {
+      throw new Error(payload.error);
+    }
+    if (isOpen()) await showSegmentation(payload);
+  } catch (err) {
+    if (isOpen()) throw err;
+  }
+  return isOpen();
 }
 
 async function triggerMaskRebuild(interactive = false) {
@@ -9530,12 +9557,7 @@ async function triggerMaskRebuild(interactive = false) {
   const startTime = Date.now();
   setSegmentStatus('Updating mask…');
   try {
-    const raw = await requestMaskRebuild();
-    const payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (payload && payload.error) {
-      throw new Error(payload.error);
-    }
-    await showSegmentation(payload);
+    if (!(await updateSegmentation(requestMaskRebuild))) return;
     setSegmentStatus('Masks updated.');
     const endTime = Date.now();
     lastRebuildTime = endTime;
@@ -9996,6 +10018,13 @@ function decodeMaskLabels(encoded) {
 // Show a mask from the server. In N-color mode its cells are colored first, so
 // labels are never drawn in the group palette.
 async function showSegmentation(payload) {
+  if (payload && payload.volumeSlice !== undefined) {
+    // The server put the cells into the labels of the stack, whatever is on screen now.
+    canRebuildMask = Boolean(payload.canRebuild);
+    await window.__viewerVolumeSegmented(payload);
+    return;
+  }
+  const generation = imageGeneration;
   if (nColorActive && payload && payload.mask && !payload.nColorGroups) {
     try {
       const labels = decodeMaskLabels(payload.mask);
@@ -10004,7 +10033,7 @@ async function showSegmentation(payload) {
       console.warn('[ncolor] coloring failed:', err);
     }
   }
-  applySegmentationMask(payload);
+  if (generation === imageGeneration) applySegmentationMask(payload);
 }
 
 function applySegmentationMask(payload, options = {}) {
@@ -10161,7 +10190,7 @@ async function requestSegmentation() {
   }
   const response = await _fetchSegmentationEndpoint('/api/segment', settings);
   if (!response.ok) {
-    throw new Error('HTTP ' + response.status);
+    throw await responseError(response);
   }
   return response.json();
 }
@@ -10197,12 +10226,7 @@ async function runSegmentation() {
     && window.ViewerPluginPanel.getProgressTarget()) || null;
   if (progressTarget) progressTarget.classList.add('is-progress-running');
   try {
-    const raw = await requestSegmentation();
-    const payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
-    if (payload.error) {
-      throw new Error(payload.error);
-    }
-    await showSegmentation(payload);
+    if (!(await updateSegmentation(requestSegmentation))) return;
     if (nColorActive) {
       updateColorModeLabel();
       updateMaskLabel();
@@ -11297,6 +11321,18 @@ function reinitializeForNewImage(config) {
   clearColorCaches();
   clearAffinityGraphData();
   applyPointsPayload(null);
+  // ... and the segmentation of the image before this one (a stack only comes here
+  // to show another axis, and keeps its own)
+  if (!config.isVolume) {
+    imageGeneration += 1;
+    cancelSegmentation();
+    clearTimeout(segmentationUpdateTimer);
+    segmentationUpdateTimer = null;
+    pendingMaskRebuild = false;
+    pendingSegmentationPayload = null;
+    canRebuildMask = false;
+    setSegmentStatus('');
+  }
 
   // 6. Reset label/palette state
   currentLabel = 1;

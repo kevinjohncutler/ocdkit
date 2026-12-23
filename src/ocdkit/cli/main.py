@@ -9,9 +9,18 @@ from __future__ import annotations
 
 import argparse
 import sys
+from importlib.metadata import PackageNotFoundError, version
 
 from . import migrate as _migrate_cmd
 from . import paths as _paths_cmd
+
+
+def add_version_option(parser: argparse.ArgumentParser) -> None:
+    try:
+        installed = version("ocdkit")
+    except PackageNotFoundError:  # run from a source folder that was never installed
+        installed = "(version unknown)"
+    parser.add_argument("--version", action="version", version=f"ocdkit {installed}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -19,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="ocdkit",
         description="ocdkit — Obsessive Coder's Dependency Toolkit.",
     )
+    add_version_option(parser)
     sub = parser.add_subparsers(dest="command", metavar="<command>")
 
     # Subcommand registration — one line per new subcommand.

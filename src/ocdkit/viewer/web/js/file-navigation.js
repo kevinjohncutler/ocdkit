@@ -179,7 +179,7 @@
   }
 
   // Browser-side folder picker (webkitdirectory). Uploads every image-like
-  // file under the chosen directory, then opens the first one. Uses a tight
+  // file under the chosen directory, then opens the last one. Uses a tight
   // extension allowlist to keep transfer bounded.
   var _folderPickerInput = null;
   var _IMAGE_EXTS = /\.(tif|tiff|png|jpg|jpeg|bmp|gif|webp|npy|npz)$/i;
@@ -223,13 +223,18 @@
           : Promise.resolve();
         // Upload each image sequentially. The last response carries the
         // session into the right state; the navigator dropdown then refreshes
-        // automatically via handleNavigationResult.
+        // automatically via handleNavigationResult. The batch keeps them in one
+        // list on the server.
+        var batch = Date.now().toString(36) + Math.random().toString(36).slice(2);
         save.catch(function () {}).then(function () {
           return images.reduce(function (chain, f) {
             return chain.then(function () {
               var fd = new FormData();
               fd.append('sessionId', sessionId);
-              fd.append('file', f, f.name);
+              fd.append('batch', batch);
+              // subfolders often hold the same names: pos1/cells.tif -> pos1_cells.tif
+              var inFolder = (f.webkitRelativePath || '').split('/').slice(1).join('_');
+              fd.append('file', f, inFolder || f.name);
               return fetch('/api/upload_image', { method: 'POST', body: fd })
                 .then(function (r) { return r.ok ? r.json() : null; });
             });

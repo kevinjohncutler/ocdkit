@@ -14,7 +14,10 @@ are auto-discovered. Use ``--plugin module:attr`` to load extras.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+
+from ..cli.main import add_version_option
 
 
 def _add_common_plugin_arg(parser: argparse.ArgumentParser) -> None:
@@ -47,11 +50,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="ocdkit.viewer",
         description="Generic image-viewer + segmentation-editor toolkit.",
     )
+    add_version_option(parser)
     sub = parser.add_subparsers(dest="command", metavar="<command>")
 
     # serve
     serve = sub.add_parser("serve", help="Run the viewer HTTP/HTTPS server.")
-    serve.add_argument("--host", default="0.0.0.0")
+    serve.add_argument(
+        "--host",
+        default=None,
+        help="Address to listen on. The default is 127.0.0.1, which only this computer "
+             "can open (0.0.0.0 with --https-auto). Use 0.0.0.0 to open the viewer from "
+             "other devices. It has no login, so everyone on your network can then open it.",
+    )
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--ssl-cert", default=None)
     serve.add_argument("--ssl-key", default=None)
@@ -104,13 +114,16 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     desc = sub.add_parser("describe", help="Print a plugin's manifest JSON and exit.")
     desc.add_argument("name")
 
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "serve" and args.host is None:
+        # --https-auto makes a certificate that other devices can trust
+        args.host = "0.0.0.0" if args.https_auto else "127.0.0.1"
+    return args
 
 
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     if getattr(args, "sample", None):
-        import os
         # the env var reaches the server even when it runs in a reload subprocess
         os.environ["OCDKIT_VIEWER_SAMPLE_IMAGE"] = args.sample
 
@@ -120,7 +133,7 @@ def main(argv: list[str] | None = None) -> None:
         if isinstance(https_auto, str):
             https_auto = [h.strip() for h in https_auto.split(",") if h.strip()]
         run_server(
-            host=getattr(args, "host", "0.0.0.0"),
+            host=getattr(args, "host", "127.0.0.1"),
             port=getattr(args, "port", 8765),
             ssl_cert=getattr(args, "ssl_cert", None),
             ssl_key=getattr(args, "ssl_key", None),
@@ -172,3 +185,14 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
         print(json.dumps(plugin.manifest(), indent=2))
         return
+
+
+def gui_main(argv: list[str] | None = None) -> None:
+    """Entry point of ``ocdkit-viewer-gui``, which the app icons start without
+    arguments: that opens the desktop window. With arguments it is :func:`main`."""
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            # Windows gives an app without a console no streams, and uvicorn needs them.
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+    argv = sys.argv[1:] if argv is None else argv
+    main(argv or ["desktop", "--no-reload"])

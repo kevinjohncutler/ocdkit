@@ -7,11 +7,11 @@ from fastapi import APIRouter, Depends
 from ..dependencies import require_plugin_capability
 from ..exceptions import BadRequest
 from ..plugins.base import SegmentationPlugin
-from ..routes import DebugAPI, WEBGL_LOG_PATH
+from ..routes import DebugAPI
 from ..schemas import MaskOpPayload, RelabelFromAffinityPayload
 
 router = APIRouter(prefix="/api")
-_DEBUG_API = DebugAPI(log_path=WEBGL_LOG_PATH)
+_DEBUG_API = DebugAPI()
 
 
 @router.post("/format_labels")
