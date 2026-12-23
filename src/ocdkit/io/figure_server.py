@@ -9,27 +9,19 @@ subclasses (:class:`ArraySource`, :class:`PathSource`, …) and the
 
 Hi-res / display transport
 ---------------------------
-``image_grid`` no longer serves these bytes from a per-kernel HTTP
-registry. It hosts them as **ocdkit.tileserve attachments**
-(``/attach/<sid>/<name>``) on the engine's stable, allowlisted port, so
-the figure shell's ``__ocdResolveTileUrl`` can route them through the
-``ocdkit-tiles`` Jupyter proxy and they're reachable from a remote
-browser (the standalone ``127.0.0.1`` registry never was). The old
-``LocalHttpRegistry`` / ``JupyterProxyRegistry`` registry has been
-removed; this module is now purely the byte-resolution layer.
+``image_grid`` and :func:`register` host these bytes as **ocdkit.tileserve
+attachments** (``/attach/<sid>/<name>``) on the engine's stable, allowlisted
+port, so the figure shell's ``__ocdResolveTileUrl`` can route them through the
+``ocdkit-tiles`` Jupyter proxy and they're reachable from a remote browser.
 """
 
 from __future__ import annotations
 
-import http.server
+import hashlib
 import io
 import os
-import secrets
-import socketserver
 import threading
-from pathlib import Path
-from typing import Optional, Protocol
-from urllib.parse import urlparse
+from typing import Optional
 
 import numpy as np
 
@@ -57,7 +49,6 @@ _EXT_TO_CTYPE = {
     "jpeg": "image/jpeg",
     "webp": "image/webp",
 }
-_CTYPE_TO_EXT = {v: k for k, v in _EXT_TO_CTYPE.items()}
 
 
 class PathSource(Source):
@@ -96,9 +87,7 @@ class NpySliceSource(Source):
         ``arr[channel_index]``. Either layout works.
     render_fn : Callable[[np.ndarray], bytes]
         Takes the 2D channel array, returns encoded image bytes
-        (uhdr / jpeg / png). The function should be deterministic and
-        share state across cells (e.g. one shared colormap closure)
-        so the registry's dedup key collapses identical-render-fn calls.
+        (uhdr / jpeg / png). The function should be deterministic.
     shape : tuple, optional
         ``(H, W)`` of the channel, in source pixels. Pre-computed at
         construction so ``_native_dims`` doesn't have to mmap the file
@@ -241,73 +230,12 @@ class BytesSource(Source):
     """
 
     def __init__(self, data, content_type: str = "image/jpeg"):
-        # Coerce memoryview / bytearray etc. to immutable bytes so the
-        # registry's stable key (id of the bytes object) stays stable
-        # across the cache lifetime.
+        # A copy of memoryview / bytearray etc., which can still change.
         self.data = bytes(data) if not isinstance(data, bytes) else data
         self.content_type = content_type
 
     def get_bytes(self) -> bytes:
         return self.data
-
-
-def _stable_source_key(source) -> Optional[str]:
-    """Identity key for ``LocalHttpRegistry.register`` deduplication.
-
-    Returns a stable string when the same ``source`` should map to the
-    same URL across repeated ``register()`` calls (so the browser's
-    HTTP cache hits AND the registry doesn't leak), or ``None`` when no
-    stable identity exists.
-
-    * ``PathSource`` → ``path:{abspath}@{mtime}`` (file re-saved = new
-      mtime = fresh token, browser refetches).
-    * ``ArraySource`` → ``arr:{buf_ptr}:{shape}:{dtype}``. As long as
-      the registry holds a strong reference to the source it keeps the
-      underlying ndarray alive, so the buffer pointer is unique for
-      the lifetime of that entry. Without this key every repeat
-      ``imshow(scene.rgb)`` registers a fresh ArraySource — registry
-      grows without bound (each entry holds ~10–50 MB of cached JXL
-      bytes plus a ref to the (H, W, 3) float array), and the kernel
-      RSS grows ~70 MB per call. With the key, same array → same
-      token → entry replaced in place, no growth.
-    """
-    if isinstance(source, PathSource):
-        try:
-            mtime = os.path.getmtime(source.path)
-        except OSError:
-            return None
-        return f"path:{os.path.abspath(source.path)}@{mtime}"
-    if isinstance(source, ArraySource):
-        a = getattr(source, "arr", None)
-        if a is None:
-            return None
-        try:
-            # ctypes.data is the buffer's memory address. Combined with
-            # shape+dtype it's a stable key for the lifetime of this
-            # ndarray.  id() alone isn't safe because it can be reused
-            # after gc; the registry holding a strong ref to ``source``
-            # (which holds ``arr``) prevents the address from being
-            # reused for a different array.
-            return f"arr:{a.ctypes.data}:{tuple(a.shape)}:{a.dtype}"
-        except Exception:
-            return None
-    if isinstance(source, BytesSource):
-        # id() of the immutable bytes object — the registry holds a
-        # strong ref so the id can't be recycled while it's live.
-        return f"bytes:{id(source.data)}:{len(source.data)}"
-    if isinstance(source, (NpySliceSource, CziSliceSource)):
-        # ``render_fn`` identity is the variable axis here — same path
-        # + channel rendered with a different cmap should land on a
-        # different URL. ``id(render_fn)`` is stable for the lifetime
-        # of the registry entry.
-        kind = "npy" if isinstance(source, NpySliceSource) else "czi"
-        try:
-            mtime = os.path.getmtime(source.path)
-        except OSError:
-            mtime = 0
-        return (f"{kind}:{os.path.abspath(source.path)}@{mtime}:"
-                f"c{source.channel_index}:r{id(source.render_fn)}")
-    return None
 
 
 class ArraySource(Source):
@@ -434,7 +362,7 @@ class ArraySource(Source):
         # a 2k² uint8 RGB shows ~6 ms encode vs ~2.6 s at libjxl's
         # default effort — roughly 400× faster. Payload is ~8 % bigger
         # than effort=7 lossless but that's irrelevant: hi-res bytes
-        # stream over HTTP from the local registry, they never land in
+        # stream over HTTP from the tile server, they never land in
         # the notebook's saved .ipynb. The user-visible win is that the
         # inline auto-upgrade lands in milliseconds instead of seconds.
         if np.issubdtype(arr.dtype, np.floating):
@@ -474,41 +402,38 @@ class ArraySource(Source):
         return self._cached
 
 
-# figure_server HTTP registry: RETIRED. The stdlib-HTTP registry
-# (LocalHttpRegistry / JupyterProxyRegistry / get_registry / set_registry and
-# its jupyter-server-proxy auto-detect) is gone — it handed out 127.0.0.1 URLs
-# that a remote browser couldn't reach. ``register`` survives as a thin shim
-# that hosts a Source's bytes as an ocdkit.tileserve ATTACHMENT instead, so the
-# URL rides the ocdkit-tiles Jupyter proxy (remote-safe). One reused tileserve
-# source backs all registrations (attachment per token), mirroring the old
-# single-server design. Downstream callers (e.g. an HTML figure repr; back-compat) are unchanged.
+# One tileserve source backs all registrations, with an attachment per picture.
 _COMPAT_SID = None
 
 
 def register(source: "Source") -> str:
     """Host ``source``'s encoded bytes as a tileserve attachment and return a
-    URL the SvgFigure shell resolves through the ocdkit-tiles proxy. Replaces
-    the retired 127.0.0.1 HTTP registry — reachable from a remote browser."""
+    URL the SvgFigure shell resolves through the ocdkit-tiles proxy, so that it
+    is reachable from a remote browser. The same picture has the same URL each
+    time."""
     global _COMPAT_SID
-    import secrets
     from ..tileserve.server import (ensure_server, register_pending, attach,
                                     get_source)
     base = ensure_server()
     if _COMPAT_SID is None or get_source(_COMPAT_SID) is None:
         _COMPAT_SID = register_pending(1, 1, ['_compat'])
-    name = "h_" + secrets.token_urlsafe(8)
-    # Make the hosted bytes browser-cacheable (overriding /attach's ``no-store``
-    # default). The token is freshly minted per register() call and the blob
-    # never changes under it, so the URL is a stable, content-immutable key —
-    # same reasoning as the /tile route. Without this, the SvgFigure inline
-    # auto-upgrade AND the click-to-zoom popup each re-stream the SAME full-res
-    # bytes (they use separate <img> elements; ``no-store`` defeats HTTP-cache
-    # reuse). ``immutable`` lets the second load hit cache; a re-register mints a
-    # new token, so stale bytes can never win.
-    attach(_COMPAT_SID, name, source.get_bytes(),
+    data = source.get_bytes()
+    # Named after the content: showing a picture again replaces its attachment
+    # instead of adding one, and what a URL stands for never changes. That is
+    # why the browser may cache it (overriding /attach's ``no-store`` default).
+    # Without this, the SvgFigure inline auto-upgrade AND the click-to-zoom popup
+    # each re-stream the SAME full-res bytes (they use separate <img> elements).
+    digest = hashlib.blake2b(data, digest_size=16)
+    digest.update(source.content_type.encode())
+    name = "h_" + digest.hexdigest()
+    attach(_COMPAT_SID, name, data,
            headers={"Cache-Control": "private, max-age=86400, immutable"},
            media=source.content_type)
     return f"{base}/attach/{_COMPAT_SID}/{name}"
+
+
+def _is_jpeg(path) -> bool:
+    return str(path).lower().endswith((".jpg", ".jpeg"))
 
 
 def _peek_jxl_size(path) -> Optional[tuple]:
@@ -521,7 +446,7 @@ def _peek_jxl_size(path) -> Optional[tuple]:
     parse via opencodecs.
     """
     path_str = str(path)
-    if path_str.endswith((".jpg", ".jpeg")):
+    if _is_jpeg(path_str):
         try:
             import struct
             with open(path_str, "rb") as f:
@@ -776,11 +701,9 @@ def resolve_uhdr_thumb_bytes(item, downsample=4):
     # HDR rendering matches the full-res file. Always tried first,
     # regardless of which other sources are also present.
     fast_source = rgb_uhdr
-    if fast_source is None and rgb_path:
-        path_str = str(rgb_path)
-        if path_str.lower().endswith((".jpg", ".jpeg")):
-            with open(path_str, "rb") as f:
-                fast_source = f.read()
+    if fast_source is None and rgb_path and _is_jpeg(rgb_path):
+        with open(str(rgb_path), "rb") as f:
+            fast_source = f.read()
     if fast_source is not None:
         try:
             import opencodecs.uhdr as _uhdr
@@ -837,9 +760,10 @@ def _linear_p3_fingerprint(item) -> tuple:
     when a previously-cached linear-P3 array has gone stale.
 
     Captures the mtime of the on-disk source (if present) plus the
-    ``id()`` of ``_rgb``. Any regeneration of ``scene._rgb`` (new
-    array id) or re-save of the on-disk JXL (new mtime) shifts the
-    fingerprint and busts any downsample caches.
+    ``id()`` of ``_rgb`` and ``_rgb_uhdr``. Any regeneration of
+    ``scene._rgb`` or ``scene._rgb_uhdr`` (new id) or re-save of the
+    on-disk file (new mtime) shifts the fingerprint and busts any
+    downsample caches.
     """
     fp = []
     rgb_path = getattr(item, "rgb_path", None)
@@ -851,7 +775,22 @@ def _linear_p3_fingerprint(item) -> tuple:
     v = getattr(item, "_rgb", None)
     if v is not None:
         fp.append(("_rgb", id(v)))
+    v = getattr(item, "_rgb_uhdr", None)
+    if v is not None:
+        # The bytes too: nothing else keeps them alive, and new ones could
+        # otherwise get the same address.
+        fp.append(("_rgb_uhdr", id(v), v))
     return tuple(fp)
+
+
+def _decode_uhdr(data, downsample) -> np.ndarray:
+    """Ultra HDR JPEG bytes as linear-light Display P3 ``float32`` RGB."""
+    import opencodecs.uhdr as uhdr
+    # Without a boost, white is 1 as in ``scene._rgb``. ``uhdr.decode`` does the
+    # same, but blocks all other threads, and grids decode many pictures at once.
+    hdr = uhdr.decode_native(data, dtype=np.float32, display_boost=1.0)["hdr"]
+    # The result is cached: a view of a few pixels would keep the whole picture.
+    return np.ascontiguousarray(_centered_subsample(hdr, downsample))
 
 
 def resolve_linear_p3(item, *,
@@ -864,41 +803,35 @@ def resolve_linear_p3(item, *,
     Parameters
     ----------
     target_px : int, optional
-        Auto-pick a libjxl-native downsample ratio (8 / 4 / 2 / 1) so
-        the longest source side stays ≥ ``target_px`` after decode.
-        Combined with the caller's ``_resize_nearest`` final shrink,
-        this drops the per-thumbnail decode from a full-res decode +
-        Python downsample to libjxl's progressive DC path (free 8× on
-        suitable images; matches ``decode(...)[::N,::N]`` on 2× / 4×).
+        Auto-pick a downsample ratio (8 / 4 / 2 / 1) so the longest
+        source side stays ≥ ``target_px``. For a JXL file see
+        ``_pick_downsample``.
     downsample : int ∈ {1, 2, 4, 8}, optional
         Explicit ratio; overrides ``target_px``. ``1`` (or ``None``)
         does a full decode.
 
     Resolution order:
 
-    1. Cached downsampled array on the item (per-ratio:
-       ``_rgb_linear_p3_ds2``, ``_rgb_linear_p3_ds4``,
-       ``_rgb_linear_p3_ds8``).
+    1. Cached downsampled array on the item, one per ratio.
     2. In-memory ``scene._rgb`` (scene-linear Display P3 float) — the
        fresh user-facing render; stride for ``downsample > 1``.
-    3. ``item.rgb_path`` if it points at an HDR JXL on disk — decode
-       (at the chosen ratio) and run the PQ⁻¹ OETF + inverse
+    3. ``item._rgb_uhdr``, the bytes of an Ultra HDR JPEG.
+    4. ``item.rgb_path`` if it points at an HDR picture on disk: an
+       Ultra HDR JPEG, or a JXL, which gets the PQ⁻¹ OETF + inverse
        shadow-gamma to recover scene-linear P3.
-    4. Returns ``None`` if nothing suitable is available.
+    5. Returns ``None`` if nothing suitable is available.
     """
     if downsample is None:
-        if target_px is not None:
-            rgb_path = getattr(item, "rgb_path", None)
-            if rgb_path and os.path.exists(str(rgb_path)):
-                # Header-peek size, cached on the item but mtime-invalidated
-                # (a re-save at a new resolution must not keep the stale size).
-                size = _peek_jxl_size_cached(item)
-                downsample = (_pick_downsample(size[0], size[1], target_px)
-                              if size else 1)
-            else:
-                downsample = 1
-        else:
-            downsample = 1
+        downsample = 1
+        rgb_path = getattr(item, "rgb_path", None)
+        if target_px is not None and rgb_path and os.path.exists(str(rgb_path)):
+            # Header-peek size, cached on the item but mtime-invalidated
+            # (a re-save at a new resolution must not keep the stale size).
+            size = _peek_jxl_size_cached(item)
+            if size and _is_jpeg(rgb_path):
+                downsample = next((n for n in (8, 4, 2) if max(size) // n >= target_px), 1)
+            elif size:
+                downsample = _pick_downsample(size[0], size[1], target_px)
     if downsample not in (1, 2, 4, 8):
         raise ValueError(
             f"resolve_linear_p3: downsample must be 1/2/4/8, got {downsample}")
@@ -909,9 +842,8 @@ def resolve_linear_p3(item, *,
     cache_key = ("_rgb_linear_p3_ds1_mp" if downsample == 1
                  else f"_rgb_linear_p3_ds{downsample}_mp")
     fp_key = cache_key + "_fp"
-    # Source fingerprint: rgb_path mtime + id of ``_rgb``. If the user
-    # regenerates ``scene._rgb`` (new id) or the on-disk JXL is re-saved
-    # (new mtime), the fingerprint shifts and the cache gets rebuilt.
+    # If the user regenerates the picture in memory or saves the file
+    # again, the fingerprint shifts and the cache gets rebuilt.
     fp_now = _linear_p3_fingerprint(item)
     cached = getattr(item, cache_key, None)
     if cached is not None and getattr(item, fp_key, None) == fp_now:
@@ -944,47 +876,24 @@ def resolve_linear_p3(item, *,
             pass
         return arr
 
+    arr = None
     # Bytes-as-canonical path: ``scene._rgb_uhdr`` is the in-memory
-    # encoded form. Decode once → float HDR → stride for downsample.
+    # encoded form.
     rgb_uhdr = getattr(item, "_rgb_uhdr", None)
     if rgb_uhdr is not None:
         try:
-            import opencodecs.uhdr as uhdr
-            info = uhdr.decode(rgb_uhdr)
-            full = np.asarray(info["hdr_fp16"]).astype(np.float32, copy=False)
-            if full.ndim == 3 and full.shape[-1] == 4:
-                full = full[..., :3]
-            if downsample > 1:
-                arr = _centered_subsample(full, downsample)
-            else:
-                arr = full
-            try:
-                setattr(item, cache_key, arr)
-                setattr(item, fp_key, fp_now)
-            except Exception:
-                pass
-            return arr
+            arr = _decode_uhdr(rgb_uhdr, downsample)
         except Exception:
             pass  # fall through to disk path
 
-    # Last resort: on-disk HDR file. JXL via opencodecs, Ultra-HDR JPEG
-    # via opencodecs.uhdr (decodes to fp16 → recast to float32).
+    # Last resort: the file on disk.
     rgb_path = getattr(item, "rgb_path", None)
-    if rgb_path and os.path.exists(str(rgb_path)):
+    if arr is None and rgb_path and os.path.exists(str(rgb_path)):
+        path_str = str(rgb_path)
         try:
-            import opencodecs  # type: ignore
-            path_str = str(rgb_path)
-            if path_str.endswith((".jpg", ".jpeg")):
-                import opencodecs.uhdr as uhdr
+            if _is_jpeg(path_str):
                 with open(path_str, "rb") as f:
-                    info = uhdr.decode(f.read())
-                full = np.asarray(info["hdr_fp16"]).astype(np.float32, copy=False)
-                if full.ndim == 3 and full.shape[-1] == 4:
-                    full = full[..., :3]
-                if downsample > 1:
-                    arr = _centered_subsample(full, downsample)
-                else:
-                    arr = full
+                    arr = _decode_uhdr(f.read(), downsample)
             else:
                 # libjxl's ``downsample=N`` path on modular-lossless streams
                 # is bit-exact equivalent to ``arr[::N, ::N]`` — the
@@ -997,36 +906,31 @@ def resolve_linear_p3(item, *,
                 # libjxl ds=N on modular-lossless. TODO(opencodecs): add
                 # a centred-subsample option to ``jxl.read`` so VarDCT
                 # streams with progressive DC can keep the native fast path.
-                if downsample > 1:
-                    full = opencodecs.jxl.read(path_str)
-                    arr = _centered_subsample(full, downsample)
-                else:
-                    arr = opencodecs.jxl.read(path_str)
+                import opencodecs  # type: ignore
+                arr = _centered_subsample(opencodecs.jxl.read(path_str), downsample)
         except Exception:
             return None
-    else:
+    if arr is None:
         return None
 
+    # uint8 SDR, promoted to linear-[0,1]. Not HDR but at
+    # least consistent dtype for the float path.
+    if arr.dtype == np.uint8:
+        return arr.astype(np.float32) / 255.0
     if arr.dtype == np.uint16:
         # HDR PQ-encoded — invert PQ to linear-P3. Source files are
         # display-p3-pq (primaries=11) per the upstream encoder convention
         # of P3-only output; no color-space matrix needed.
         from ..plot.svg import _pq_uint16_to_p3_linear
-        linear = _pq_uint16_to_p3_linear(arr, sdr_white_nits=sdr_white_nits)
-        try:
-            setattr(item, fp_key, fp_now)
-        except Exception:
-            pass
-        try:
-            setattr(item, cache_key, linear)
-        except Exception:
-            pass
-        return linear
-    # uint8 (or other) SDR — promote to linear-[0,1]. Not HDR but at
-    # least consistent dtype for the float path.
-    if arr.dtype == np.uint8:
-        return arr.astype(np.float32) / 255.0
-    return None
+        arr = _pq_uint16_to_p3_linear(arr, sdr_white_nits=sdr_white_nits)
+    elif not np.issubdtype(arr.dtype, np.floating):
+        return None
+    try:
+        setattr(item, cache_key, arr)
+        setattr(item, fp_key, fp_now)
+    except Exception:
+        pass
+    return arr
 
 
 def _slice_source_for(item) -> Optional[Source]:
@@ -1046,8 +950,7 @@ def resolve_source(item) -> Optional[Source]:
     bytes:
 
     1. ``item.rgb_path`` if it points at an existing file — :class:`PathSource`
-       streams the bytes verbatim (no encode, no decode). Browser caches
-       by ``mtime``-stamped URL token, so re-renders hit cache.
+       streams the bytes verbatim (no encode, no decode).
     2. ``item._rgb_uhdr`` if present (pre-encoded Ultra-HDR JPEG bytes
        held in memory) — :class:`BytesSource` ships them verbatim. Same
        zero-encode cost as PathSource, but doesn't need a disk file —
