@@ -19,6 +19,8 @@ import numpy as np
 
 import wgpu
 
+from .core import dispatch_items
+
 _log = logging.getLogger(__name__)
 
 
@@ -274,8 +276,11 @@ struct Uniforms {
 @group(0) @binding(5) var<storage, read> segment_valid: array<u32>;
 
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let i = gid.x + gid.y * groups.x * 256u;
     if (i >= uniforms.num_points) { return; }
 
     let px = x_values[i];
@@ -350,8 +355,11 @@ struct Params { width: u32, height: u32, }
 @group(0) @binding(2) var<storage, read_write> min_val: atomic<u32>;
 @group(0) @binding(3) var<storage, read_write> max_val: atomic<u32>;
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let idx = gid.x + gid.y * groups.x * 256u;
     if (idx >= params.width * params.height) { return; }
     let d = density[idx];
     if (d > 0u) {
@@ -369,8 +377,11 @@ struct Params { width: u32, height: u32, num_bins: u32, _p0: u32, _p1: u32, _p2:
 @group(0) @binding(3) var<storage, read> min_val: array<u32>;
 @group(0) @binding(4) var<storage, read> max_val: array<u32>;
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let idx = gid.x + gid.y * groups.x * 256u;
     if (idx >= params.width * params.height) { return; }
     let d = density[idx];
     if (d == 0u) { return; }
@@ -415,8 +426,11 @@ struct Params {
 @group(0) @binding(7) var<storage, read> max_val: array<u32>;
 
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let idx = gid.x + gid.y * groups.x * 256u;
     if (idx >= params.width * params.height) { return; }
 
     let d0 = original[idx];
@@ -1939,7 +1953,7 @@ class DensityLineRenderer:
         cp = encoder.begin_compute_pass()
         cp.set_pipeline(self.scatter_pipeline)
         cp.set_bind_group(0, scatter_bind)
-        cp.dispatch_workgroups((num_points + 255) // 256)
+        dispatch_items(cp, num_points, 256)
         cp.end()
 
         if return_density:
@@ -1991,7 +2005,7 @@ class DensityLineRenderer:
         cp = encoder.begin_compute_pass()
         cp.set_pipeline(self.minmax_pipeline)
         cp.set_bind_group(0, mb)
-        cp.dispatch_workgroups((self.num_pixels + 255) // 256)
+        dispatch_items(cp, self.num_pixels, 256)
         cp.end()
 
         # Histogram — reads min/max from GPU storage buffers (no CPU readback)
@@ -2008,7 +2022,7 @@ class DensityLineRenderer:
         cp = encoder.begin_compute_pass()
         cp.set_pipeline(self.hist_pipeline)
         cp.set_bind_group(0, hb)
-        cp.dispatch_workgroups((self.num_pixels + 255) // 256)
+        dispatch_items(cp, self.num_pixels, 256)
         cp.end()
 
         # Blur
@@ -2090,7 +2104,7 @@ class DensityLineRenderer:
         cp = encoder.begin_compute_pass()
         cp.set_pipeline(self.color_pipeline)
         cp.set_bind_group(0, cbg)
-        cp.dispatch_workgroups((self.num_pixels + 255) // 256)
+        dispatch_items(cp, self.num_pixels, 256)
         cp.end()
         read_stage = self.staging_buffer
         out_w = self.width

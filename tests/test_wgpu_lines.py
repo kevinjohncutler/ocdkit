@@ -108,3 +108,27 @@ def test_nothing_is_printed(capsys, monkeypatch):
     ow.render_spectral_rgb(np.ones((2, 4, 4), np.uint16), np.ones((2, 3)), [2])
     ow.generate_point_data(2, 2, 10, 60, 40, 1.0)
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("transfer_fn", ["eq_hist", "linear"])
+def test_canvas_of_4096_by_4096(transfer_fn):
+    # The colors need one workgroup more than one dispatch dimension holds.
+    # The same colors computed on the CPU are the reference.
+    kwargs = dict(width=4096, height=4096, transfer_fn=transfer_fn)
+    data = np.random.default_rng(0).random((30, 50))
+    image, _ = ow.render_spectra_wgpu(data, **kwargs)
+    expected, _ = ow.render_spectra_wgpu(data, force_cpu_colormap=True, **kwargs)
+    assert image[-1].any()
+    assert np.array_equal(image, expected)
+
+
+def test_scatter_mode_draws_every_one_of_17_million_points():
+    n = 256 * 65_535 + 1000
+    x = np.full(n, 10.5, np.float32)
+    x[-1000:] = 20.5
+    renderer = lines.DensityLineRenderer(32, 8)
+    density, _ = renderer.render(x, np.full(n, 4.5, np.float32), 1, n, 0.0,
+                                 mode="scatter", return_density=True)
+    counts = density / renderer.COVERAGE_SCALE
+    assert counts[4, 20] == 1000
+    assert counts.sum() == n
