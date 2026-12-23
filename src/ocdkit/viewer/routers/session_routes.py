@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
 from ..dependencies import get_session_state
-from ..exceptions import BadRequest, NotFound, UnknownSession
+from ..exceptions import APIError, BadRequest, NotFound, UnknownSession
 from ..routes import _choose_path_osascript
 from ..schemas import (
     OpenImageFolderPayload,
@@ -71,6 +71,13 @@ def _native_picker(kind: str, default_location: Optional[str] = None) -> Optiona
                 root.destroy()
             except Exception:
                 pass
+
+
+def _edit_reply(state: SessionState, **result) -> dict:
+    """The answer of every route that edits the mask of a volume. ``saveError`` is
+    why the edited mask could not be written to its file, or None."""
+    return {"ok": True, **result, "canUndo": SESSION_MANAGER.can_undo(state),
+            "canRedo": SESSION_MANAGER.can_redo(state), "saveError": state.save_error}
 
 
 # ----- routes -------------------------------------------------------------
@@ -374,8 +381,7 @@ async def api_paint_sphere(session_id: str, request: Request, z: int = 0, axis: 
                                                label=label if label >= 0 else None)
     except ValueError as exc:
         raise BadRequest("paint_failed", detail=str(exc)) from exc
-    return {"ok": True, "label": written,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    return _edit_reply(state, label=written)
 
 
 @router.post("/paint_balls/{session_id}")
@@ -395,8 +401,7 @@ async def api_paint_balls(session_id: str, request: Request, group: int = 1,
                                               label=label if label >= 0 else None)
     except ValueError as exc:
         raise BadRequest("paint_failed", detail=str(exc)) from exc
-    return {"ok": True, "label": written,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    return _edit_reply(state, label=written)
 
 
 @router.post("/undo/{session_id}")
@@ -407,8 +412,7 @@ def api_undo(session_id: str) -> dict:
     except KeyError as exc:
         raise UnknownSession() from exc
     changed = SESSION_MANAGER.undo(state)
-    return {"ok": True, "changed": changed,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    return _edit_reply(state, changed=changed)
 
 
 @router.post("/redo/{session_id}")
@@ -419,8 +423,7 @@ def api_redo(session_id: str) -> dict:
     except KeyError as exc:
         raise UnknownSession() from exc
     changed = SESSION_MANAGER.redo(state)
-    return {"ok": True, "changed": changed,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    return _edit_reply(state, changed=changed)
 
 
 @router.get("/label_at/{session_id}")
@@ -446,8 +449,7 @@ def api_fill_cell(session_id: str, z: int = 0, axis: int = 0, y: int = 0, x: int
         raise UnknownSession() from exc
     lab = SESSION_MANAGER.fill_cell(state, z, axis, y, x, group=group,
                                     target_label=target, erase=bool(erase))
-    return {"ok": True, "label": lab,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    return _edit_reply(state, label=lab)
 
 
 @router.get("/ncolor_volume/{session_id}")
@@ -496,8 +498,7 @@ async def api_fill_ray(session_id: str, request: Request, group: int = -1,
     lab = SESSION_MANAGER.fill_ray(state, body.get("ro"), body.get("rd"),
                                    body.get("boxMin"), body.get("boxMax"),
                                    group=group, target_label=target, erase=bool(erase))
-    return {"ok": True, "label": lab,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    return _edit_reply(state, label=lab)
 
 
 @router.post("/fill_label/{session_id}")
@@ -510,8 +511,7 @@ def api_fill_label(session_id: str, label: int = 0, group: int = -1,
     except KeyError as exc:
         raise UnknownSession() from exc
     lab = SESSION_MANAGER.fill_label(state, label, group=group, target_label=target, erase=bool(erase))
-    return {"ok": True, "label": lab,
-            "canUndo": SESSION_MANAGER.can_undo(state), "canRedo": SESSION_MANAGER.can_redo(state)}
+    return _edit_reply(state, label=lab)
 
 
 @router.post("/save_mask/{session_id}")
@@ -522,8 +522,13 @@ def api_save_mask(session_id: str) -> dict:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    path = SESSION_MANAGER.save_edited_mask(state)
-    return {"ok": path is not None, "path": path}
+    try:
+        path = SESSION_MANAGER.save_edited_mask(state)
+    except Exception as exc:
+        raise APIError("save_failed", detail=state.save_error) from exc
+    if path is None:
+        raise NotFound("no_mask")
+    return {"ok": True, "path": path}
 
 
 @router.get("/volume_bundle/{session_id}")

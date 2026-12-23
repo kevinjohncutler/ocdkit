@@ -4,7 +4,14 @@ Edits never touch the uploaded original — they go to a ``*_edited`` sibling �
 reopening the volume resumes from that edited file. This is what makes work
 durable across page refresh / server restart / disconnect (the file is on disk).
 """
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
 import time
+import urllib.request
 
 import numpy as np
 import pytest
@@ -14,25 +21,49 @@ pytest.importorskip("scipy")
 tifffile = pytest.importorskip("tifffile")
 from imageio import v2 as imageio
 
-from ocdkit.viewer.session import SESSION_MANAGER
+from ocdkit.viewer.session import SESSION_MANAGER, SessionManager
 
 
-def _setup(tmp_path, shape=(8, 30, 30)):
-    """Volume + an original *_masks.tif sidecar; returns (state, image_path, masks_path)."""
-    img = tmp_path / "vol.tif"
+def _volume(folder, name="vol", masks=True, shape=(8, 30, 30)):
+    """A volume and (unless told not to) its *_masks.tif sidecar; returns the image path."""
+    img = folder / f"{name}.tif"
     tifffile.imwrite(str(img), (np.random.default_rng(0).random(shape) * 255).astype(np.uint8))
-    masks = tmp_path / "vol_masks.tif"
-    m = np.zeros(shape, np.uint8)
-    m[:, 4:10, 4:26] = 1
-    tifffile.imwrite(str(masks), m)
-    state = SESSION_MANAGER.get_or_create(None)
-    SESSION_MANAGER.set_image(state, img)            # auto-attaches vol_masks.tif
-    return state, img, masks
+    if masks:
+        m = np.zeros(shape, np.uint8)
+        m[:, 4:10, 4:26] = 1
+        tifffile.imwrite(str(folder / f"{name}_masks.tif"), m)
+    return img
+
+
+def _open(img, manager=SESSION_MANAGER):
+    state = manager.get_or_create(None)
+    manager.set_image(state, img)                    # auto-attaches its *_masks.tif
+    return state
+
+
+def _setup(tmp_path):
+    """Volume + an original *_masks.tif sidecar; returns (state, image_path, masks_path)."""
+    img = _volume(tmp_path)
+    return _open(img), img, tmp_path / "vol_masks.tif"
 
 
 def _disk(shape2d, cy, cx, r):
     yy, xx = np.mgrid[0:shape2d[0], 0:shape2d[1]]
     return ((xx - cx) ** 2 + (yy - cy) ** 2) < r * r
+
+
+def _paint(state, label=5, z=4, manager=SESSION_MANAGER):
+    """One stroke of cell *label* on the empty part of slice *z*."""
+    manager.paint_sphere(state, z, 0, 0, 0, _disk((30, 30), 22, 15, 4), label=label)
+
+
+def _painted(labels, label=5, z=4):
+    return int(np.asarray(labels)[z, 22, 15]) == label
+
+
+def _saved(path, label=5, z=4):
+    """True when the file at *path* holds the stroke of :func:`_paint`."""
+    return path.exists() and _painted(imageio.imread(path), label, z)
 
 
 def test_edited_path_suffix_and_no_double_suffix(tmp_path):
@@ -103,13 +134,283 @@ def test_reopen_resumes_from_edited_file(tmp_path):
     assert SESSION_MANAGER._edited_mask_path(state2.mask_source_path).name == "vol_masks_edited.tif"
 
 
-def test_no_source_path_no_autosave(tmp_path):
-    """A volume with no mask file (nothing to derive an edited path from) doesn't crash."""
-    img = tmp_path / "vol.tif"
-    tifffile.imwrite(str(img), (np.random.default_rng(1).random((8, 30, 30)) * 255).astype(np.uint8))
-    state = SESSION_MANAGER.get_or_create(None)
-    SESSION_MANAGER.set_image(state, img)                 # no sidecar
+# ----- an edit is never lost: every way to leave a volume writes it first -----
+
+
+def test_edit_right_before_switching_images_is_saved(tmp_path, monkeypatch):
+    """The edit lands in the file of the volume it was made on. The volume opened
+    next was never edited, so the timer that was still running makes no file for it."""
+    monkeypatch.setattr(SESSION_MANAGER, "SAVE_DEBOUNCE_SECONDS", 0.2)
+    a, b = _volume(tmp_path, "a"), _volume(tmp_path, "b")
+    state = _open(a)
+    _paint(state)
+    SESSION_MANAGER.set_image(state, b)
+    assert _saved(tmp_path / "a_masks_edited.tif")
+    time.sleep(0.6)
+    assert not (tmp_path / "b_masks_edited.tif").exists()
+    SESSION_MANAGER.set_image(state, a)
+    assert _painted(state.current_mask_volume)
+
+
+def test_edit_right_before_loading_another_mask_is_saved(tmp_path, monkeypatch):
+    monkeypatch.setattr(SESSION_MANAGER, "SAVE_DEBOUNCE_SECONDS", 0.2)
+    state, img, masks = _setup(tmp_path)
+    other = tmp_path / "other.tif"
+    other.write_bytes(masks.read_bytes())
+    _paint(state)
+    SESSION_MANAGER.set_mask(state, other)
+    assert _saved(tmp_path / "vol_masks_edited.tif")
+    time.sleep(0.6)
+    assert not (tmp_path / "other_edited.tif").exists()
+    # the "load masks" button goes back to the edited file, with an edit in it that is one moment old
+    SESSION_MANAGER.set_mask(state, tmp_path / "vol_masks_edited.tif")
+    _paint(state, label=6, z=2)
+    assert SESSION_MANAGER.try_auto_mask(state) == str(tmp_path / "vol_masks_edited.tif")
+    assert _painted(state.current_mask_volume) and _painted(state.current_mask_volume, 6, 2)
+
+
+def test_edit_of_an_evicted_session_is_saved(tmp_path):
+    manager = SessionManager(max_count=1, ttl_seconds=0)
+    state = _open(_volume(tmp_path), manager)
+    _paint(state, manager=manager)
+    manager.get_or_create(None)                           # the cap drops the first session
+    assert manager.session_count() == 1
+    assert _saved(tmp_path / "vol_masks_edited.tif")
+
+
+def test_edit_right_before_shutdown_is_saved(tmp_path):
+    from fastapi.testclient import TestClient
+    from ocdkit.viewer.app import create_app
+
+    img = _volume(tmp_path)
+    with TestClient(create_app()) as client:
+        client.get("/")
+        sid = client.cookies.get("OCDSESSION")
+        assert client.post("/api/open_image", json={"sessionId": sid, "path": str(img)}).status_code == 200
+        r = client.post(f"/api/paint_sphere/{sid}?z=4&label=5",
+                        content=_disk((30, 30), 22, 15, 4).astype(np.uint8).tobytes())
+        assert r.json()["ok"] and r.json()["saveError"] is None
+    assert _saved(tmp_path / "vol_masks_edited.tif")
+
+
+_SERVER = """
+import sys, uvicorn
+from ocdkit.viewer.plugins.registry import REGISTRY
+REGISTRY.discover = lambda *args, **kwargs: None      # only the bundled plugin
+from ocdkit.viewer.app import create_app
+uvicorn.run(create_app(), port=int(sys.argv[1]), log_level="warning")
+"""
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="a child process cannot be sent Ctrl+C there")
+@pytest.mark.parametrize("presses", [1, 2])
+def test_edit_right_before_ctrl_c_is_saved(tmp_path, presses):
+    """A real server, stopped right after a stroke. While a request is still open the
+    first Ctrl+C waits for it and the second one quits at once, which must not lose
+    the stroke either."""
+    img = _volume(tmp_path)
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    env = dict(os.environ, OCDKIT_VIEWER_SAMPLE_IMAGE=str(img), OCDKIT_VIEWER_AUTOSAVE_DEBOUNCE="60",
+               OCDKIT_VIEWER_SESSION_STORE=str(tmp_path / "sessions.json"))
+    server = subprocess.Popen([sys.executable, "-c", _SERVER, str(port)], env=env)
+    hanging = None
+    try:
+        deadline = time.monotonic() + 90
+        while True:
+            try:
+                page = urllib.request.urlopen(f"http://127.0.0.1:{port}/", timeout=60)
+                break
+            except OSError:
+                assert server.poll() is None and time.monotonic() < deadline, "the server did not start"
+                time.sleep(0.2)
+        sid = page.headers["Set-Cookie"].split("OCDSESSION=")[1].split(";")[0]
+        urllib.request.urlopen(urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/paint_sphere/{sid}?z=4&label=5", method="POST",
+            data=_disk((30, 30), 22, 15, 4).astype(np.uint8).tobytes()), timeout=60).read()
+        if presses == 2:                                  # a request whose body never arrives
+            hanging = socket.create_connection(("127.0.0.1", port), timeout=10)
+            hanging.sendall(f"POST /api/paint_sphere/{sid} HTTP/1.1\r\nHost: x\r\n"
+                            "Content-Length: 900\r\n\r\n".encode())
+            time.sleep(0.5)
+        server.send_signal(signal.SIGINT)
+        if presses == 2:
+            time.sleep(1.0)
+            assert server.poll() is None                  # still waiting for that request
+            server.send_signal(signal.SIGINT)
+        server.wait(timeout=30)
+    finally:
+        if hanging is not None:
+            hanging.close()
+        if server.poll() is None:
+            server.kill()
+            server.wait(timeout=10)
+    assert _saved(tmp_path / "vol_masks_edited.tif")
+
+
+def test_edit_during_a_save_is_saved_after_it(tmp_path, monkeypatch):
+    """A stroke does not wait for a write that is running. The next save does, so the
+    older copy of the labels is never the one that stays in the file."""
+    state, img, masks = _setup(tmp_path)
+    write, started, go_on = SESSION_MANAGER._write_mask_atomic, threading.Event(), threading.Event()
+
+    def slow_once(*args, **kwargs):
+        if not started.is_set():
+            started.set()
+            assert go_on.wait(20)
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(SESSION_MANAGER, "_write_mask_atomic", slow_once)
+    saves = [threading.Thread(target=SESSION_MANAGER.flush_autosave, args=(state,)) for _ in range(2)]
+    _paint(state)
+    saves[0].start()
+    assert started.wait(20)
+    _paint(state, label=6, z=2)                           # returns although the write is not done
+    saves[1].start()
+    time.sleep(0.2)
+    go_on.set()
+    for t in saves:
+        t.join(20)
+    edited = tmp_path / "vol_masks_edited.tif"
+    assert _saved(edited) and _saved(edited, 6, 2) and not state.mask_unsaved
+
+
+def test_edits_of_a_linked_mask_are_found_again(tmp_path):
+    """The mask beside the volume is a link to a file in another folder: its edits go
+    beside the link, which is where the volume looks for them when it is reopened."""
+    img = _volume(tmp_path)
+    (tmp_path / "store").mkdir()
+    link, stored = tmp_path / "vol_masks.tif", tmp_path / "store" / "labels.tif"
+    link.rename(stored)
+    try:
+        link.symlink_to(stored)
+    except OSError:
+        pytest.skip("links cannot be made here")
+    state = _open(img)
+    _paint(state)
+    assert SESSION_MANAGER.save_edited_mask(state) == str(tmp_path / "vol_masks_edited.tif")
+    assert _painted(_open(img).current_mask_volume)
+
+
+# ----- a save that fails says so ------------------------------------------
+
+
+@pytest.fixture
+def locked_folder(tmp_path):
+    """A volume in a folder that cannot be written, and a function that unlocks it."""
+    folder = tmp_path / "locked"
+    folder.mkdir()
+    _volume(folder)
+    folder.chmod(0o555)
+    if os.access(folder, os.W_OK):                        # Windows, or running as root
+        folder.chmod(0o755)
+        pytest.skip("a folder cannot be made read-only here")
+    yield folder
+    folder.chmod(0o755)
+    SESSION_MANAGER.flush_all()
+
+
+def test_failed_save_is_reported_and_tried_again(locked_folder):
+    from fastapi.testclient import TestClient
+    from ocdkit.viewer.app import create_app
+
+    state = _open(locked_folder / "vol.tif")
+    sid, edited = state.session_id, locked_folder / "vol_masks_edited.tif"
+    client = TestClient(create_app())
+    stroke = _disk((30, 30), 22, 15, 4).astype(np.uint8).tobytes()
+    assert client.post(f"/api/paint_sphere/{sid}?z=4&label=5", content=stroke).json()["saveError"] is None
+
+    r = client.post(f"/api/save_mask/{sid}")
+    assert r.status_code == 500 and r.json()["ok"] is False
+    assert r.json()["error"] == "save_failed" and "vol_masks_edited.tif" in r.json()["detail"]
+    assert [p.name for p in sorted(locked_folder.iterdir())] == ["vol.tif", "vol_masks.tif"]
+    # the edit routes repeat it for as long as it lasts
+    for route in (f"paint_sphere/{sid}?z=3&label=5", f"undo/{sid}", f"redo/{sid}"):
+        assert "vol_masks_edited.tif" in client.post(f"/api/{route}", content=stroke).json()["saveError"]
+    assert SESSION_MANAGER.flush_autosave(state) is False
+
+    locked_folder.chmod(0o755)
+    r = client.post(f"/api/save_mask/{sid}")
+    assert r.status_code == 200 and r.json() == {"ok": True, "path": str(edited)}
+    assert _saved(edited)
+    assert client.post(f"/api/undo/{sid}").json()["saveError"] is None
+
+
+def test_edit_that_cannot_be_saved_comes_back_with_its_volume(locked_folder, tmp_path):
+    """Leaving a volume whose folder cannot be written still works, and its edit is
+    there on return, in any session, until it can be written."""
+    state = _open(locked_folder / "vol.tif")
+    _paint(state)
+    SESSION_MANAGER.set_image(state, _volume(tmp_path, "elsewhere"))
+    assert int(state.current_mask_volume.max()) == 1 and "vol_masks_edited.tif" in state.save_error
+    state = _open(locked_folder / "vol.tif")
+    assert _painted(state.current_mask_volume)
+    locked_folder.chmod(0o755)
+    assert SESSION_MANAGER.flush_autosave(state)
+    assert _saved(locked_folder / "vol_masks_edited.tif")
+
+
+def test_saving_without_a_mask_is_an_error(tmp_path):
+    from fastapi.testclient import TestClient
+    from ocdkit.viewer.app import create_app
+
+    state = _open(_volume(tmp_path, masks=False))
+    r = TestClient(create_app()).post(f"/api/save_mask/{state.session_id}")
+    assert r.status_code == 404 and r.json() == {"ok": False, "error": "no_mask"}
+
+
+def test_saves_of_one_file_at_the_same_time_never_mix(tmp_path):
+    dest = tmp_path / "vol_masks_edited.tif"
+    masks = [np.full((16, 64, 64), 1, np.uint16), np.full((16, 64, 64), 2, np.uint32)]
+    for _ in range(50):
+        both = [threading.Thread(target=SESSION_MANAGER._write_mask_atomic, args=(dest, m)) for m in masks]
+        for t in both:
+            t.start()
+        for t in both:
+            t.join(20)
+        assert len(np.unique(tifffile.imread(dest))) == 1
+    assert [p.name for p in tmp_path.iterdir()] == [dest.name]      # no temporary file left behind
+
+
+# ----- a mask drawn from scratch, on a volume that has no mask file --------
+
+
+def test_mask_drawn_from_scratch_is_saved_beside_the_volume(tmp_path):
+    img = _volume(tmp_path, masks=False)
+    edited = tmp_path / "vol_masks_edited.tif"
+    state = _open(img)
     assert state.mask_source_path is None
-    # painting creates a mask but there's no source file → save is a no-op (returns None)
-    SESSION_MANAGER.paint_sphere(state, 4, 0, 1, 0, _disk((30, 30), 15, 15, 4))
-    assert SESSION_MANAGER.save_edited_mask(state) is None
+    assert SESSION_MANAGER.save_edited_mask(state) is None          # nothing drawn yet
+    _paint(state)
+    assert SESSION_MANAGER.flush_autosave(state) and _saved(edited)
+    _paint(state, label=6, z=2)                                     # and it goes on in the same file
+    assert SESSION_MANAGER.save_edited_mask(state) == str(edited)
+    reopened = _open(img)
+    assert np.array_equal(reopened.current_mask_volume, state.current_mask_volume)
+    assert _painted(reopened.current_mask_volume, 6, 2)
+
+
+def test_stroke_from_scratch_that_was_undone_leaves_no_file(tmp_path):
+    state = _open(_volume(tmp_path, masks=False))
+    _paint(state)
+    assert SESSION_MANAGER.undo(state)
+    assert SESSION_MANAGER.flush_autosave(state)
+    assert [p.name for p in tmp_path.iterdir()] == ["vol.tif"]
+
+
+def test_mask_from_scratch_does_not_replace_a_file_it_did_not_come_from(tmp_path):
+    """A *_masks_edited file that does not fit the volume is not loaded. It is still
+    somebody's work, so a mask drawn from scratch must not take its place."""
+    img = _volume(tmp_path, masks=False)
+    edited = tmp_path / "vol_masks_edited.tif"
+    tifffile.imwrite(str(edited), np.ones((8, 20, 20), np.uint8))
+    before = edited.read_bytes()
+    state = _open(img)
+    assert state.current_mask_volume is None
+    _paint(state)
+    with pytest.raises(FileExistsError):
+        SESSION_MANAGER.save_edited_mask(state)
+    assert edited.read_bytes() == before and "already exists" in state.save_error
+    edited.unlink()
+    assert SESSION_MANAGER.flush_autosave(state) and _saved(edited)

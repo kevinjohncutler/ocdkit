@@ -10,15 +10,19 @@ server cannot grow memory unboundedly as new browsers connect (issue #2).
 from __future__ import annotations
 
 import base64
+import errno
 import gzip
 import io
 import json
+import logging
 import math
 import os
 import secrets
 import threading
 import time
+import weakref
 from collections import OrderedDict
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -48,6 +52,8 @@ from .sample_image import (
     load_image_uint8,
 )
 
+logger = logging.getLogger("ocdkit.viewer")
+
 SUPPORTED_IMAGE_EXTS = {
     ".png",
     ".jpg",
@@ -73,6 +79,30 @@ def _to_u16(arr) -> tuple:
         return np.zeros(a.shape, np.uint16), (lo, hi)
     u = (np.nan_to_num(a.astype(np.float64), nan=lo) - lo) * (65535.0 / (hi - lo))
     return np.clip(np.rint(u), 0, 65535).astype(np.uint16), (lo, hi)
+
+
+def _absolute(path) -> Path:
+    """*path* made absolute. Symlinks are NOT followed: a linked file stays in the
+    folder it was opened from, with the files that belong to it."""
+    return Path(os.path.abspath(Path(path).expanduser()))
+
+
+class _KeyedLocks:
+    """One lock per key. A lock goes away once nobody holds it or waits for it."""
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._locks: "weakref.WeakValueDictionary[Any, Any]" = weakref.WeakValueDictionary()
+
+    def __call__(self, key):
+        with self._guard:
+            lock = self._locks.get(key)
+            if lock is None:
+                lock = self._locks[key] = threading.Lock()
+            return lock
+
+
+_WRITE_LOCKS = _KeyedLocks()                              # by file: one writer at a time
 
 
 def _session_path_key(path: Optional[Path]) -> str:
@@ -125,8 +155,16 @@ class SessionState:
     label_group: Optional[dict] = None  # stable label→group map (keeps colors fixed across edits)
     undo_stack: Optional[list] = None  # diff-based mask edit history (server is the source of truth)
     redo_stack: Optional[list] = None
-    mask_source_path: Optional[Path] = None  # original mask file; edits autosave to its *_edited sibling
+    # original mask file; edits autosave to its *_edited sibling (None: drawn here, no file yet)
+    mask_source_path: Optional[Path] = None
+    mask_unsaved: bool = False         # an edit is not in the file yet
+    save_error: Optional[str] = None   # why the last save failed, until one succeeds
     save_timer: Any = field(default=None, compare=False, repr=False)  # debounce timer for autosave
+    # Whoever changes the mask or needs all of it unchanged holds ``lock``. A save
+    # holds it only while it copies the labels, and ``save_lock`` (always taken
+    # first) until they are written, so an older copy never overwrites a newer one.
+    lock: Any = field(default_factory=threading.RLock, compare=False, repr=False)
+    save_lock: Any = field(default_factory=threading.RLock, compare=False, repr=False)
     encoded_image: Optional[str] = None
     encoded_image_bytes: Optional[bytes] = None
     encoded_image_mime: str = "image/png"
@@ -154,13 +192,26 @@ class SessionManager:
         # OrderedDict preserves insertion order → cheap LRU bump via move_to_end
         self._sessions: "OrderedDict[str, SessionState]" = OrderedDict()
         self._lock = threading.Lock()
+        # Edited masks that could not be written when their volume was closed, as
+        # ``{file: (labels, mask_source_path)}``. They count as the contents of that file.
+        self._unwritten: dict[Path, tuple[np.ndarray, Optional[Path]]] = {}
         self._max_count = max_count
         self._ttl_seconds = ttl_seconds
 
     # -- eviction helpers --------------------------------------------------
 
+    def _without_lock(self, work, *args):
+        """Run slow *work* (it reads or writes a file) with the manager's lock
+        released, so that other requests go on. Caller holds lock."""
+        self._lock.release()
+        try:
+            return work(*args)
+        finally:
+            self._lock.acquire()
+
     def _evict_unlocked(self) -> None:
         """Drop expired (TTL) and excess (LRU) sessions. Caller holds lock."""
+        before = list(self._sessions.values())
         if self._ttl_seconds > 0:
             now = time.time()
             stale = [sid for sid, st in self._sessions.items()
@@ -169,6 +220,8 @@ class SessionManager:
                 self._sessions.pop(sid, None)
         while len(self._sessions) > self._max_count:
             self._sessions.popitem(last=False)
+        for state in [st for st in before if st.session_id not in self._sessions]:
+            self._without_lock(self._leave_mask, state)
 
     def _touch_unlocked(self, state: SessionState) -> None:
         state.last_seen = time.time()
@@ -346,23 +399,29 @@ class SessionManager:
         resuming from an already-edited file we load *path* (the edited one) but
         keep ``source_path`` pointing at the original so we keep one edited file.
         """
-        path = Path(path).expanduser().resolve()
-        if not path.exists():
-            raise FileNotFoundError(path)
-        if state.current_volume is None:
-            raise ValueError("masks require a loaded volume")
-        arr = np.asarray(imageio.imread(path))
-        if tuple(arr.shape) != tuple(state.current_volume.shape):
-            raise ValueError(
-                f"mask shape {tuple(arr.shape)} does not match "
-                f"volume shape {tuple(state.current_volume.shape)}"
-            )
-        state.current_mask_volume = _narrow_labels(arr)
-        state.current_ncolor_volume = None
-        state.label_group = None   # fresh mask → fresh stable color map
-        state.undo_stack = None
-        state.redo_stack = None
-        state.mask_source_path = Path(source_path or path).expanduser().resolve()
+        path, source = _absolute(path), _absolute(source_path or path)
+        with self._replacing(state):
+            unwritten = self._unwritten.get(path)
+            if unwritten is None and not path.exists():
+                raise FileNotFoundError(path)
+            if state.current_volume is None:
+                raise ValueError("masks require a loaded volume")
+            arr = np.asarray(imageio.imread(path)) if unwritten is None else unwritten[0]
+            if tuple(arr.shape) != tuple(state.current_volume.shape):
+                raise ValueError(
+                    f"mask shape {tuple(arr.shape)} does not match "
+                    f"volume shape {tuple(state.current_volume.shape)}"
+                )
+            state.current_mask_volume = _narrow_labels(arr)
+            state.current_ncolor_volume = None
+            state.label_group = None   # fresh mask → fresh stable color map
+            state.undo_stack = None
+            state.redo_stack = None
+            state.mask_source_path = source
+            if unwritten is not None:
+                state.mask_source_path = unwritten[1]
+                del self._unwritten[path]
+                self.schedule_autosave(state)   # try again
 
     def _edited_mask_path(self, source: Path) -> Path:
         """``foo_masks.tif`` → ``foo_masks_edited.tif`` (never overwrites the
@@ -372,6 +431,22 @@ class SessionManager:
         if source.stem.endswith("_edited"):
             return source
         return source.with_name(source.stem + "_edited" + source.suffix)
+
+    @staticmethod
+    def _drawn_mask_path(image_path: Path) -> Path:
+        """The file of a mask drawn on a volume that has no mask file: beside the
+        volume, under a name ``_auto_mask_path`` finds when it is opened again."""
+        return _absolute(image_path).with_name(image_path.stem + "_masks_edited" + image_path.suffix)
+
+    def _mask_destination(self, state: SessionState) -> Optional[Path]:
+        """The file the session's mask is saved to. None when there is nothing to save."""
+        if state.current_mask_volume is None:
+            return None
+        if state.mask_source_path is not None:
+            return self._edited_mask_path(state.mask_source_path)
+        if state.current_path is None or not state.current_mask_volume.any():
+            return None
+        return self._drawn_mask_path(state.current_path)
 
     def _auto_mask_path(self, image_path: Optional[Path]) -> Optional[Path]:
         """Find a default mask next to the image: env override, else a sibling named
@@ -395,19 +470,20 @@ class SessionManager:
     def try_auto_mask(self, state: SessionState) -> Optional[str]:
         """Attach an auto-detected sibling mask now (load-masks button). Prefers the
         ``*_edited`` variant. Returns the loaded path, or None if none found / failed."""
-        if state.current_volume is None:
+        if state.current_volume is None or state.current_path is None:
             return None
-        mp = self._auto_mask_path(state.current_path)
-        if mp is None:
-            return None
-        # if the detected file is the base mask, prefer its *_edited sibling
-        edited = self._edited_mask_path(mp)
-        load = edited if edited.exists() else mp
-        try:
-            self.set_mask(state, load, source_path=mp)
-            return str(load)
-        except Exception:
-            return None
+        with self._replacing(state):
+            mp = _absolute(self._auto_mask_path(state.current_path)
+                           or self._drawn_mask_path(state.current_path))
+            # if the detected file is the base mask, prefer its *_edited sibling (keep
+            # the original as the source of the edits)
+            edited = self._edited_mask_path(mp)
+            load = edited if edited in self._unwritten or edited.exists() else mp
+            try:
+                self.set_mask(state, load, source_path=mp)
+                return str(load)
+            except Exception:
+                return None   # none there, or one that is unreadable or does not fit → leave as it is
 
     def sidecar_mask_2d(self, state: SessionState) -> Optional[np.ndarray]:
         """The labels of a 2D image's ``*_masks`` sidecar (its ``*_edited``
@@ -437,16 +513,7 @@ class SessionManager:
         state.undo_stack = None
         state.redo_stack = None
         state.mask_source_path = None
-        if state.current_volume is None:
-            return
-        mp = self._auto_mask_path(state.current_path)
-        if mp is not None:
-            edited = self._edited_mask_path(mp)
-            load = edited if edited.exists() else mp
-            try:
-                self.set_mask(state, load, source_path=mp)   # resume from edited; keep original as source
-            except Exception:
-                pass  # mismatched or unreadable sidecar → leave unmasked
+        self.try_auto_mask(state)
 
     def _list_directory_images(self, directory: Path) -> list[Path]:
         """Images in *directory*, without the sidecars of images listed next to
@@ -473,9 +540,7 @@ class SessionManager:
 
     def set_image(self, state: SessionState, path: Optional[Path]) -> None:
         if path is not None:
-            # absolute, but symlinks are NOT followed: a linked file stays in the
-            # folder it was opened from, so the file list stays that folder's
-            path = Path(os.path.abspath(path.expanduser()))
+            path = _absolute(path)          # so the file list is that of the folder it was opened from
             if not path.exists():
                 raise FileNotFoundError(path)
             image, is_rgb, is_volume, source = self._load_image_from_path(path)
@@ -488,11 +553,12 @@ class SessionManager:
             source = None
             directory = None
             files = []
-        state.current_path = path
-        state.directory = directory
-        state.files = files
-        self._apply_image(state, image, is_rgb, is_volume, source)
-        self._maybe_auto_mask(state)
+        with self._replacing(state):
+            state.current_path = path
+            state.directory = directory
+            state.files = files
+            self._apply_image(state, image, is_rgb, is_volume, source)
+            self._maybe_auto_mask(state)
         self._store_save(state.session_id, path)   # survive server restart / --reload
 
     def build_config(
@@ -1107,58 +1173,105 @@ class SessionManager:
     def can_redo(self, state: SessionState) -> bool:
         return bool(state.redo_stack)
 
-    # ----- debounced autosave of the edited mask to disk ------------------
+    # ----- saving the edited mask to disk ----------------------------------
 
     SAVE_DEBOUNCE_SECONDS = float(_os.environ.get("OCDKIT_VIEWER_AUTOSAVE_DEBOUNCE", "1.2"))
 
     def schedule_autosave(self, state: SessionState) -> None:
-        """(Re)arm a debounce timer; the edited mask is written once edits settle.
-        Server-driven so it survives client refresh/disconnect. No source path
-        (e.g. no mask loaded from a file) → nothing to autosave."""
-        if state.mask_source_path is None:
-            return
-        try:
+        """Mark the mask as edited and (re)arm a debounce timer, so that it is written
+        once edits settle. Server-driven so it survives client refresh/disconnect."""
+        with state.lock:
+            state.mask_unsaved = True
             if state.save_timer is not None:
                 state.save_timer.cancel()
-        except Exception:
-            pass
-        t = threading.Timer(self.SAVE_DEBOUNCE_SECONDS, self._autosave_fire, args=(state.session_id,))
-        t.daemon = True
-        state.save_timer = t
-        t.start()
+            t = threading.Timer(self.SAVE_DEBOUNCE_SECONDS, self.flush_autosave, args=(state,))
+            t.daemon = True
+            state.save_timer = t
+            t.start()
 
-    def _autosave_fire(self, session_id: str) -> None:
-        with self._lock:
-            state = self._sessions.get(session_id)
-            if state is None or state.current_mask_volume is None or state.mask_source_path is None:
-                return
-            arr = state.current_mask_volume.copy()       # snapshot under lock; write outside
-            dest = self._edited_mask_path(state.mask_source_path)
-        self._write_mask_atomic(dest, arr)
+    def flush_autosave(self, state: SessionState) -> bool:
+        """Write a pending edit now. False when that failed: the edit stays pending
+        and ``state.save_error`` holds the reason."""
+        with state.save_lock:
+            if state.mask_unsaved:
+                try:
+                    self.save_edited_mask(state)
+                except Exception:
+                    return False
+            return True
 
     def save_edited_mask(self, state: SessionState) -> Optional[str]:
-        """Force an immediate save (e.g. on page unload). Returns the path written."""
-        if state.current_mask_volume is None or state.mask_source_path is None:
-            return None
-        dest = self._edited_mask_path(state.mask_source_path)
-        self._write_mask_atomic(dest, state.current_mask_volume.copy())
-        return str(dest)
+        """Write the mask to its file now, edited or not. Returns the path, or None
+        when there is nothing to save. A failure is logged, kept as
+        ``state.save_error``, and raised; the edit stays pending."""
+        with state.save_lock:
+            with state.lock:
+                if state.save_timer is not None:
+                    state.save_timer.cancel()
+                dest, source = self._mask_destination(state), state.mask_source_path
+                labels = state.current_mask_volume.copy() if dest is not None else None
+                state.mask_unsaved = False       # an edit made during the write sets it again
+            if dest is None:
+                return None
+            try:
+                self._write_mask_atomic(dest, labels, replace=source is not None)
+            except Exception as exc:
+                state.mask_unsaved = True
+                state.save_error = f"{dest.name}: {getattr(exc, 'strerror', None) or exc}"
+                logger.error("could not save the edited mask %s: %s", dest, exc)
+                raise
+            state.mask_source_path, state.save_error = source or dest, None
+            self._unwritten.pop(dest, None)
+            return str(dest)
+
+    @contextmanager
+    def _replacing(self, state: SessionState):
+        """Hold the session while its image or mask is replaced, after writing a
+        pending edit of the one it has."""
+        with state.save_lock, state.lock:
+            self._leave_mask(state)
+            yield
+
+    def _leave_mask(self, state: SessionState) -> None:
+        """Write the pending edit of a mask the session is about to drop. If that
+        fails the labels are kept, for when the volume is opened again."""
+        with state.save_lock:
+            if not self.flush_autosave(state):
+                self._unwritten[self._mask_destination(state)] = (state.current_mask_volume,
+                                                                  state.mask_source_path)
+                state.mask_unsaved = False
+
+    def flush_all(self) -> None:
+        """Write every pending edit, before the server stops."""
+        with self._lock:
+            states = list(self._sessions.values())
+        for state in states:
+            self.flush_autosave(state)
+        for dest, (labels, source) in list(self._unwritten.items()):
+            try:
+                self._write_mask_atomic(dest, labels, replace=source is not None)
+                self._unwritten.pop(dest, None)
+            except Exception as exc:
+                logger.error("could not save the edited mask %s: %s", dest, exc)
 
     @staticmethod
-    def _write_mask_atomic(dest: Path, arr: np.ndarray) -> None:
-        """Write the label volume to a temp file then atomically replace, so a
-        crash mid-write can never corrupt the saved mask."""
-        tmp = dest.with_name(dest.name + ".tmp")
-        try:
-            import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
-            tifffile.imwrite(str(tmp), arr)
-            _os.replace(tmp, dest)
-        except Exception:
+    def _write_mask_atomic(dest: Path, arr: np.ndarray, replace: bool = True) -> None:
+        """Write the label volume to a temp file of its own, then put that in place in
+        one step, so neither a crash nor a second writer can corrupt the saved mask.
+        Raises when it cannot be written, or when *dest* exists and must not be
+        replaced."""
+        import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
+        tmp = dest.with_name(f"{dest.name}.{secrets.token_hex(4)}.tmp")
+        with _WRITE_LOCKS(dest):
+            if not replace and dest.exists():
+                raise FileExistsError(errno.EEXIST, "already exists and is not this mask", str(dest))
             try:
-                if tmp.exists():
+                tifffile.imwrite(str(tmp), arr)
+                _os.replace(tmp, dest)
+            except BaseException:
+                with suppress(OSError):
                     tmp.unlink()
-            except Exception:
-                pass
+                raise
 
     def mask_slice(self, state: SessionState, z: int, axis: int = 0, kind: str = "group"):
         """Raw label bytes for mask slice ``z`` along ``axis`` →
