@@ -919,11 +919,7 @@ async function poll(){
   if(allReady){ if(!_paintedAll){ _paintedAll=true; warmPyramid(); } draw(); } else { setTimeout(poll, 100); }
 }
 // ── Figure GEOMETRY: single source of truth = the Python compute_layout served
-// at /layout?w= (mirrors this file's layout() math, parity-tested ≤1px). Fetched
-// into _G for the current container width; layout() consumes it and falls back to
-// its inline math only when the fetch is unavailable (older server / offline), so
-// the viewer can never go blank. [the inline fallback is slated for deletion once
-// real-browser validation confirms the served geometry across notebook/proxy.]
+// at /layout?w=. Fetched into _G for the current container width; layout() draws it.
 let _G=null;
 async function refreshLayoutGeom(){
   try{
