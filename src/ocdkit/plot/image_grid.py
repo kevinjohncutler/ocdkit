@@ -23,6 +23,10 @@ Each item is one of:
 * A Scene-like object with ``_rgb_linear_p3`` and/or ``.rgb``
   attributes; ``_rgb_linear_p3`` is preferred for HDR.
 
+``uint8`` images and floats in [0, 1] are shown as they are, and color floats above 1
+are HDR light. Other integer images and 2D floats outside [0, 1] are scaled to their
+own range. An alpha channel lets the page show through (HDR JPEG tiles have none).
+
 ``cmap`` / ``vmin`` / ``vmax`` map plain 2D arrays to display values the way
 ``matplotlib.imshow`` does (gray by default, each array's own range when unset);
 RGB items and Scene-like objects are passed through unchanged.
@@ -40,6 +44,7 @@ import numpy as np
 from .grid import image_grid_matplotlib
 from .figure import split_list
 from .svg import SVG
+from .text_metrics import measure_text
 from ..io.figure import SvgFigure
 
 
@@ -61,29 +66,126 @@ def _plain_title(t):
     return re.sub(r'\s*=\s*', ' = ', t)
 
 
-def _display_map(it, cmap, vmin, vmax):
+def _is_scene(x):
+    """An object that carries its image, such as a microscope scene."""
+    return any(hasattr(x, name) for name in ('rgb_path', '_rgb_linear_p3', 'rgb'))
+
+
+def _is_image(x):
+    """One image, rather than a list or a stack of images."""
+    if isinstance(x, np.ndarray):
+        return x.ndim == 2 or (x.ndim == 3 and x.shape[2] in (1, 3, 4))
+    return isinstance(x, dict) or _is_scene(x)
+
+
+def _nested_rows(x):
+    """The rows of a nested list, or None for a flat one."""
+    if not any(isinstance(row, (list, tuple)) for row in x):
+        return None
+    return [list(row) if isinstance(row, (list, tuple)) else [row] for row in x]
+
+
+def _finite_range(a):
+    """``(min, max, clean)`` over the finite pixels; ``clean`` is False if there are others."""
+    lo, hi = float(a.min()), float(a.max())
+    clean = math.isfinite(lo) and math.isfinite(hi)
+    if not clean:
+        ok = a[np.isfinite(a)]
+        lo, hi = (float(ok.min()), float(ok.max())) if ok.size else (0.0, 1.0)
+    return lo, hi, clean
+
+
+def _stretch(a, lo, hi):
+    """``a`` as floats, with ``lo`` at 0 and ``hi`` at 1 and clipped there."""
+    a = a.astype(np.float32)
+    return np.clip((a - lo) / (hi - lo if hi > lo else 1.0), 0.0, 1.0)
+
+
+def _to_uint8(x):
+    """Display values in [0, 1] as 8 bits. A pixel without a value (NaN) is black."""
+    return (np.nan_to_num(x) * 255.0 + 0.5).astype(np.uint8)
+
+
+def _display_map(a, cmap, vmin, vmax):
     """Map a plain 2D array to display RGB the way ``matplotlib.imshow`` does.
 
     Without this, a float array in [0, 1] is taken as linear light and brightened by the sRGB
     OETF, and ``vmin``/``vmax`` are ignored, so a deliberately dark image (raw intensities)
     renders like a normalized one.
     """
-    if not isinstance(it, np.ndarray):
-        return it
-    a = it[..., 0] if (it.ndim == 3 and it.shape[2] == 1) else it
-    if a.ndim != 2 or a.dtype == bool:
-        return it
-    a = a.astype(np.float32)
-    lo = float(np.nanmin(a)) if vmin is None else float(vmin)
-    hi = float(np.nanmax(a)) if vmax is None else float(vmax)
-    a = np.clip((a - lo) / (hi - lo if hi > lo else 1.0), 0.0, 1.0)
+    lo, hi, _ = _finite_range(a)
+    a = _stretch(a, lo if vmin is None else float(vmin), hi if vmax is None else float(vmax))
     if cmap is None or (isinstance(cmap, str) and cmap in ('gray', 'grey', 'Greys_r')):
         rgb = np.repeat(a[..., None], 3, axis=2)
     else:
         import matplotlib
         cm = matplotlib.colormaps[cmap] if isinstance(cmap, str) else cmap
         rgb = cm(a)[..., :3]
-    return (rgb * 255.0 + 0.5).astype(np.uint8)
+    return _to_uint8(rgb)
+
+
+def _tile_array(it, cmap=None, vmin=None, vmax=None):
+    """An array item in one of the two forms the encoders take: ``uint8`` display values, or
+    floats as linear light, where a color float above 1 is HDR.
+
+    ``uint8``, bool, color floats, and anything within [0, 1] keep their values. Other images
+    (camera frames, raw floats) would come out as solid white, so their finite range is scaled
+    to black..white; the colors of an integer color image share one range.
+    """
+    if not isinstance(it, np.ndarray) or not it.size:
+        return it
+    a = it[..., 0] if (it.ndim == 3 and it.shape[2] == 1) else it
+    if a.ndim == 2 and a.dtype != bool and any(v is not None for v in (cmap, vmin, vmax)):
+        return _display_map(a, cmap, vmin, vmax)
+    if a.dtype != np.uint8:
+        color = a if a.ndim == 2 else a[..., :3]
+        lo, hi, clean = _finite_range(color)
+        inside = lo >= -1e-6 and hi <= 1.0 + 1e-6
+        if np.issubdtype(a.dtype, np.floating) and (inside or a.ndim == 3):
+            if not clean:
+                a = np.nan_to_num(a, nan=0.0, posinf=hi, neginf=0.0)
+        else:
+            shown = _to_uint8(_stretch(color, *((0.0, 1.0) if inside else (lo, hi))))
+            if a.ndim == 3 and a.shape[2] == 4:
+                # Alpha has a scale of its own: the smallest usual one that holds it.
+                top = float(a[..., 3].max())
+                top = next((v for v in (1, 255, 65535) if top <= v), top)
+                shown = np.dstack([shown, _to_uint8(_stretch(a[..., 3], 0, top))])
+            a = shown
+    if a.ndim == 3 and a.shape[2] == 4 and a[..., 3].min() >= (255 if a.dtype == np.uint8 else 1):
+        a = a[..., :3]      # opaque everywhere, so the channel says nothing
+    return a
+
+
+def _fit_uint16(labels, palette=None):
+    """``labels`` with ids that fit the page's 16-bit matrices, and the palette for them.
+
+    A larger id would wrap around into another cell or into the background, so a mask that has
+    one is renumbered. The page colors cell ``id`` with palette row ``id % len(palette)``. The
+    palette keeps the rows in use, and each new id lands on the color of the old one. Past
+    65535 cells some ids are used twice, but no cell is lost.
+    """
+    labels = np.asarray(labels)
+    if int(labels.max(initial=0)) <= 65535:
+        return labels, palette
+    import fastremap
+    dense, new = fastremap.renumber(labels, in_place=False)
+    new.pop(0, None)        # the background stays 0
+    explicit = palette is not None and not isinstance(palette, str)
+    n = len(palette) if explicit else 1
+    rows, row = np.unique([int(i) % n for i in new], return_inverse=True)
+    rows = rows[:65535]     # a page has no ids for more colors than this
+    n = len(rows)
+    row = row % n
+    # The k-th cell of a color gets the k-th multiple of ``n`` plus the row of that color,
+    # as far as that fits. Row 0 starts at the first multiple, because id 0 is the background.
+    order = np.argsort(row, kind='stable')
+    k = np.empty_like(row)
+    k[order] = np.arange(len(row)) - np.searchsorted(row[order], row[order])
+    ids = np.zeros(max(new.values()) + 1, np.uint16)
+    first = (row == 0).astype(np.int64)
+    ids[list(new.values())] = row + n * (first + k % ((65535 - row) // n + 1 - first))
+    return ids[dense], (np.asarray(palette)[rows] if explicit else palette)
 
 
 def _srgb_oetf(x):
@@ -100,9 +202,11 @@ class _RawF16Source:
     into an ``rgba16float`` texture; the shader then skips ``eotf`` because the data
     is already linear-light. Zero encode (vs ~280-820ms PNG) and full HDR precision
     (no 8-bit boost-banding). Bytes = an 8-byte header ``struct('<II', w, h)`` then
-    ``w*h*4`` float16 (RGBA, alpha=1). For a Scene it resolves linear-P3 lazily; for
-    an ndarray it uses it directly. ``downsample`` decimates (``arr[::ds,::ds]``,
-    ~free) for the progressive low-res tier that paints before the full-res lands."""
+    ``w*h*4`` float16 (RGBA, premultiplied: the page averages neighboring pixels, and the
+    color stored under a transparent one must not count; alpha=1 for RGB). For a Scene it
+    resolves linear-P3 lazily; for an ndarray it uses it directly. ``downsample`` decimates
+    (``arr[::ds,::ds]``, ~free) for the progressive low-res tier that paints before the
+    full-res lands."""
     content_type = 'application/octet-stream'
 
     def __init__(self, it, downsample=1):
@@ -135,7 +239,11 @@ class _RawF16Source:
                     a = a[::self._ds, ::self._ds]
                 h, w = a.shape[:2]
                 rgb = np.clip(a[..., :3], 0.0, None)
-                rgba = np.dstack([rgb, np.ones((h, w), np.float32)]).astype(np.float16)
+                alpha = np.ones((h, w, 1), np.float32)
+                if a.shape[2] == 4:
+                    alpha = np.clip(a[..., 3:], 0.0, 1.0)
+                    rgb = rgb * alpha
+                rgba = np.dstack([rgb, alpha]).astype(np.float16)
                 self._bytes = (struct.pack('<II', int(w), int(h))
                                + np.ascontiguousarray(rgba).tobytes())
         return self._bytes
@@ -226,7 +334,8 @@ def image_grid(
     # scaled to [vmin, vmax] (default: the array's own range) and shown through ``cmap``
     # (default gray), as display values rather than linear light. RGB items are untouched.
     cmap=None, vmin=None, vmax=None,
-    # titles above the first row / left of the first column (both backends)
+    # titles above the first row / left of the first column (both backends); a line break
+    # in a title starts a new line
     column_titles=None, row_titles=None,
     # Equal-height cells (aspect kept), like a matplotlib grid, when source heights differ.
     # ``False`` lays cells out at native pixel size, so small images get small cells.
@@ -236,7 +345,18 @@ def image_grid(
     # mpl-backend passthrough
     **mpl_kwargs,
 ):
-    """Image grid with auto-selected SVG (default) or matplotlib backend."""
+    """Image grid with auto-selected SVG (default) or matplotlib backend.
+
+    ``items`` is one image, a list of images, or a list of rows. A flat list is cut into rows
+    of ``ncol`` images (default 5). Nested rows stay as given unless ``ncol`` asks for another
+    number of columns than the longest row has. ``None`` leaves a cell empty, and so does the
+    end of a short row. ``plot_labels`` has the shape of ``items`` or names the images in order.
+    """
+    if backend not in ('svg', 'matplotlib'):
+        raise ValueError(f"backend must be 'svg' or 'matplotlib', got {backend!r}")
+    if backend == 'svg' and mpl_kwargs:
+        raise TypeError(f"image_grid: the SVG backend has no option {', '.join(map(repr, mpl_kwargs))}"
+                        " (options for matplotlib need backend='matplotlib')")
 
     # Resolve the fixed-shade sentinels up front. ``'auto'`` is handled
     # per-cell in the label-emission loop because it needs to sample each
@@ -250,37 +370,31 @@ def image_grid(
         # to the CSS-theme path.
         outline_color = 'currentColor'
 
-    # ── normalize input shape (flat list vs nested list) ────────────────
+    # ── normalize input shape (one image, flat list, or nested rows) ────
     _mpl_display_kw = {k: v for k, v in (('cmap', cmap), ('vmin', vmin), ('vmax', vmax)) if v is not None}
-    items = list(items)
-    if items and isinstance(items[0], (list, tuple)):
-        inferred_ncol = max(len(row) for row in items)
-        items = [x for row in items for x in row]
-        if ncol is None:
-            ncol = inferred_ncol
-    if ncol is None:
-        ncol = 5
-    if backend != 'matplotlib':
-        if _mpl_display_kw:
-            items = [_display_map(it, cmap, vmin, vmax) for it in items]
-        if plot_labels is None and (column_titles is not None or row_titles is not None):
-            # SVG has per-cell labels only: column titles label the first row, row titles the
-            # first column (joined when a cell gets both).
-            plot_labels = []
-            for i in range(len(items)):
-                r, c = divmod(i, ncol)
-                parts = []
-                if column_titles is not None and r == 0 and c < len(column_titles):
-                    parts.append(_plain_title(column_titles[c]))
-                if row_titles is not None and c == 0 and r < len(row_titles):
-                    parts.append(_plain_title(row_titles[r]))
-                plot_labels.append(' / '.join(parts) if parts else None)
-
-    # plot_labels can mirror the nested shape; flatten the same way.
-    if plot_labels is not None:
-        plot_labels = list(plot_labels)
-        if plot_labels and isinstance(plot_labels[0], (list, tuple)):
-            plot_labels = [x for row in plot_labels for x in row]
+    items = [items] if _is_image(items) else list(items)
+    plot_labels = [] if plot_labels is None else list(plot_labels)
+    rows, label_rows = _nested_rows(items), _nested_rows(plot_labels)
+    longest = max(map(len, rows)) if rows else 5
+    nested = rows is not None and ncol in (None, longest)
+    ncol = ncol or longest
+    if not nested:
+        rows = split_list(items if rows is None else [x for row in rows for x in row], ncol)
+    if not (nested and label_rows):
+        # Labels in one list go to the cells in the order given.
+        deal = iter(plot_labels if label_rows is None else [x for row in label_rows for x in row])
+        label_rows = [[next(deal, None) for _ in row] for row in rows]
+    if nested:
+        rows = [row + [None] * (ncol - len(row)) for row in rows]
+    cell_labels = {(r, c): label for r, row in enumerate(label_rows)
+                   for c, label in enumerate(row) if label is not None}
+    # Everything below works on the images alone; ``cells`` has the (row, column) of each.
+    cells = [(r, c) for r, row in enumerate(rows) for c, it in enumerate(row) if it is not None]
+    items = [rows[r][c] for r, c in cells]
+    if not items:
+        raise ValueError("image_grid: items is empty")
+    if backend == 'svg':
+        items = [_tile_array(it, cmap, vmin, vmax) for it in items]
 
     # ── layered tiles: ``{'base': <img>, 'overlay': <RGBA uint8>}`` ──────
     # A dict item is a two-layer cell. The overlay (a pre-rasterized RGBA
@@ -335,13 +449,15 @@ def image_grid(
                                        and pal_opt in ('ncolor', 'sinebow')):
                     from .ncolor import ncolor_labels_and_palette
                     _ck = id(it['labels'])   # same array in >1 tile → relabel once
-                    if _ck in _ncolor_cache:
-                        lbl, pal_opt = _ncolor_cache[_ck]
-                    else:
-                        lbl, pal_opt = ncolor_labels_and_palette(inst)
-                        _ncolor_cache[_ck] = (lbl, pal_opt)
-                elif isinstance(pal_opt, str) and pal_opt == 'raw':
-                    pal_opt = 'sinebow'   # shader procedural sinebow on raw ids
+                    if _ck not in _ncolor_cache:
+                        _ncolor_cache[_ck] = (*ncolor_labels_and_palette(inst),
+                                              _fit_uint16(inst)[0])
+                    lbl, pal_opt, inst = _ncolor_cache[_ck]
+                else:
+                    if isinstance(pal_opt, str) and pal_opt == 'raw':
+                        pal_opt = 'sinebow'   # shader procedural sinebow on raw ids
+                    lbl, pal_opt = _fit_uint16(inst, pal_opt)
+                    inst = lbl
                 label_tiles[i] = {
                     'labels': lbl,        # color/group ids (palette lookup)
                     'instances': inst,    # original ids (hover/picking + outlines)
@@ -379,16 +495,14 @@ def image_grid(
                 # (kept for layout; the label tile just won't emit the image).
                 _base = it.get('image')
                 if _base is not None:
-                    _base = np.asarray(_base)
+                    _base = _tile_array(np.asarray(_base))
                     if _base.ndim == 2:
                         _base = np.repeat(_base[..., None], 3, axis=2)
-                    elif _base.ndim == 3 and _base.shape[2] == 1:
-                        _base = np.repeat(_base, 3, axis=2)
                     base_items.append(_base)
                 else:
                     base_items.append(np.zeros(lbl.shape[:2] + (3,), np.uint8))
             elif isinstance(it, dict) and 'base' in it:
-                base = np.asarray(it['base'])
+                base = _tile_array(np.asarray(it['base']))
                 ov = it.get('overlay')
                 if ov is not None:
                     base = _composite_overlay(base, np.asarray(ov))
@@ -399,24 +513,23 @@ def image_grid(
         items = base_items
 
     if backend == 'matplotlib':
-        # Re-split for the legacy nested-list API.
-        images = split_list(_to_array_only(items, dx=dx), ncol)
-        labels = (split_list(list(plot_labels), ncol)
-                  if plot_labels is not None else None)
+        for (r, c), image in zip(cells, _to_array_only(items, dx=dx)):
+            rows[r][c] = image
         # The SVG-only sentinels (``'auto'``, ``'currentColor'``) have no
         # matplotlib equivalent. Map them to a neutral gray so the legacy
         # backend renders cleanly; pinned ``'light'`` / ``'dark'`` were
         # already resolved to literals above.
-        mpl_fontcolor = (
-            '#808080' if fontcolor in ('auto', 'currentColor') else fontcolor
-        )
+        def _mpl_color(c):
+            return '#808080' if isinstance(c, str) and c in (*_ADAPTIVE_TEXT, 'currentColor') else c
         result = image_grid_matplotlib(
-            images,
+            rows,
             column_titles=column_titles, row_titles=row_titles,
             **_mpl_display_kw,
-            plot_labels=labels,
+            plot_labels=label_rows if cell_labels else None,
             figsize=figsize if figsize is not None else ncol,
-            fontsize=fontsize, fontcolor=mpl_fontcolor, lpos=lpos,
+            fontsize=fontsize, fontcolor=_mpl_color(fontcolor), lpos=lpos,
+            outline=outline, outline_color=_mpl_color(outline_color), outline_width=outline_width,
+            facecolor=facecolor,
             dpi=dpi if dpi is not None else 300,
             **mpl_kwargs,
         )
@@ -441,12 +554,6 @@ def image_grid(
             return None
         return result
 
-    if backend != 'svg':
-        raise ValueError(f"backend must be 'svg' or 'matplotlib', got {backend!r}")
-
-    if not items:
-        raise ValueError("image_grid: items is empty")
-
     if target_tile_px is None:
         from . import _config
         target_tile_px = _config.target_tile_px
@@ -464,9 +571,7 @@ def image_grid(
     # Scoped to the MIX so an all-scene grid keeps the fast embedded-thumb path.
     _has_float_arr = any(isinstance(it, np.ndarray)
                          and np.issubdtype(it.dtype, np.floating) for it in items)
-    _has_scene = any((not isinstance(it, np.ndarray))
-                     and (hasattr(it, 'rgb_path') or hasattr(it, '_rgb_linear_p3')
-                          or hasattr(it, 'rgb')) for it in items)
+    _has_scene = any(not isinstance(it, np.ndarray) and _is_scene(it) for it in items)
     _hdr_unify = bool(hdr_nearest and _has_float_arr and _has_scene)
 
     arrays, auto_fmt, cell_fmts = _resolve_items(items, dx=dx,
@@ -528,30 +633,53 @@ def image_grid(
     # thumb raster (250² etc); the browser nearest-neighbor-upscales by
     # an integer factor. Saves the Python upscale cost completely.
 
-    nrow = math.ceil(len(items) / ncol)
-    # Row height = tallest source in that row (for non-uniform grids).
-    row_heights = [
-        max(cell_h_pxs[r * ncol:(r + 1) * ncol], default=0)
-        for r in range(nrow)
-    ]
+    nrow = len(rows)
+    src_cell_h = max(cell_h_pxs)
+    # Row height = tallest source in that row (for non-uniform grids). An empty cell is as wide
+    # as the widest image of its column. A row or column without images gets the largest size.
+    row_heights, col_widths = [0] * nrow, [0] * ncol
+    for (r, c), h, w in zip(cells, cell_h_pxs, cell_w_pxs):
+        row_heights[r] = max(row_heights[r], h)
+        col_widths[c] = max(col_widths[c], w)
+    row_heights = [h or src_cell_h for h in row_heights]
+    cell_widths = [[w or max(cell_w_pxs) for w in col_widths[:len(row)]] for row in rows]
+    for (r, c), w in zip(cells, cell_w_pxs):
+        cell_widths[r][c] = w
     # Display sizing decision: target_tile_px is the on-screen height
     # we want a typical (max-height) cell to occupy in CSS pixels at
     # the SVG's default rendering size. Everything else scales off
     # that. ``figsize`` overrides by stating an absolute CSS width.
-    src_cell_h = max(cell_h_pxs) if cell_h_pxs else 1
     effective_dpi = float(dpi if dpi is not None else 96)
     # source-pixel units per CSS pixel (= the inverse display scale).
     vb_per_css = src_cell_h / float(target_tile_px)
     gap_vb = gap_px * vb_per_css
     margin_vb = margin_px * vb_per_css
-    # Recompute row widths now that gap_vb is known.
-    row_widths = [
-        sum(cell_w_pxs[r * ncol:(r + 1) * ncol]) +
-        gap_vb * (min(ncol, len(items) - r * ncol) - 1)
-        for r in range(nrow)
-    ]
-    canvas_w_vb = max(row_widths) + 2 * margin_vb
-    canvas_h_vb = sum(row_heights) + (nrow - 1) * gap_vb + 2 * margin_vb
+    # Font / outline are SPECIFIED as matplotlib-style points but RENDERED
+    # in viewBox units. Points → CSS pixels via dpi/72; CSS px → viewBox
+    # via vb_per_css.
+    fontsize_uu = fontsize * effective_dpi / 72.0 * vb_per_css
+    outline_width_uu = outline_width * effective_dpi / 72.0 * vb_per_css
+
+    # The titles get a margin of their own, so cell labels can be shown as well and an empty
+    # cell can have a title too. Text is measured at a size where rounding does not matter.
+    def _title_lines(titles, n):
+        return [(_plain_title(t) or '').splitlines()
+                for t in ([] if titles is None else list(titles)[:n])]
+    col_titles = _title_lines(column_titles, len(rows[0]))
+    side_titles = _title_lines(row_titles, nrow)
+    title_line_uu, title_pad_uu = 1.2 * fontsize_uu, 0.4 * fontsize_uu
+    title_top = max((len(t) * title_line_uu + title_pad_uu for t in col_titles if t), default=0.0)
+    title_left = max((measure_text(line, 100)[0] / 100 * fontsize_uu + title_pad_uu
+                      for t in side_titles for line in t), default=0.0)
+
+    # Labels above the images need room over every row.
+    label_above = lpos == 'above_middle' and bool(cell_labels)
+    label_rise_uu = _LABEL_PAD + title_line_uu if label_above else 0.0
+
+    row_widths = [sum(widths) + gap_vb * (len(widths) - 1) for widths in cell_widths]
+    canvas_w_vb = max(row_widths) + 2 * margin_vb + title_left
+    canvas_h_vb = (sum(row_heights) + (nrow - 1) * gap_vb + 2 * margin_vb
+                   + title_top + nrow * label_rise_uu)
 
     # Outer SVG CSS size: prefer figsize × dpi, else use target_tile_px
     # per cell as the implied CSS scale.
@@ -562,12 +690,6 @@ def image_grid(
     else:
         svg_w_css = int(round(canvas_w_vb / vb_per_css))
         svg_h_css = int(round(canvas_h_vb / vb_per_css))
-
-    # Font / outline are SPECIFIED as matplotlib-style points but RENDERED
-    # in viewBox units. Points → CSS pixels via dpi/72; CSS px → viewBox
-    # via vb_per_css.
-    fontsize_uu = fontsize * effective_dpi / 72.0 * vb_per_css
-    outline_width_uu = outline_width * effective_dpi / 72.0 * vb_per_css
 
     data_attrs = {"ncol": str(ncol)}
     if popup_viewer:
@@ -742,11 +864,7 @@ def image_grid(
             u = _mat_src_cache.get(key)
             if u is not None:
                 return u
-            a = np.asarray(arr)
-            if int(a.max(initial=0)) > 65535:   # uint16 wire: renumber if overflow
-                import fastremap
-                a = fastremap.renumber(a, in_place=False)[0]
-            raw = np.ascontiguousarray(a.astype('<u2')).tobytes()
+            raw = np.ascontiguousarray(np.asarray(arr).astype('<u2')).tobytes()
             name = f'{tag}{len(_mat_src_cache)}'
             attach(_tsid, name, raw, headers=_IMMUTABLE_HDRS,
                    media='application/octet-stream')
@@ -791,7 +909,10 @@ def image_grid(
         # here; the shader eotf's it back to linear before the headroom boost.
         _enc_arr = arrays[idx]
         if cell_hdr[idx]:
-            _enc_arr = _srgb_oetf(np.clip(_enc_arr, 0.0, 1.0))
+            _lin = np.clip(_enc_arr, 0.0, 1.0)
+            _enc_arr = _srgb_oetf(_lin)
+            if _lin.ndim == 3 and _lin.shape[2] == 4:
+                _enc_arr[..., 3] = _lin[..., 3]   # alpha is coverage, not light
         url = _encode_thumb_url(_enc_arr, fmt, sdr_white_nits)
         if not isinstance(it, np.ndarray):
             try:
@@ -851,10 +972,18 @@ def image_grid(
     # Pre-compute each row's vertical offset (cumulative row heights +
     # gaps) since rows can vary in height for non-uniform grids.
     row_y_offsets = []
-    y_cursor = margin_vb
+    y_cursor = margin_vb + title_top + label_rise_uu
     for r in range(nrow):
         row_y_offsets.append(y_cursor)
-        y_cursor += row_heights[r] + gap_vb
+        y_cursor += row_heights[r] + gap_vb + label_rise_uu
+
+    def _cell_x(r, c):
+        return margin_vb + title_left + sum(cell_widths[r][:c]) + gap_vb * c
+
+    def _background_text(text, x, y, anchor, baseline):
+        """Text that stands beside the images, on the figure background."""
+        svg.text(x, y, text, fill=_background_text_color(fontcolor, facecolor), size=fontsize_uu,
+                 anchor=anchor, baseline=baseline, class_='fig-figure-text')
 
     # Pre-build the seg-polygon SVG overlay string. Pasted verbatim
     # into every linked cell so the same vector outlines pan/zoom with
@@ -907,10 +1036,15 @@ def image_grid(
         auto_upgrade = (_n_hires <= 16) or (_n_encode_hires == 0)
 
     for i, arr in enumerate(arrays):
-        r, c = divmod(i, ncol)
-        x = margin_vb + sum(cell_w_pxs[r * ncol:r * ncol + c]) + gap_vb * c
+        r, c = cells[i]
+        x = _cell_x(r, c)
         y = row_y_offsets[r]
         w, h = cell_w_pxs[i], cell_h_pxs[i]
+        label = cell_labels.pop((r, c), None)
+        # The zoom view steps through the tiles with the arrow keys, by their place in the
+        # grid. That is the index of the tile, unless empty cells come before it.
+        place = r * ncol + c
+        place_attr = f' data-cell="{place}"' if place != i else ''
         hires_attr = (f' data-hires-href="{hires_urls[i]}"'
                       if hires_urls[i] else '')
         # data-hdr raw path: the decimated raw-f16 disp tier (progressive first paint).
@@ -924,9 +1058,11 @@ def image_grid(
         # can always show the cheap thumb first (instant feedback),
         # then chain the hi-res load for a visible upgrade.
         thumb_attr = f' data-thumb-href="{urls[i]}"'
+        # The zoom view puts a backdrop behind an image with transparent pixels.
+        alpha_attr = ' data-see-through="1"' if arr.shape[2:] == (4,) else ''
         svg.add(
             f'<g class="fig-tile" data-bbox="{x:.2f} {y:.2f} {w:.2f} {h:.2f}"'
-            f'{thumb_attr}{hires_attr}{raw_disp_attr}{upgrade_attr}>'
+            f'{thumb_attr}{hires_attr}{raw_disp_attr}{upgrade_attr}{alpha_attr}{place_attr}>'
         )
         if label_tiles[i] is not None:
             # Behind the (transparent) GPU label canvas:
@@ -966,10 +1102,8 @@ def image_grid(
             # as a normal SVG <text> AFTER the foreignObject (below) so it
             # paints on top; SVG text lays out where an HTML <div> inside the
             # foreignObject would collapse to zero size.
-            lt_title = (plot_labels[i]
-                        if plot_labels and i < len(plot_labels) else None)
             svg.add(_label_tile_svg(label_tiles[i], x, y, w, h,
-                                    title=lt_title, fontsize_uu=fontsize_uu,
+                                    title=label, fontsize_uu=fontsize_uu,
                                     lpos=lpos))
         elif link_axes:
             # Converge on the canonical linked-cell emitter (shared with the
@@ -989,9 +1123,7 @@ def image_grid(
                 'roi_str': f'{roi_x:.4f} {roi_y:.4f} {roi_w:.4f} {roi_h:.4f}',
                 'tile_urls': [img_href],
             }
-            _ti = _NS(x0=x, y0=y, x1=x + w, y1=y + h,
-                      label=(plot_labels[i] if plot_labels and i < len(plot_labels) else ''),
-                      has_content=True)
+            _ti = _NS(x0=x, y0=y, x1=x + w, y1=y + h, label=label or '', has_content=True)
             _emit_linked_cell(
                 svg, 0, _ti, _lc, 0,
                 False, 'outline', 0,
@@ -1072,8 +1204,9 @@ def image_grid(
             svg.rect(x, y, w, h,
                      fill='none', stroke=outline_color,
                      stroke_width=outline_width_uu)
-        label = (plot_labels[i]
-                 if plot_labels and i < len(plot_labels) else None)
+        if label and label_above:
+            _background_text(str(label), *_label_position(x, y, w, h, lpos))
+            label = None
         if label and label_tiles[i] is not None and not label_tiles[i].get('has_base'):
             # No-base segmentation tile sits on a SOLID ``Canvas`` (page-bg)
             # backdrop (added behind the canvas above). The title uses
@@ -1099,7 +1232,7 @@ def image_grid(
         # div would collapse to zero size; see _label_tile_svg).
         if label:
             tx, ty, anchor, baseline = _label_position(x, y, w, h, lpos)
-            if fontcolor in ('auto', 'auto-cell', 'auto-letter'):
+            if fontcolor in _ADAPTIVE_TEXT:
                 # Two adaptive modes — both pick from local 90th-percentile
                 # luminance so a few outlier pixels under the label don't
                 # blend a light fill into a bright spot:
@@ -1157,13 +1290,13 @@ def image_grid(
                         arr, lpos, fontsize_uu, w, h, len(label_str),
                         hdr_white_nits=None,
                     )
-                    sdr_pick = _DARK_TEXT if sdr_lum > 0.5 else _LIGHT_TEXT
+                    sdr_pick = _text_pick(sdr_lum)
                     if is_hdr_cell:
                         hdr_lum = _label_region_luminance(
                             arr, lpos, fontsize_uu, w, h, len(label_str),
                             hdr_white_nits=sdr_white_nits,
                         )
-                        hdr_pick = _DARK_TEXT if hdr_lum > 0.5 else _LIGHT_TEXT
+                        hdr_pick = _text_pick(hdr_lum)
                     else:
                         hdr_pick = sdr_pick
                     style_attr = f'--ocd-tt-hdr:{hdr_pick};--ocd-tt-sdr:{sdr_pick}'
@@ -1183,6 +1316,22 @@ def image_grid(
                          class_='fig-figure-text')
         svg.add('</g>')
 
+    for c, lines in enumerate(col_titles):
+        x = _cell_x(0, c) + cell_widths[0][c] / 2
+        y = margin_vb + title_top - title_pad_uu
+        for k, line in enumerate(reversed(lines)):
+            _background_text(line, x, y - k * title_line_uu, 'middle', 'alphabetic')
+    for r, lines in enumerate(side_titles):
+        x = margin_vb + title_left - title_pad_uu
+        y = row_y_offsets[r] + row_heights[r] / 2 - (len(lines) - 1) / 2 * title_line_uu
+        for k, line in enumerate(lines):
+            _background_text(line, x, y + k * title_line_uu, 'end', 'middle')
+    # Labels of the images were taken out above, so these belong to empty cells.
+    for (r, c), label in cell_labels.items():
+        if label and r < nrow and c < len(cell_widths[r]):
+            _background_text(str(label), *_label_position(
+                _cell_x(r, c), row_y_offsets[r], cell_widths[r][c], row_heights[r], lpos))
+
     return SvgFigure(svg.finalize())
 
 
@@ -1196,6 +1345,35 @@ def image_grid(
 # strongest contrast against any background.
 _DARK_TEXT = '#000000'
 _LIGHT_TEXT = '#ffffff'
+# Where the page shows through the image, the page's own text color is the one that reads.
+_PAGE_TEXT = 'currentColor'
+# Distance of a label from the edge of its image, in source pixels.
+_LABEL_PAD = 3.0
+# Values of ``fontcolor`` that pick one of these by what the text stands on.
+_ADAPTIVE_TEXT = ('auto', 'auto-cell', 'auto-letter')
+
+
+def _see_through(region):
+    """True where an image region lets more of the page through than it covers."""
+    if region.ndim != 3 or region.shape[2] != 4:
+        return False
+    return region[..., 3].mean() < (127.5 if region.dtype == np.uint8 else 0.5)
+
+
+def _text_pick(luminance):
+    """Text color for a luminance from :func:`_label_region_luminance`."""
+    if luminance is None:
+        return _PAGE_TEXT
+    return _DARK_TEXT if luminance > 0.5 else _LIGHT_TEXT
+
+
+def _background_text_color(fontcolor, facecolor):
+    """Color for text beside the images: on ``facecolor``, or on the page without one."""
+    if fontcolor not in _ADAPTIVE_TEXT:
+        return fontcolor
+    from matplotlib.colors import is_color_like, to_rgba
+    r, g, b, a = to_rgba(facecolor) if is_color_like(facecolor) else (0, 0, 0, 0)
+    return _text_pick(0.2126 * r + 0.7152 * g + 0.0722 * b if a else None)
 
 
 def _label_region_luminance(arr, lpos, fontsize_uu, w_vb, h_vb, label_len,
@@ -1229,7 +1407,8 @@ def _label_region_luminance(arr, lpos, fontsize_uu, w_vb, h_vb, label_len,
 
     Returns ``0.5`` (neutral) when sampling is not possible — placeholder
     arrays from ``Source`` items, empty regions, or label positions that
-    sit outside the image (``'above_middle'``).
+    sit outside the image (``'above_middle'``). Returns ``None`` where the
+    image is mostly transparent, so the label sits on the page.
     """
     if arr is None or arr.size == 0:
         return 0.5
@@ -1242,7 +1421,7 @@ def _label_region_luminance(arr, lpos, fontsize_uu, w_vb, h_vb, label_len,
     # blow past the cell edges and skew the sample.
     label_w_vb = min(0.6 * fontsize_uu * max(label_len, 1), w_vb)
     label_h_vb = fontsize_uu * 1.2
-    pad = 3.0  # mirrors ``_label_position``
+    pad = _LABEL_PAD
 
     if lpos == 'top_middle':
         x0_vb = (w_vb - label_w_vb) / 2
@@ -1269,6 +1448,8 @@ def _label_region_luminance(arr, lpos, fontsize_uu, w_vb, h_vb, label_len,
         return 0.5
 
     region = arr[y0_px:y1_px, x0_px:x1_px]
+    if _see_through(region):
+        return None
     if region.ndim == 3:
         rgb = region[..., :3].astype(np.float32, copy=False)
         if region.dtype == np.uint8:
@@ -1324,7 +1505,7 @@ def _per_letter_picks(arr, lpos, fontsize_uu, w_vb, h_vb, label_text,
 
     label_w_vb = min(0.6 * fontsize_uu * n, w_vb)
     label_h_vb = fontsize_uu * 1.2
-    pad = 3.0
+    pad = _LABEL_PAD
     if lpos == 'top_middle':
         x0_vb = (w_vb - label_w_vb) / 2
         y0_vb = pad
@@ -1362,6 +1543,9 @@ def _per_letter_picks(arr, lpos, fontsize_uu, w_vb, h_vb, label_text,
             picks.append(fallback)
             continue
         region = arr[y0_px:y1_px, x0_px:x1_px]
+        if _see_through(region):
+            picks.append((_PAGE_TEXT, _PAGE_TEXT))
+            continue
         if region.ndim == 3:
             rgb = region[..., :3].astype(np.float32, copy=False)
             if region.dtype == np.uint8:
@@ -1522,8 +1706,7 @@ def _label_tile_svg(lt, x, y, w, h, title=None, fontsize_uu=0.0, lpos='top_middl
 
     # Instance ids for hover/picking. Only shipped when they differ from the
     # color ids (i.e. ncolor relabel happened); otherwise the color ids
-    # double as instances on the GPU side, saving the extra payload. Clamp
-    # to 16-bit (renumber if a crop somehow exceeds 65535 cells).
+    # double as instances on the GPU side, saving the extra payload.
     inst_attr = ''
     _inst_src = lt.get('instances_src')
     inst = lt.get('instances')
@@ -1533,9 +1716,6 @@ def _label_tile_svg(lt, x, y, w, h, title=None, fontsize_uu=0.0, lpos='top_middl
         # Inline path (streamed labels never carry inline instances).
         inst = np.asarray(inst)
         if not np.array_equal(inst, labels):
-            if int(inst.max(initial=0)) > 65535:
-                import fastremap
-                inst = fastremap.renumber(inst, in_place=False)[0]
             inst_b64 = base64.b64encode(
                 np.ascontiguousarray(inst.astype('<u2')).tobytes()).decode('ascii')
             inst_attr = f' data-instances="{inst_b64}"'
@@ -1646,26 +1826,12 @@ def _encode_thumb_url(arr, raster_format, sdr_white_nits):
         return ("data:image/jpeg;base64,"
                 + base64.b64encode(thumb_bytes).decode('ascii'))
 
-    if raster_format == 'png':
-        # Lossless SDR tile (segmentation / outline overlay) in a mixed
-        # HDR grid. No gain map → no HDR boost → identical brightness to
-        # the matching PNG hi-res (no hover-dim), and bit-exact discrete
-        # colors / thin lines (no JPEG ringing). Tiny on flat content.
-        import base64
-        import imagecodecs
-        a = arr if (hasattr(arr, 'dtype') and arr.dtype == np.uint8) \
-            else (np.clip(arr, 0.0, 1.0) * 255).astype(np.uint8)
-        if a.ndim == 3 and a.shape[2] == 4:
-            a = a[..., :3]
-        png = imagecodecs.png_encode(np.ascontiguousarray(a))
-        return "data:image/png;base64," + base64.b64encode(png).decode('ascii')
-
     from .svg import (jxl_data_url, uhdr_data_url, _p3_linear_to_pq_uint16,
                       _linear_p3_to_uint8_srgb_peaknorm,
                       _srgb_uint8_to_p3_linear)
-    import opencodecs
 
     if raster_format == 'jxl-hdr-pq':
+        import opencodecs
         arr_pq = _p3_linear_to_pq_uint16(arr, sdr_white_nits=sdr_white_nits)
         p3_pq = opencodecs.ColorSpec(
             primaries=11, transfer=16, white_point=1,
@@ -1681,6 +1847,8 @@ def _encode_thumb_url(arr, raster_format, sdr_white_nits):
         # ``uhdr-lossless`` is a baked layered tile: the SDR base is
         # encoded losslessly so the composited outline stays bit-exact
         # while the gain map still lifts it to HDR brightness.
+        if arr.ndim == 2:
+            arr = np.repeat(arr[..., None], 3, axis=2)
         if hasattr(arr, 'dtype') and np.issubdtype(arr.dtype, np.floating):
             hdr = arr
         else:
@@ -1696,15 +1864,16 @@ def _encode_thumb_url(arr, raster_format, sdr_white_nits):
             sdr_u8 = _linear_p3_to_uint8_srgb_peaknorm(hdr)
         return uhdr_data_url(hdr, sdr_u8, sdr_white_nits=sdr_white_nits,
                              lossless=(raster_format == 'uhdr-lossless'))
-    # Fallback (unrecognized format): lossless PNG. Universally decodable
-    # — we don't emit untagged JXL, which Chrome/Electron won't render
-    # without the experimental flag.
+    # Lossless SDR tile (segmentation / outline overlay) in a mixed
+    # HDR grid. No gain map → no HDR boost → identical brightness to
+    # the matching PNG hi-res (no hover-dim), and bit-exact discrete
+    # colors / thin lines (no JPEG ringing). Tiny on flat content.
+    # Also the fallback for an unrecognized format: PNG decodes
+    # everywhere, untagged JXL does not in Chrome/Electron.
     import base64
     import imagecodecs
     a = arr if (hasattr(arr, 'dtype') and arr.dtype == np.uint8) \
         else (np.clip(arr, 0.0, 1.0) * 255).astype(np.uint8)
-    if a.ndim == 3 and a.shape[2] == 4:
-        a = a[..., :3]
     png = imagecodecs.png_encode(np.ascontiguousarray(a))
     return "data:image/png;base64," + base64.b64encode(png).decode('ascii')
 
@@ -1878,7 +2047,8 @@ def _to_array_only(items, *, dx):
     out = []
     for it in items:
         if isinstance(it, np.ndarray):
-            arr = it
+            # (``imshow`` scales a 2D array itself, but only clips a color one)
+            arr = _tile_array(it) if it.ndim == 3 else it
         elif hasattr(it, 'rgb'):
             arr = np.asarray(it.rgb)
         else:
@@ -1933,10 +2103,16 @@ def _resize_nearest(arr, dst_h, dst_w):
         if arr.ndim == 2:
             return arr.reshape(dst_h, fy, dst_w, fx).mean(axis=(1, 3)).astype(arr.dtype, copy=False)
         c = arr.shape[2]
-        return (
-            arr.reshape(dst_h, fy, dst_w, fx, c).mean(axis=(1, 3))
-            .astype(arr.dtype, copy=False)
-        )
+        blocks = arr.reshape(dst_h, fy, dst_w, fx, c)
+        out = blocks.mean(axis=(1, 3))
+        if c == 4:
+            # Weight the colors by alpha: what is stored under a transparent
+            # pixel (usually black) must not darken its visible neighbors.
+            alpha = blocks[..., 3:].astype(np.float32)
+            weight = alpha.sum(axis=(1, 3))
+            out[..., :3] = ((blocks[..., :3] * alpha).sum(axis=(1, 3))
+                            / np.where(weight > 0, weight, 1))
+        return out.astype(arr.dtype, copy=False)
 
     # Centered nearest-neighbor: sample the source pixel whose CENTER
     # is closest to each output pixel's center. ``+ 0.5`` shifts to bin
@@ -1951,7 +2127,7 @@ def _resize_nearest(arr, dst_h, dst_w):
 
 
 def _label_position(x, y, w, h, lpos):
-    pad = 3.0
+    pad = _LABEL_PAD
     if lpos == 'top_middle':
         return x + w / 2, y + pad, 'middle', 'hanging'
     if lpos == 'top_left':

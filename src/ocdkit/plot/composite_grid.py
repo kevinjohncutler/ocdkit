@@ -37,6 +37,7 @@ from typing import Sequence
 
 import matplotlib.pyplot as plt
 
+from .image_grid import _finite_range
 from .imports import *
 
 
@@ -147,7 +148,7 @@ def _tile_to_rgba(tile, *, cmap, vmin, vmax, gamma):
             arr = arr.astype(np.float32) / 255.0
         else:
             arr = arr.astype(np.float32, copy=False)
-            if arr.size and float(arr.max()) > 1.0001:
+            if arr.size and _finite_range(arr)[1] > 1.0001:
                 arr = arr / 255.0
         if arr.shape[-1] == 3:
             out = np.empty((*arr.shape[:2], 4), dtype=np.float32)
@@ -292,9 +293,10 @@ def build_grid_layout(
     composite = np.zeros((H, W, 4), dtype=np.float32)
 
     if vmax is None:
-        finite_2d = [t for sr in sub_rows for t in sr
-                     if t is not None and t.ndim == 2]
-        vmax_eff = max((float(np.max(t ** gamma)) for t in finite_2d),
+        # Finite pixels only: one NaN would otherwise blank every tile.
+        scaled = (t ** gamma for sr in sub_rows for t in sr
+                  if t is not None and t.ndim == 2)
+        vmax_eff = max((_finite_range(t)[1] for t in scaled if np.isfinite(t).any()),
                        default=1.0)
     else:
         vmax_eff = float(vmax)

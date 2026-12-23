@@ -1698,14 +1698,16 @@ async function loadCellInfo(){
     if(r2.ok && r2.status!==204){
       _idW=+r2.headers.get('X-Map-W'); _idH=+r2.headers.get('X-Map-H');
       _idMap=new Int32Array(await r2.arrayBuffer()); } }catch(e){}
-  // per-cell outline contours: [n int32][index n×(id,off,count)][verts M×2 f32]
+  // per-cell outline contours: [n int32][index n×(id,off,count)][verts M×2 f32],
+  // one entry per loop: a cell in several pieces or with holes has more than one
   try{ const r3=await fetch(VBASE+'attach/'+SID+'/cellcontours');
     if(r3.ok && r3.status!==204){
       const buf=await r3.arrayBuffer(), n=new DataView(buf).getInt32(0,true);
       const idx=new Int32Array(buf, 4, n*3), verts=new Float32Array(buf, 4+n*12);
       _cellContours=new Map();
       for(let k=0;k<n;k++){ const id=idx[k*3], off=idx[k*3+1], cnt=idx[k*3+2];
-        _cellContours.set(id, verts.subarray(off*2, (off+cnt)*2)); } } }catch(e){}
+        if(!_cellContours.has(id)) _cellContours.set(id, []);
+        _cellContours.get(id).push(verts.subarray(off*2, (off+cnt)*2)); } } }catch(e){}
   console.log('CELLINFO loaded '+_cellBoxes.size+' boxes, idmap '+_idW+'x'+_idH
               +', contours '+(_cellContours?_cellContours.size:0));
 }
@@ -1740,9 +1742,11 @@ function highlightCellInGrid(id){ _hlCellId=id; _drawCellHighlight(); }
 function _buildCellHighlight(){
   _clearHlEls();
   if(_hlCellId==null || !_cellContours || !info || !cells) return;
-  const cv=_cellContours.get(_hlCellId); if(!cv || cv.length<6) return;   // ≥3 verts
-  let raw=''; for(let i=0;i<cv.length;i+=2) raw+=cv[i].toFixed(5)+','+cv[i+1].toFixed(5)+' ';
-  raw=raw.trim();
+  let raw='';
+  for(const cv of _cellContours.get(_hlCellId)||[]){ if(cv.length<6) continue;   // ≥3 verts
+    for(let i=0;i<cv.length;i+=2) raw+=(i?'L':'M')+cv[i].toFixed(5)+','+cv[i+1].toFixed(5);
+    raw+='Z'; }
+  if(!raw) return;
   _hlPolys=[];
   cells.forEach((c,ti)=>{
     const clipId='hlclip_'+ti, clip=document.createElementNS(SVGNS,'clipPath');
@@ -1752,8 +1756,8 @@ function _buildCellHighlight(){
     cr.setAttribute('width',c.w); cr.setAttribute('height',c.h);
     clip.appendChild(cr); ovl.appendChild(clip); _hlEls.push(clip);
     const g=document.createElementNS(SVGNS,'g'); g.setAttribute('clip-path','url(#'+clipId+')');
-    const poly=document.createElementNS(SVGNS,'polygon');
-    poly.setAttribute('points',raw);
+    const poly=document.createElementNS(SVGNS,'path');
+    poly.setAttribute('d',raw);
     // stroke colour per TILE: a host highlight group (e.g. pass/fail on readout
     // slices) colours this cell's contour there; default white elsewhere.
     poly.setAttribute('fill','none'); poly.setAttribute('stroke',_hlColorFor(c.label,_hlCellId));

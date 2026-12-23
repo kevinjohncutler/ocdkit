@@ -1,6 +1,7 @@
 """Spectral colorization and flow-field visualization for numpy, torch, and dask arrays."""
 
 import colorsys
+import warnings
 
 from .imports import *
 
@@ -146,7 +147,7 @@ def colorize(im, colors=None, color_weights=None, intervals=None, offset=0):
 
 
 
-def rgb_flow(dP, transparency=True, mask=None, norm=True, device=None):
+def rgb_flow(dP, transparency=True, mask=None, norm=True, device=None, batched=None):
     """Convert a flow field to an RGB(A) visualization.
 
     Accepts batched ``(B, D, *spatial)`` or unbatched ``(D, *spatial)`` input
@@ -160,16 +161,24 @@ def rgb_flow(dP, transparency=True, mask=None, norm=True, device=None):
     Parameters
     ----------
     dP : array or tensor
-        Flow field, shape ``(B, D, *spatial)`` or ``(D, *spatial)``.
+        Flow field, shape ``(B, D, *spatial)`` or ``(D, *spatial)``, with one
+        component for each spatial axis.
     transparency : bool
         If True, encode magnitude as alpha channel (RGBA output).
         If False, modulate RGB brightness by magnitude.
     mask : array or tensor, optional
-        Binary mask applied to the alpha channel when transparency is True.
+        Binary mask or labels, shape ``(*spatial)`` or ``(B, *spatial)``. Pixels
+        where it is 0 are transparent, or black without transparency.
     norm : bool
-        Normalize magnitude to [0, 1] via percentile rescaling.
+        Normalize magnitude to [0, 1] via percentile rescaling. The fields of a
+        batch share one range.
     device : torch.device, optional
         Target device. Auto-detected from input if not given.
+    batched : bool, optional
+        Whether the first axis of ``dP`` counts fields. By default the shape
+        decides. ``(3, 2, H, W)`` could also be one 3D field with two slices
+        (and ``(4, 3, Z, Y, X)`` one 4D field with three): it is read as a
+        batch, with a warning.
 
     Returns
     -------
@@ -185,16 +194,27 @@ def rgb_flow(dP, transparency=True, mask=None, norm=True, device=None):
     else:
         dP = torch.from_numpy(np.ascontiguousarray(dP)).to(device)
 
-    squeezed = False
-    if dP.ndim == dP.shape[0] + 1:
+    if batched is None:
+        # Components come first in one field, and second in a batch, which has 4 axes or more.
+        one_field = dP.ndim == 3 or dP.shape[0] == dP.ndim - 1
+        batched = dP.ndim > 3 and dP.shape[1] == dP.ndim - 2
+        if one_field and batched:
+            warnings.warn(
+                f"rgb_flow: a flow of shape {tuple(dP.shape)} is read as a batch of {dP.shape[0]} "
+                f"fields. Pass batched=False if it is one field with {dP.shape[1]} slices, or "
+                "batched=True to hide this warning.", stacklevel=2)
+        batched = batched or not one_field
+    if not batched:
         dP = dP.unsqueeze(0)
-        squeezed = True
 
     mag = torch_norm(dP, dim=1)
     dP = safe_divide(dP, mag.unsqueeze(1))
 
     if norm:
         mag = normalize99(mag)
+    if mask is not None:
+        inside = mask != 0 if isinstance(mask, torch.Tensor) else torch.from_numpy(np.asarray(mask) != 0)
+        mag = mag * inside.to(device)
 
     vecs = dP[:, 0] + dP[:, 1] * 1j
     roots = torch.exp(1j * np.pi * (2 * torch.arange(3, device=device) / 3 + 1))
@@ -207,7 +227,7 @@ def rgb_flow(dP, transparency=True, mask=None, norm=True, device=None):
 
     im = (torch.clamp(im, 0, 1) * 255).type(torch.uint8)
 
-    if squeezed:
+    if not batched:
         im = im.squeeze(0)
     if is_numpy:
         im = im.cpu().numpy()

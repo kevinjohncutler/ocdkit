@@ -27,8 +27,9 @@ def test_raw_f16_source_shapes(shape, dtype):
     a = np.random.default_rng(0).random(shape).astype(dtype)
     px = _decode(_RawF16Source(a).get_bytes())
     assert px.shape == (12, 20, 4)
-    assert np.all(px[..., 3] == 1)
-    ref = a if a.ndim == 2 else a[..., 0]
+    alpha = a[..., 3] if shape[2:] == (4,) else np.ones((12, 20))
+    np.testing.assert_allclose(px[..., 3], alpha, atol=1e-3)
+    ref = (a if a.ndim == 2 else a[..., 0]) * alpha        # (premultiplied)
     np.testing.assert_allclose(px[..., 0], ref, atol=1e-3)
     if a.ndim == 2 or a.shape[-1] == 1:
         np.testing.assert_array_equal(px[..., 0], px[..., 1])

@@ -11,8 +11,9 @@ Two pipelines live here:
       colors (incl. ncolor-style dict-of-lists). Faster and cleaner.
 
   ``cells_to_polygons``         — data-only sibling of ``vector_contours_marching``:
-      returns ``list[(verts_xy, fill_rgba)]`` for SVG / WebGL / non-matplotlib
-      consumers. Same smoothing as the matplotlib path so visual output matches.
+      returns ``list[(verts_xy, fill_rgba)]``, one per boundary loop, for SVG /
+      WebGL / non-matplotlib consumers. Same smoothing as the matplotlib path so
+      visual output matches.
 
   ``cells_to_webgpu_mesh``      — triangulated mesh (CellMesh) ready for upload
       to WebGPU vertex/index buffers. Smoothing left for the vertex shader.
@@ -20,7 +21,7 @@ Two pipelines live here:
 
 from .imports import *
 import matplotlib.path as mpath
-from matplotlib.collections import PatchCollection, PathCollection, PolyCollection
+from matplotlib.collections import PatchCollection, PathCollection
 from scipy.interpolate import splprep, splev
 from scipy.ndimage import gaussian_filter1d
 from numba import njit
@@ -175,95 +176,122 @@ _NEXT_DIR = np.array([
 
 
 @njit(cache=True)
-def _trace_all_labels(labels, next_dir):
-    """Trace one closed boundary loop per label.
+def _trace_loops(labels, next_dir):
+    """Trace every closed boundary loop of every label.
 
-    Walks the topmost-leftmost pixel's TL corner per label, marching CCW
-    along the dual lattice. Returns concatenated (x, y) corners and per-label
-    offsets.
+    A pixel side is part of a boundary when the label changes across it. Each
+    such side belongs to exactly one loop, so counting them gives the exact
+    number of points, and walking each one once gives every loop: one around
+    each separate piece of a cell and one around each hole. The cell is always
+    on the right of the direction of motion (y down), so a hole runs the other
+    way round than the outline of a piece.
+
+    Every loop has a top side, so loops start at the first top side that is
+    not walked yet, in raster order. The first loop of a label therefore starts
+    at the TL corner of its topmost-leftmost pixel.
+
+    Returns concatenated (x, y) corners, per-loop offsets, and per-loop labels.
     """
     H, W = labels.shape
 
-    max_label = 0
+    # A loop has as many bottom sides as top sides, and as many right as left.
+    n_sides = 0
     for i in range(H):
         for j in range(W):
-            v = labels[i, j]
-            if v > max_label:
-                max_label = v
+            lab = labels[i, j]
+            if lab > 0:
+                if i == 0 or labels[i - 1, j] != lab:
+                    n_sides += 2
+                if j == 0 or labels[i, j - 1] != lab:
+                    n_sides += 2
 
-    # Topmost-leftmost pixel for each label (single scan).
-    starts = np.full((max_label + 2, 2), -1, dtype=np.int64)
-    for i in range(H):
-        for j in range(W):
-            l = labels[i, j]
-            if l > 0 and starts[l, 0] == -1:
-                starts[l, 0] = i
-                starts[l, 1] = j
-
-    cap = max(64, H * W * 2)
-    out_xy = np.empty((cap, 2), dtype=np.float64)
-    offsets = np.zeros(max_label + 2, dtype=np.int64)
+    out_xy = np.empty((n_sides, 2), dtype=np.float64)
+    max_loops = n_sides // 4  # the shortest loop goes around one pixel
+    offsets = np.zeros(max_loops + 1, dtype=np.int64)
+    loop_labels = np.empty(max_loops, dtype=labels.dtype)
+    walked = np.zeros((H, W), dtype=np.bool_)  # top sides
 
     cursor = 0
+    n_loops = 0
 
-    for lab in range(1, max_label + 1):
-        offsets[lab] = cursor
-        if starts[lab, 0] < 0:
-            continue
+    for sy in range(H):
+        for sx in range(W):
+            lab = labels[sy, sx]
+            if lab <= 0 or walked[sy, sx]:
+                continue
+            if sy > 0 and labels[sy - 1, sx] == lab:
+                continue
 
-        sy = starts[lab, 0]
-        sx = starts[lab, 1]
-        y, x = sy, sx
-        direction = np.int8(1)  # E (along top edge of starting pixel)
+            y, x = sy, sx
+            direction = 1  # E (along top edge of starting pixel)
 
-        max_steps = H * W * 4
-        steps = 0
+            while True:
+                out_xy[cursor, 0] = x
+                out_xy[cursor, 1] = y
+                cursor += 1
 
-        while steps < max_steps:
-            out_xy[cursor, 0] = x
-            out_xy[cursor, 1] = y
-            cursor += 1
+                if direction == 0:
+                    y -= 1
+                elif direction == 1:
+                    walked[y, x] = True
+                    x += 1
+                elif direction == 2:
+                    y += 1
+                else:
+                    x -= 1
 
-            if direction == 0:
-                y -= 1
-            elif direction == 1:
-                x += 1
-            elif direction == 2:
-                y += 1
-            else:
-                x -= 1
+                tl = (y > 0 and x > 0) and (labels[y - 1, x - 1] == lab)
+                tr = (y > 0 and x < W) and (labels[y - 1, x] == lab)
+                bl = (y < H and x > 0) and (labels[y, x - 1] == lab)
+                br = (y < H and x < W) and (labels[y, x] == lab)
 
-            if y == sy and x == sx:
-                break
+                pattern = 0
+                if tl:
+                    pattern |= 8
+                if tr:
+                    pattern |= 4
+                if bl:
+                    pattern |= 2
+                if br:
+                    pattern |= 1
 
-            tl = (y > 0 and x > 0) and (labels[y - 1, x - 1] == lab)
-            tr = (y > 0 and x < W) and (labels[y - 1, x] == lab)
-            bl = (y < H and x > 0) and (labels[y, x - 1] == lab)
-            br = (y < H and x < W) and (labels[y, x] == lab)
+                direction = int(next_dir[pattern, direction ^ 2])  # enter by the opposite edge
 
-            pattern = 0
-            if tl:
-                pattern |= 8
-            if tr:
-                pattern |= 4
-            if bl:
-                pattern |= 2
-            if br:
-                pattern |= 1
+                # A loop can pass its start corner on the way (saddle), so it
+                # is closed only when it is about to repeat its first side.
+                if y == sy and x == sx and direction == 1:
+                    break
 
-            entry = direction ^ 2  # opposite edge
-            nd = next_dir[pattern, entry]
-            if nd < 0:
-                break
-            direction = nd
-            steps += 1
+            loop_labels[n_loops] = lab
+            n_loops += 1
+            offsets[n_loops] = cursor
 
-    offsets[max_label + 1] = cursor
-    return out_xy[:cursor], offsets, max_label
+    return out_xy, offsets[:n_loops + 1], loop_labels[:n_loops]
+
+
+def _cell_loops(mask, x_offset=0.0, y_offset=0.0, dtype=np.float64):
+    """Boundary loops of every cell in imshow coordinates (pixel centers on integers).
+
+    Returns ``(ids, cells)``: the sorted label ids in ``mask`` and, for each,
+    the list of its (N, 2) loops. The first one is the outline around the
+    topmost-leftmost pixel of the cell.
+    """
+    # 64 bits hold any label id. The walk relies on the count of sides, so it
+    # gets its own copy: another thread may be editing the mask.
+    labels = np.array(mask, dtype=np.int64, order='C')
+    pts, offsets, loop_labels = _trace_loops(labels, _NEXT_DIR)
+    pts = pts.astype(dtype, copy=False)
+    pts += np.array([x_offset - 0.5, y_offset - 0.5], dtype=dtype)
+
+    order = np.argsort(loop_labels, kind='stable')
+    loops = [pts[offsets[k]:offsets[k + 1]] for k in order.tolist()]
+    ids, first = np.unique(loop_labels[order], return_index=True)
+    bounds = [*first.tolist(), len(loops)]
+    return ids, [loops[a:b] for a, b in zip(bounds, bounds[1:])]
 
 
 def _gaussian_smooth_closed(P, sigma=2.0):
-    if len(P) < 3 or sigma <= 0:
+    if not sigma or sigma <= 0:
         return P
     x = gaussian_filter1d(P[:, 0], sigma=sigma, mode='wrap')
     y = gaussian_filter1d(P[:, 1], sigma=sigma, mode='wrap')
@@ -279,7 +307,7 @@ def _offset_closed_polygon(P, distance):
     cell is (-ty, tx). At each vertex we average the inward normal of the
     incoming and outgoing edges, normalize, then shift by ``distance``.
     """
-    if len(P) < 3 or distance == 0:
+    if not distance:
         return P
     fwd = np.roll(P, -1, axis=0) - P
     n_fwd = np.column_stack([-fwd[:, 1], fwd[:, 0]])
@@ -300,67 +328,52 @@ def _is_color_spec(x):
         return False
 
 
-def _resolve_colors(colors, max_label, default='r'):
-    """Build a length-(max_label+1) RGBA lookup table from various input forms.
+def _resolve_colors(colors, ids, default='r'):
+    """RGBA of each label id in ``ids``, as a (len(ids), 4) array.
 
     Accepted shapes for ``colors``:
-      - None or a single color spec ('r', '#ff0000', RGBA tuple, ...) → uniform
+      - None                                                          → ``default``
+      - a single color spec ('r', '#ff0000', RGBA tuple, ...)         → uniform
       - dict {label_id: color}                                        → per label
       - dict {color: [label_ids]}     (detected by list-like values)  → N-coloring
-      - array-like of length max_label+1 (color specs or RGBA rows)   → indexed
+      - array-like indexed by label id (color specs or RGBA rows)     → indexed
       - callable lab -> color                                         → per call
 
-    Index 0 is reserved for background.
+    A label that ``colors`` does not cover gets ``default``.
     """
     from matplotlib.colors import to_rgba
 
-    lut = np.empty((max_label + 1, 4), dtype=np.float64)
-    lut[:] = to_rgba(default if colors is None or isinstance(colors, dict)
-                     else colors if _is_color_spec(colors) else default)
-
-    if colors is None:
-        return lut
+    uniform = not isinstance(colors, dict) and _is_color_spec(colors)
+    rgba = np.empty((len(ids), 4), dtype=np.float64)
+    rgba[:] = to_rgba(colors if uniform else default)
+    if colors is None or uniform:
+        return rgba
 
     if callable(colors):
-        for lab in range(1, max_label + 1):
-            lut[lab] = to_rgba(colors(lab))
-        return lut
+        for row, lab in enumerate(ids.tolist()):
+            rgba[row] = to_rgba(colors(lab))
+        return rgba
 
     if isinstance(colors, dict):
-        first_val = next(iter(colors.values()))
-        is_inverse = isinstance(first_val, (list, tuple, np.ndarray)) \
-                     and not _is_color_spec(first_val)
-        if is_inverse:
-            for color, labels in colors.items():
-                rgba = to_rgba(color)
-                for lab in labels:
-                    if 1 <= lab <= max_label:
-                        lut[lab] = rgba
-        else:
-            for lab, color in colors.items():
-                if 1 <= lab <= max_label:
-                    lut[lab] = to_rgba(color)
-        return lut
+        pairs = colors.items()
+        first_val = next(iter(colors.values()), None)
+        if isinstance(first_val, (list, tuple, np.ndarray)) and not _is_color_spec(first_val):
+            pairs = ((lab, color) for color, labels in pairs for lab in labels)
+        rows = {lab: row for row, lab in enumerate(ids.tolist())}
+        for lab, color in pairs:
+            if lab in rows:
+                rgba[rows[lab]] = to_rgba(color)
+        return rgba
 
-    if _is_color_spec(colors):
-        return lut
-
-    arr = np.asarray(colors, dtype=object) if not isinstance(colors, np.ndarray) \
-          else colors
-    if arr.ndim == 1 and arr.dtype != object and arr.shape[0] >= max_label + 1:
-        for i in range(min(len(arr), max_label + 1)):
-            lut[i] = to_rgba(arr[i])
-    elif arr.ndim == 2 and arr.shape[1] in (3, 4):
-        n = min(arr.shape[0], max_label + 1)
-        if arr.shape[1] == 3:
-            lut[:n, :3] = arr[:n]
-            lut[:n, 3] = 1.0
-        else:
-            lut[:n] = arr[:n]
+    arr = colors if isinstance(colors, np.ndarray) else np.asarray(colors, dtype=object)
+    covered = np.flatnonzero(ids < len(arr))
+    if arr.ndim == 2 and arr.shape[1] in (3, 4):
+        rgba[covered, 3] = 1.0
+        rgba[covered, :arr.shape[1]] = arr[ids[covered]]
     else:
-        for i in range(min(len(arr), max_label + 1)):
-            lut[i] = to_rgba(arr[i])
-    return lut
+        for row in covered.tolist():
+            rgba[row] = to_rgba(arr[ids[row]])
+    return rgba
 
 
 def _kiss_offset(fig, ax, linewidth_pt):
@@ -390,8 +403,13 @@ def cells_to_polygons(mask, *, colors=None, default_color='r',
                       x_offset=0.0, y_offset=0.0, return_labels=False):
     """Return per-cell smoothed closed polygons as Python data.
 
+    There is one polygon per boundary loop, sorted by label: one around each
+    separate piece of a cell and one around each hole. A hole runs the other way
+    round than a piece, so filling all loops of a cell as ONE path (nonzero rule,
+    the default in SVG and matplotlib) leaves its holes open.
+
     ``return_labels=True`` prepends each tuple with the integer cell label
-    (``(label, verts_xy, fill_rgba)``) so callers can key the polygons by cell
+    (``(label, verts_xy, fill_rgba)``) so callers can group the polygons by cell
     id — e.g. to highlight one cell's outline identically to the bulk render.
 
     Data-only sibling of :func:`vector_contours_marching` -- runs the same
@@ -405,8 +423,8 @@ def cells_to_polygons(mask, *, colors=None, default_color='r',
     mask : (H, W) int array
         Label matrix; 0 = background.
     colors : various
-        Per-cell color spec. See ``_resolve_colors``. ``None`` falls back to
-        ``default_color``.
+        Per-cell color spec. See ``_resolve_colors``. ``None`` and cells it does
+        not cover fall back to ``default_color``.
     smooth_sigma : float
         Gaussian smoothing length in pixels of arclength. Set 0 for no smoothing.
     offset : float or None
@@ -418,32 +436,19 @@ def cells_to_polygons(mask, *, colors=None, default_color='r',
     Returns
     -------
     list of (ndarray (N, 2) float32, ndarray (4,) float64)
-        Per-cell (closed) polygon vertices in (x, y) order, and its RGBA fill.
+        (Closed) polygon vertices in (x, y) order, and the RGBA fill of the cell.
         Polygons are CLOSED (last vertex != first; caller is responsible for
         re-emitting the first vertex if their renderer needs an explicit close).
     """
-    if mask.dtype != np.int32:
-        mask_i = mask.astype(np.int32)
-    else:
-        mask_i = mask
-    pts, offsets, max_label = _trace_all_labels(mask_i, _NEXT_DIR)
-    color_lut = _resolve_colors(colors if colors is not None else default_color,
-                                max_label)
+    ids, cells = _cell_loops(mask, x_offset, y_offset)
+    rgba = _resolve_colors(colors, ids, default_color)
     out = []
-    for lab in range(1, max_label + 1):
-        s, e = offsets[lab], offsets[lab + 1]
-        if e - s < 3:
-            continue
-        contour = pts[s:e].copy()
-        contour[:, 0] += x_offset - 0.5
-        contour[:, 1] += y_offset - 0.5
-        if smooth_sigma and smooth_sigma > 0:
-            contour = _gaussian_smooth_closed(contour, sigma=smooth_sigma)
-        if offset:
-            contour = _offset_closed_polygon(contour, offset)
-        verts = contour.astype(np.float32, copy=False)
-        out.append((lab, verts, color_lut[lab].copy()) if return_labels
-                   else (verts, color_lut[lab].copy()))
+    for lab, loops, color in zip(ids.tolist(), cells, rgba):
+        for loop in loops:
+            contour = _offset_closed_polygon(_gaussian_smooth_closed(loop, smooth_sigma), offset)
+            verts = contour.astype(np.float32, copy=False)
+            out.append((lab, verts, color.copy()) if return_labels
+                       else (verts, color.copy()))
     return out
 
 
@@ -459,7 +464,8 @@ def pack_label_contours(items) -> bytes:
     ``(label, verts, _)`` triples from ``cells_to_polygons(return_labels=True)``
     with the verts in whatever coordinates the client expects (typically FOV-
     normalised). A client reads ``n``, the index, then slices the flat vert array
-    per label — so it can stroke one cell's outline by id. Returns ``bytes``.
+    per entry — so it can stroke one cell's outline by id. A cell in several pieces
+    or with holes has one entry per loop, all with its label. Returns ``bytes``.
     """
     idx, flat, off = [], [], 0
     for lab, verts in items:
@@ -473,6 +479,16 @@ def pack_label_contours(items) -> bytes:
     return np.asarray([len(idx)], "<i4").tobytes() + index.tobytes() + vrt.tobytes()
 
 
+def _compound_path(loops):
+    """One closed matplotlib path out of several (N, 2) loops."""
+    verts = np.concatenate([part for loop in loops for part in (loop, loop[:1])])
+    ends = np.cumsum([len(loop) + 1 for loop in loops])
+    codes = np.full(len(verts), mpath.Path.LINETO, dtype=np.uint8)
+    codes[ends - 1] = mpath.Path.CLOSEPOLY
+    codes[0] = codes[ends[:-1]] = mpath.Path.MOVETO
+    return mpath.Path(verts, codes)
+
+
 def vector_contours_marching(fig, ax, mask, smooth_sigma=DEFAULT_SMOOTH_SIGMA,
                              offset=None, colors=None, color='r', linewidth=1,
                              fill=False, edge=True, alpha=None,
@@ -480,12 +496,15 @@ def vector_contours_marching(fig, ax, mask, smooth_sigma=DEFAULT_SMOOTH_SIGMA,
     """Marching-squares vector contour renderer (preferred path).
 
     Single-pass numba kernel + periodic Gaussian smooth, rendered as one
-    PolyCollection (fill mode) or PathCollection annulus (outline mode).
-    Adjacent cells' outlines kiss exactly at the shared boundary (no gap,
-    no overlap) regardless of linewidth.
+    PathCollection with one compound path per cell: the cell itself (fill mode)
+    or an annulus along each of its loops (outline mode). Every separate piece
+    is drawn, and holes stay open. Adjacent cells' outlines kiss exactly at the
+    shared boundary (no gap, no overlap) regardless of linewidth.
 
     Parameters
     ----------
+    ax : Axes or sequence of Axes
+        Where to draw. The stroke is ``linewidth`` points wide in each of them.
     offset : float or None
         Inward shift (in image pixels) of the contour along the local normal,
         applied after Gaussian smoothing.
@@ -501,91 +520,40 @@ def vector_contours_marching(fig, ax, mask, smooth_sigma=DEFAULT_SMOOTH_SIGMA,
         - 2*sqrt(2) ≈ 2.83 :: removes 2-pixel zigzags (default)
         - 3*sqrt(2) ≈ 4.24 :: smoother / more stylized
     colors : None, color spec, dict, array-like, or callable
-        Per-cell color control. See :func:`_resolve_colors`.
+        Per-cell color control. See :func:`_resolve_colors`. ``None`` and cells it
+        does not cover fall back to ``color``.
     fill : bool, default False
-        If True, render filled polygons (PolyCollection). If False, only
-        outlines (rendered as filled annuli for kiss-aligned strokes).
+        If True, render filled cells. If False, only outlines (rendered as
+        filled annuli for kiss-aligned strokes).
     edge : bool, default True
         Whether to stroke the outline when ``fill=True``.
     alpha : float or None
         Opacity applied uniformly to faces and edges.
     """
-    if mask.dtype != np.int32:
-        mask_i = mask.astype(np.int32)
-    else:
-        mask_i = mask
-
-    pts, offsets, max_label = _trace_all_labels(mask_i, _NEXT_DIR)
-
-    color_lut = _resolve_colors(colors if colors is not None else color,
-                                max_label)
-
-    if not fill:
-        ring_width = 2.0 * _kiss_offset(fig, ax, linewidth)
-    else:
-        ring_width = 0.0
-
-    outer_polys = []
-    annulus_paths = []
-    polyline_colors = []
-    for lab in range(1, max_label + 1):
-        s, e = offsets[lab], offsets[lab + 1]
-        if e - s < 3:
-            continue
-        contour = pts[s:e].copy()
-        contour[:, 0] += x_offset - 0.5
-        contour[:, 1] += y_offset - 0.5
-        if smooth_sigma > 0:
-            contour = _gaussian_smooth_closed(contour, sigma=smooth_sigma)
-        if fill and offset:
-            contour = _offset_closed_polygon(contour, offset)
-        outer_polys.append(np.vstack([contour, contour[:1]]))
-        polyline_colors.append(color_lut[lab])
-
-        if not fill:
-            inner = _offset_closed_polygon(contour, ring_width)[::-1]
-            n_o, n_i = len(contour), len(inner)
-            verts = np.empty((n_o + n_i + 2, 2), dtype=np.float64)
-            verts[:n_o] = contour
-            verts[n_o] = contour[0]
-            verts[n_o + 1:n_o + 1 + n_i] = inner
-            verts[n_o + 1 + n_i] = inner[0]
-            codes = np.full(len(verts), mpath.Path.LINETO, dtype=np.uint8)
-            codes[0] = mpath.Path.MOVETO
-            codes[n_o] = mpath.Path.CLOSEPOLY
-            codes[n_o + 1] = mpath.Path.MOVETO
-            codes[n_o + 1 + n_i] = mpath.Path.CLOSEPOLY
-            annulus_paths.append(mpath.Path(verts, codes))
-
-    if not outer_polys:
+    ids, cells = _cell_loops(mask, x_offset, y_offset)
+    if not cells:
         return
+    rgba = _resolve_colors(colors, ids, color)
+    cells = [[_offset_closed_polygon(_gaussian_smooth_closed(loop, smooth_sigma),
+                                     offset if fill else None) for loop in loops]
+             for loops in cells]
 
-    polyline_colors = np.asarray(polyline_colors)
-
-    def _make_outline_pc():
-        coll = PathCollection(annulus_paths, facecolors=polyline_colors,
-                              edgecolors='none', zorder=zorder)
+    for a in np.ravel(ax):
+        if fill:
+            paths = [_compound_path(loops) for loops in cells]
+            style = dict(edgecolors=(rgba if edge else 'none'),
+                         linewidths=(linewidth if edge else 0.0),
+                         capstyle='round', joinstyle='round')
+        else:
+            ring_width = 2.0 * _kiss_offset(fig, a, linewidth)
+            paths = [_compound_path([ring for loop in loops for ring in
+                                     (loop, _offset_closed_polygon(loop, ring_width)[::-1])])
+                     for loops in cells]
+            style = dict(edgecolors='none')
+        coll = PathCollection(paths, facecolors=rgba, zorder=zorder, **style)
         if alpha is not None:
             coll.set_alpha(alpha)
-        return coll
-
-    def _make_fill_pc():
-        coll = PolyCollection(outer_polys, facecolors=polyline_colors,
-                              edgecolors=(polyline_colors if edge else 'none'),
-                              linewidths=(linewidth if edge else 0.0),
-                              zorder=zorder, capstyle='round',
-                              joinstyle='round')
-        if alpha is not None:
-            coll.set_alpha(alpha)
-        return coll
-
-    _make = _make_fill_pc if fill else _make_outline_pc
-
-    if isinstance(ax, list):
-        for a in ax:
-            a.add_collection(_make())
-    else:
-        ax.add_collection(_make())
+        a.add_collection(coll)
 
 
 # ---------------------------------------------------------------------------
@@ -595,8 +563,9 @@ def vector_contours_marching(fig, ax, mask, smooth_sigma=DEFAULT_SMOOTH_SIGMA,
 # meshes ready to upload to WebGPU vertex/index buffers.
 #
 # Two meshes per call:
-#   - fill mesh:     polygon fans (one fan per cell, from centroid)
-#   - annulus mesh:  strip of triangles between outer and inner contours
+#   - fill mesh:     polygon fans (one fan per separate piece, from its centroid)
+#   - annulus mesh:  strip of triangles between outer and inner contours of
+#                    every loop
 #
 # Both meshes share the same outer polygon vertices.
 # ---------------------------------------------------------------------------
@@ -609,15 +578,16 @@ class CellMesh:
     ----------
     positions       : float32 (V, 2)
     normals         : float32 (V, 2)
-    cell_ids        : uint32  (V,)
+    cell_ids        : uint32  (V,), row of the cell in color_lut and labels
     is_inner        : uint32  (V,)
     fill_indices    : uint32 (T_f, 3)
     outline_indices : uint32 (T_o, 3)
-    color_lut       : float32 (max_label+1, 4)
+    color_lut       : float32 (n_cells+1, 4), row 0 is the background
+    labels          : int64 (n_cells+1,), label id of each row
     """
 
     def __init__(self, positions, normals, cell_ids, is_inner,
-                 fill_indices, outline_indices, color_lut):
+                 fill_indices, outline_indices, color_lut, labels):
         self.positions = positions
         self.normals = normals
         self.cell_ids = cell_ids
@@ -625,6 +595,7 @@ class CellMesh:
         self.fill_indices = fill_indices
         self.outline_indices = outline_indices
         self.color_lut = color_lut
+        self.labels = labels
 
     def __repr__(self):
         return (f"CellMesh({len(self.positions)} verts; "
@@ -642,14 +613,14 @@ def cells_to_webgpu_mesh(mask, colors=None, default_color='r',
     the annulus inner ring as ``position + ring_width * normal``.
 
     Per-vertex normals are precomputed (averaged inward edge normals).
+
+    Every piece and every hole of a cell gets an outline. The fill is a fan
+    around the centroid of each piece, which covers its holes.
     """
-    if mask.dtype != np.int32:
-        mask_i = mask.astype(np.int32)
-    else:
-        mask_i = mask
-    pts, offsets, max_label = _trace_all_labels(mask_i, _NEXT_DIR)
-    color_lut = _resolve_colors(colors if colors is not None else default_color,
-                                max_label).astype(np.float32, copy=False)
+    ids, cells = _cell_loops(mask, x_offset, y_offset, np.float32)
+    labels = np.concatenate([[0], ids]).astype(np.int64)
+    color_lut = np.zeros((len(labels), 4), dtype=np.float32)
+    color_lut[1:] = _resolve_colors(colors, ids, default_color)
 
     pos_blocks = []
     nrm_blocks = []
@@ -659,13 +630,8 @@ def cells_to_webgpu_mesh(mask, colors=None, default_color='r',
     out_idx = []
     vcount = 0
 
-    for lab in range(1, max_label + 1):
-        s, e = offsets[lab], offsets[lab + 1]
-        if e - s < 3:
-            continue
-        outer = pts[s:e].astype(np.float32).copy()
-        outer[:, 0] += np.float32(x_offset - 0.5)
-        outer[:, 1] += np.float32(y_offset - 0.5)
+    for row, outer in ((row, loop) for row, loops in enumerate(cells, start=1)
+                       for loop in loops):
         n = len(outer)
 
         fwd = np.roll(outer, -1, axis=0) - outer
@@ -684,25 +650,26 @@ def cells_to_webgpu_mesh(mask, colors=None, default_color='r',
 
         pos_blocks.append(outer)
         nrm_blocks.append(normal)
-        cid_blocks.append(np.full(n, lab, dtype=np.uint32))
+        cid_blocks.append(np.full(n, row, dtype=np.uint32))
         inner_blocks.append(np.zeros(n, dtype=np.uint32))
 
         pos_blocks.append(centroid[None, :])
         nrm_blocks.append(np.zeros((1, 2), dtype=np.float32))
-        cid_blocks.append(np.array([lab], dtype=np.uint32))
+        cid_blocks.append(np.array([row], dtype=np.uint32))
         inner_blocks.append(np.zeros(1, dtype=np.uint32))
 
         pos_blocks.append(outer)
         nrm_blocks.append(normal)
-        cid_blocks.append(np.full(n, lab, dtype=np.uint32))
+        cid_blocks.append(np.full(n, row, dtype=np.uint32))
         inner_blocks.append(np.ones(n, dtype=np.uint32))
 
         ring = np.arange(n, dtype=np.uint32)
-        fill_tri = np.empty((n, 3), dtype=np.uint32)
-        fill_tri[:, 0] = i_cent
-        fill_tri[:, 1] = i_outer + ring
-        fill_tri[:, 2] = i_outer + (ring + 1) % n
-        fill_idx.append(fill_tri)
+        if np.dot(outer[:, 0].astype(np.float64), fwd[:, 1]) > 0:  # negative area: a hole
+            fill_tri = np.empty((n, 3), dtype=np.uint32)
+            fill_tri[:, 0] = i_cent
+            fill_tri[:, 1] = i_outer + ring
+            fill_tri[:, 2] = i_outer + (ring + 1) % n
+            fill_idx.append(fill_tri)
 
         annu_tri = np.empty((2 * n, 3), dtype=np.uint32)
         annu_tri[0::2, 0] = i_outer + ring
@@ -724,6 +691,7 @@ def cells_to_webgpu_mesh(mask, colors=None, default_color='r',
             fill_indices=np.empty((0, 3), dtype=np.uint32),
             outline_indices=np.empty((0, 3), dtype=np.uint32),
             color_lut=color_lut,
+            labels=labels,
         )
 
     return CellMesh(
@@ -734,6 +702,7 @@ def cells_to_webgpu_mesh(mask, colors=None, default_color='r',
         fill_indices=np.concatenate(fill_idx, axis=0),
         outline_indices=np.concatenate(out_idx, axis=0),
         color_lut=color_lut,
+        labels=labels,
     )
 
 

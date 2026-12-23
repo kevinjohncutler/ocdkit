@@ -32,51 +32,8 @@
     { value: 'gray', label: 'grayscale', hasOffset: false },
   ];
 
-  // Colormap stops from matplotlib/cmap package (pypi cmap)
-  // Using 16 evenly-spaced stops for accurate interpolation
-  const COLORMAP_STOPS = {
-    viridis: [
-      '#440154', '#481a6c', '#472f7d', '#414487', '#39568c',
-      '#31688e', '#2a788e', '#23888e', '#1f988b', '#22a884',
-      '#35b779', '#54c568', '#7ad151', '#a5db36', '#d2e21b', '#fde725'
-    ],
-    magma: [
-      '#000004', '#0c0926', '#1b0c41', '#2f0f60', '#4a0c6b',
-      '#65156e', '#7e2482', '#982d80', '#b73779', '#d5446d',
-      '#ed6059', '#f88a5f', '#feb078', '#fed799', '#fcfdbf'
-    ],
-    plasma: [
-      '#0d0887', '#3a049a', '#5c01a6', '#7e03a8', '#9c179e',
-      '#b52f8c', '#cc4778', '#de5f65', '#ed7953', '#f89540',
-      '#fdb42f', '#fbd524', '#f0f921'
-    ],
-    inferno: [
-      '#000004', '#0d0829', '#1b0c41', '#320a5e', '#4a0c6b',
-      '#61136e', '#78206c', '#932667', '#ad305e', '#c73e53',
-      '#df5543', '#f17336', '#f9932e', '#fbb535', '#fad948', '#fcffa4'
-    ],
-    cividis: [
-      '#00204c', '#00336c', '#2a4858', '#43598e', '#5a6c8a',
-      '#6e7f8e', '#808f8a', '#93a08a', '#a8b08c', '#bdc18d',
-      '#d3d291', '#e8e395', '#fdea45'
-    ],
-    turbo: [
-      '#30123b', '#4145ab', '#4675ed', '#39a2fc', '#1bcfd4',
-      '#24eca6', '#61fc6c', '#a4fc3c', '#d1e834', '#f3c63a',
-      '#fe9b2d', '#f56516', '#d93806', '#b11901', '#7a0402'
-    ],
-    gist_ncar: [
-      '#000080', '#0000d4', '#0044ff', '#0099ff', '#00eeff',
-      '#00ff99', '#00ff00', '#66ff00', '#ccff00', '#ffcc00',
-      '#ff6600', '#ff0000', '#cc0000', '#800000'
-    ],
-    hot: [
-      '#000000', '#230000', '#460000', '#690000', '#8c0000',
-      '#af0000', '#d20000', '#f50000', '#ff1800', '#ff3b00',
-      '#ff5e00', '#ff8100', '#ffa400', '#ffc700', '#ffea00',
-      '#ffff0d', '#ffff4d', '#ffff8d', '#ffffcd', '#ffffff'
-    ],
-  };
+  // Colormaps are in plot/web/hdr_colormap.js, which the page loads before this file.
+  const COLORMAP_STOPS = global.HdrColormap.COLORMAP_STOPS;
 
   // ── Color Math ─────────────────────────────────────────────────────────────
 

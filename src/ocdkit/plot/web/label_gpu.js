@@ -294,9 +294,11 @@ fn fs(@location(0) v_uv: vec2<f32>) -> @location(0) vec4<f32> {
 
     setUniforms(o) { Object.assign(this.uniformsState, o); this.requestRedraw(); }
 
+    // The label of the pixel under an image position. Pixel i covers i up to i + 1,
+    // and the far edge of the image belongs to the last pixel.
     labelAt(px, py) {
-      const x = Math.round(px), y = Math.round(py);
-      if (!this.labels || x < 0 || y < 0 || x >= this.w || y >= this.h) return 0;
+      if (!this.labels || !(px >= 0 && py >= 0 && px <= this.w && py <= this.h)) return 0;
+      const x = Math.min(Math.floor(px), this.w - 1), y = Math.min(Math.floor(py), this.h - 1);
       return this.labels[y * this.w + x] | 0;
     }
 
