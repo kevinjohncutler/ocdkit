@@ -1,13 +1,15 @@
-// The requests for the saved edits of an image, for js/state-persistence.js. In this thread
+// The requests for the saved edits of an image, for js/state-persistence.js, and for its
+// label file, for js/label-file.js. In this thread
 // because packing the labels of a large image takes long enough to interrupt a brush stroke,
 // and because a save goes on here while the browser asks whether to leave the page.
 import './state-codec.js';
 
 const { pack, unpack } = self.ViewerStateCodec;
 
-self.onmessage = async ({ data: { id, method, url, state } }) => {
+self.onmessage = async ({ data: { id, method, url, state, labels } }) => {
   try {
-    const response = await request(url, { method, body: state && await compress(new Blob(pack(state))) });
+    const parts = state ? pack(state) : labels && [labels];
+    const response = await request(url, { method, body: parts && await compress(new Blob(parts)) });
     const answer = method === 'GET'
       ? { revision: Number(response.headers.get('X-Revision')), state: unpack(await response.arrayBuffer()) }
       : await response.json();

@@ -1,0 +1,117 @@
+"""The Save button writes the cell labels of a 2D image to a file, in a real browser."""
+
+from __future__ import annotations
+
+import errno
+
+import imageio.v2 as imageio
+import numpy as np
+import pytest
+import tifffile
+
+from ocdkit.viewer.session import SESSION_MANAGER
+
+from .test_state_save import _images, _open, _reload, _stroke, _wait_until_saved
+
+NOTICE = "[data-notice='label-file']"
+SIZE = 600
+
+
+def _cells():
+    labels = np.zeros((SIZE, SIZE), np.uint16)
+    labels[100:200, 100:200], labels[100:200, 200:300], labels[400:500, 100:300] = 3, 900, 12
+    return labels
+
+
+def _notice(page):
+    page.locator(NOTICE).wait_for(timeout=10000)
+    return page.locator(NOTICE).inner_text()
+
+
+def test_save_writes_the_cells_and_not_their_colors(page, tmp_path):
+    _images(tmp_path, SIZE, names=("a",))
+    imageio.imwrite(tmp_path / "a_masks.png", _cells())
+    _open(page, tmp_path / "a.png")
+    page.wait_for_function("() => nColorActive && maskValues.some((v) => v)")
+    assert page.evaluate("() => maskValues.reduce((a, b) => Math.max(a, b))") <= 5
+    page.locator("#labelValueInput").focus()   # a text field takes the other keys
+    page.keyboard.press("ControlOrMeta+s")
+    assert _notice(page) == "Saved 3 cells to a_masks_edited.tif."
+    saved = tmp_path / "a_masks_edited.tif"
+    assert np.array_equal(tifffile.imread(saved), _cells())
+    assert np.array_equal(imageio.imread(tmp_path / "a_masks.png"), _cells())
+
+    # a stroke between the cells is a cell of its own, and the others keep their labels
+    page.evaluate("() => { document.activeElement.blur(); applyCurrentLabel(4); }")
+    _stroke(page)
+    page.locator("#saveStateButton").click()
+    page.get_by_text("Saved 4 cells").wait_for(timeout=10000)
+    labels = tifffile.imread(saved)
+    new = labels == 901
+    assert new.any() and np.array_equal(np.where(new, 0, labels), np.where(new, 0, _cells()))
+    page.locator(NOTICE).wait_for(state="detached", timeout=10000)
+
+    # the file is what a page without saved edits opens with
+    _wait_until_saved(page)
+    page.evaluate("() => ViewerState.clearSaved()")
+    _reload(page, "a.png")
+    page.wait_for_function("() => nColorInstanceMask && nColorInstanceMask.some((v) => v)")
+    shown = page.evaluate("() => Array.from(nColorInstanceMask)")
+    assert np.array_equal(np.reshape(shown, labels.shape), labels)
+
+
+def test_save_downloads_the_labels_of_the_sample(page, tmp_path):
+    _stroke(page)
+    with page.expect_download() as download:
+        page.locator("#saveStateButton").click()
+    assert download.value.suggested_filename.endswith("_masks_edited.tif")
+    download.value.save_as(tmp_path / "labels.tif")
+    painted = page.evaluate("() => maskValues.reduce((n, v) => n + (v ? 1 : 0), 0)")
+    assert np.count_nonzero(tifffile.imread(tmp_path / "labels.tif")) == painted > 0
+    text = _notice(page)
+    assert "This image has no folder on the server. Downloaded 1 cell as" in text
+
+
+def test_a_failed_save_says_why(page, tmp_path, monkeypatch):
+    _images(tmp_path, SIZE, names=("a",))
+    _open(page, tmp_path / "a.png")
+    _stroke(page)
+    write = SESSION_MANAGER._write_mask_atomic
+
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(SESSION_MANAGER, "_write_mask_atomic", full)
+    page.locator("#saveStateButton").click()
+    assert "The cells of a.png are not saved to a file (No space left on device" in _notice(page)
+    monkeypatch.setattr(SESSION_MANAGER, "_write_mask_atomic", write)
+    page.locator(NOTICE).get_by_role("button", name="Try again").click()
+    page.get_by_text("Saved 1 cell to a_masks_edited.tif.").wait_for(timeout=10000)
+
+
+def test_save_of_a_volume_uses_the_labels_of_the_server(page, tmp_path):
+    volume = np.random.default_rng(0).integers(0, 256, (8, 64, 70), np.uint8)
+    labels = np.zeros(volume.shape, np.uint8)
+    labels[2:6, 5:20, 5:20], labels[2:6, 30:50, 30:50] = 1, 2
+    tifffile.imwrite(tmp_path / "v.tif", volume)
+    tifffile.imwrite(tmp_path / "v_masks.tif", labels)
+    page.evaluate("(path) => ViewerFileNav.openImageByPath(path)", str(tmp_path / "v.tif"))
+    page.wait_for_function("() => window.__viewerVolumeLabels && (window.__viewerVolumeLabels() || []).length",
+                           timeout=20000)
+    page.locator("#saveStateButton").click()
+    assert _notice(page) == "Saved 2 cells to v_masks_edited.tif."
+    assert np.array_equal(tifffile.imread(tmp_path / "v_masks_edited.tif"), labels)
+
+
+@pytest.mark.parametrize("saved, groups, cells", [
+    ("0000 0000 0000", "1000 0100 0011", "1000 0100 0011"),   # one new cell, over corners
+    ("1100 0022 0022", "1100 0011 0011", "1100 0022 0022"),   # two of one color meet in a corner
+    ("1100 1122 0022", "1100 1111 0011", "1100 1122 0022"),   # or in an edge
+    ("1100 0000 0022", "1100 0010 0011", "1100 0010 0011"),   # a stroke joins them
+], ids=["new", "corner", "edge", "joined"])
+def test_the_cells_behind_the_colors(page, saved, groups, cells):
+    def grid(text):
+        return [int(digit) for digit in text.replace(" ", "")]
+
+    assert page.evaluate("""([groups, saved]) => Array.from(instanceLabelsFromGroups(
+        Uint32Array.from(groups), Uint32Array.from(saved), 4, 3))""", [grid(groups), grid(saved)]) == grid(cells)

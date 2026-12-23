@@ -10,6 +10,7 @@ server cannot grow memory unboundedly as new browsers connect (issue #2).
 from __future__ import annotations
 
 import base64
+import errno
 import gzip
 import io
 import json
@@ -19,6 +20,7 @@ import secrets
 import threading
 import time
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Optional
@@ -54,6 +56,11 @@ SESSION_COOKIE_NAME = "OCDSESSION"
 
 # files that belong to an image (<stem><suffix>.ext), longest first
 _SIDECAR_SUFFIXES = ("_cp_masks_edited", "_masks_edited", "_cp_masks", "_masks", "_flows")
+
+# Lossless, and ImageJ reads it (it does not read zstd or LERC, for example)
+_LABEL_TIFF = {"compression": "zlib", "photometric": "minisblack"}
+# Errors that say that the folder of an image is read-only or gone
+_NO_FOLDER = (errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOENT)
 
 
 def _to_u16(arr) -> tuple:
@@ -358,15 +365,24 @@ class SessionManager:
     def _edited_mask_path(self, source: Path) -> Path:
         """``foo_masks.tif`` → ``foo_masks_edited.tif`` (never overwrites the
         original). An already-``_edited`` source maps to itself, so resuming +
-        re-saving keeps a single edited file (no ``_edited_edited``)."""
+        re-saving keeps a single edited file (no ``_edited_edited``). It is a
+        TIFF even if the source is not: a JPEG would change the labels."""
         source = Path(source)
-        if source.stem.endswith("_edited"):
-            return source
-        return source.with_name(source.stem + "_edited" + source.suffix)
+        suffix = source.suffix if source.suffix.lower() in (".tif", ".tiff") else ".tif"
+        return source.with_name(source.stem.removesuffix("_edited") + "_edited" + suffix)
+
+    def _newest_mask_path(self, source: Path) -> Path:
+        """The ``*_edited`` sibling of the mask file *source* if there is one, else *source*."""
+        edited = self._edited_mask_path(source)
+        for path in (edited, edited.with_suffix(source.suffix)):   # other programs write a PNG
+            if path.exists():
+                return path
+        return source
 
     def _auto_mask_path(self, image_path: Optional[Path]) -> Optional[Path]:
         """Find a default mask next to the image: env override, else a sibling named
-        ``<stem>_masks_edited`` / ``_masks`` / ``_cp_masks`` (prefers the edited one)."""
+        ``<stem>_masks_edited`` / ``_masks`` / ``_cp_masks`` (prefers the edited one),
+        of the image's own type or a TIFF."""
         env = _os.environ.get("OCDKIT_VIEWER_SAMPLE_MASKS")
         if env:
             p = Path(env).expanduser()
@@ -378,9 +394,10 @@ class SessionManager:
         # from its *_edited sibling); fall back to a standalone *_edited only when
         # no base exists.
         for suffix in ("_masks", "_cp_masks", "_masks_edited", "_cp_masks_edited"):
-            cand = image_path.with_name(image_path.stem + suffix + image_path.suffix)
-            if cand.is_file():
-                return cand
+            for ext in (image_path.suffix, ".tif"):
+                cand = image_path.with_name(image_path.stem + suffix + ext)
+                if cand.is_file():
+                    return cand
         return None
 
     def try_auto_mask(self, state: SessionState) -> Optional[str]:
@@ -391,9 +408,7 @@ class SessionManager:
         mp = self._auto_mask_path(state.current_path)
         if mp is None:
             return None
-        # if the detected file is the base mask, prefer its *_edited sibling
-        edited = self._edited_mask_path(mp)
-        load = edited if edited.exists() else mp
+        load = self._newest_mask_path(mp)
         try:
             self.set_mask(state, load, source_path=mp)
             return str(load)
@@ -409,14 +424,40 @@ class SessionManager:
         mp = self._auto_mask_path(state.current_path)
         if mp is None:
             return None
-        edited = self._edited_mask_path(mp)
         try:
-            arr = np.asarray(imageio.imread(edited if edited.exists() else mp))
+            arr = np.asarray(imageio.imread(self._newest_mask_path(mp)))
         except Exception:
             return None
         if arr.shape != tuple(state.current_image.shape[:2]):
             return None
         return arr
+
+    def save_labels(self, image: Path, labels: np.ndarray, *, has_folder: bool = True) -> dict[str, Any]:
+        """Write the cell labels of a 2D *image* to its ``*_masks_edited`` TIFF, beside
+        it. Returns the number of ``cells`` and the ``path``. If the image is in no folder
+        of the user, or that one cannot be written, there is no path but the file
+        itself: its ``name``, its bytes (``tiff``, base64), and the ``reason``."""
+        import tifffile
+        labels = _narrow_labels(labels)
+        cells = np.unique(labels)
+        result: dict[str, Any] = {"cells": int(cells.size - (cells[:1] == 0).sum())}
+        mask = self._auto_mask_path(image)
+        if mask is None or mask.parent != image.parent:
+            mask = image.with_name(image.stem + "_masks" + image.suffix)
+        dest = self._edited_mask_path(mask)
+        reason = "This image has no folder on the server."
+        if has_folder:
+            try:
+                self._write_mask_atomic(dest, labels, **_LABEL_TIFF)
+                return {**result, "path": str(dest)}
+            except OSError as exc:
+                if exc.errno not in _NO_FOLDER:
+                    raise
+                reason = f"The folder of the image cannot be written ({exc.strerror})."
+        buffer = io.BytesIO()
+        tifffile.imwrite(buffer, labels, **_LABEL_TIFF)
+        return {**result, "name": dest.name, "reason": reason,
+                "tiff": base64.b64encode(buffer.getvalue()).decode("ascii")}
 
     def _maybe_auto_mask(self, state: SessionState) -> None:
         """Auto-attach a sidecar/env mask to a freshly loaded volume (best effort).
@@ -432,8 +473,7 @@ class SessionManager:
             return
         mp = self._auto_mask_path(state.current_path)
         if mp is not None:
-            edited = self._edited_mask_path(mp)
-            load = edited if edited.exists() else mp
+            load = self._newest_mask_path(mp)
             try:
                 self.set_mask(state, load, source_path=mp)   # resume from edited; keep original as source
             except Exception:
@@ -1131,20 +1171,19 @@ class SessionManager:
         return str(dest)
 
     @staticmethod
-    def _write_mask_atomic(dest: Path, arr: np.ndarray) -> None:
-        """Write the label volume to a temp file then atomically replace, so a
-        crash mid-write can never corrupt the saved mask."""
-        tmp = dest.with_name(dest.name + ".tmp")
+    def _write_mask_atomic(dest: Path, arr: np.ndarray, **options: Any) -> None:
+        """Write the labels to a temp file of its own, then put that in place in one
+        step, so neither a crash nor a second writer can corrupt the saved mask.
+        *options* go to ``tifffile.imwrite``. Raises when it cannot be written."""
+        import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
+        tmp = dest.with_name(f"{dest.name}.{secrets.token_hex(4)}.tmp")
         try:
-            import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
-            tifffile.imwrite(str(tmp), arr)
+            tifffile.imwrite(str(tmp), arr, **options)
             _os.replace(tmp, dest)
-        except Exception:
-            try:
-                if tmp.exists():
-                    tmp.unlink()
-            except Exception:
-                pass
+        except BaseException:
+            with suppress(OSError):
+                tmp.unlink()
+            raise
 
     def mask_slice(self, state: SessionState, z: int, axis: int = 0, kind: str = "group"):
         """Raw label bytes for mask slice ``z`` along ``axis`` →

@@ -33,6 +33,7 @@ COLORMAP_JS = WEB_DIR / "js" / "colormap.js"
 UI_UTILS_JS = WEB_DIR / "js" / "ui-utils.js"
 WORKER_CALLS_JS = WEB_DIR / "js" / "worker-calls.js"
 STATE_PERSISTENCE_JS = WEB_DIR / "js" / "state-persistence.js"
+LABEL_FILE_JS = WEB_DIR / "js" / "label-file.js"
 FILE_NAVIGATION_JS = WEB_DIR / "js" / "file-navigation.js"
 CONTROLS_JS = WEB_DIR / "js" / "controls.js"
 PLUGIN_PANEL_JS = WEB_DIR / "js" / "plugin-panel.js"
@@ -86,6 +87,7 @@ JS_FILES = [
     UI_UTILS_JS,
     WORKER_CALLS_JS,
     STATE_PERSISTENCE_JS,
+    LABEL_FILE_JS,
     FILE_NAVIGATION_JS,
     CONTROLS_JS,
     PLUGIN_PANEL_JS,
@@ -119,6 +121,7 @@ JS_STATIC_PATHS = (
     "/static/js/ui-utils.js",
     "/static/js/worker-calls.js",
     "/static/js/state-persistence.js",
+    "/static/js/label-file.js",
     "/static/js/file-navigation.js",
     "/static/js/controls.js",
     "/static/js/plugin-panel.js",

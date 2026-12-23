@@ -49,6 +49,11 @@ class UnknownSession(NotFound):
     error = "unknown session"
 
 
+class ImageNotOpen(APIError):
+    status_code = status.HTTP_409_CONFLICT
+    error = "this image is no longer open"
+
+
 class PluginNotRegistered(NotFound):
     error = "plugin not registered"
 

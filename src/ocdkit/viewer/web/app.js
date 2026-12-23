@@ -2587,7 +2587,7 @@ if (resetViewButton) {
   });
 }
 if (saveStateButton) {
-  saveStateButton.addEventListener('click', () => ViewerState.saveNow());
+  saveStateButton.addEventListener('click', saveLabels);
 }
 // rotate: in 3D, 90 degrees about the chosen axis (the View pane's axis button);
 // in 2D, the image in its plane
@@ -4451,6 +4451,28 @@ async function loadSidecarMask(opening) {
     updateHistoryButtons();
   } catch (err) {
     console.warn('sidecar mask load failed', err);
+  }
+}
+
+// One label per cell, also while the mask holds color groups.
+function cellLabels() {
+  return nColorActive ? instanceLabelsFromGroups(maskValues, nColorInstanceMask, imgWidth, imgHeight) : maskValues;
+}
+
+// The Save button: a file with the cell labels. The edits are also saved with their steps
+// to undo, as after every change.
+function saveLabels() {
+  if (!ViewerState.isReady()) return;   // the labels on the page are those of another image
+  ViewerState.saveNow();
+  const session = encodeURIComponent(sessionId);
+  if (savedState) {
+    const image = encodeURIComponent(currentImagePath || '');
+    ViewerLabelFile.save({
+      image: currentImageName, url: `/api/save_labels/${session}?image=${image}`, labels: cellLabels(),
+    });
+  } else {   // a volume, whose labels are on the server
+    const cells = ((window.__viewerVolumeLabels && window.__viewerVolumeLabels()) || []).length;
+    ViewerLabelFile.save({ image: currentImageName, url: `/api/save_mask/${session}`, cells });
   }
 }
 
@@ -9114,57 +9136,61 @@ function formatLabelsFromCurrentMask() {
   });
 }
 
-// N-color OFF on a 2D mask: rebuild cell labels from the current color groups.
-// Each 4-connected region of one group is a cell. It keeps the label it had when
-// N-color was switched on (the saved label of that group covering most of it),
-// so strokes painted in N-color mode extend, merge, or erase cells just as they
-// looked; a region with no saved label of its own group becomes a new cell.
+// The cell labels behind the color groups of a 2D mask. `saved` has the labels from when
+// N-color was switched on, or null. Each connected region of one group is a cell and keeps
+// the saved label of that group that covers most of it, so strokes painted in N-color mode
+// extend, merge, or erase cells just as they looked; a region without one becomes a new
+// cell. Two saved cells of one group stay apart where they only touch each other: the
+// coloring allows that for a contact of one pixel.
 function instanceLabelsFromGroups(groups, saved, width, height) {
   const n = groups.length;
   const out = new Uint32Array(n);
-  const haveSaved = Boolean(saved && saved.length === n);
+  // the saved label of each pixel that still has the group of its cell
+  const kept = new Uint32Array(n);
   let nextLabel = 1;
-  // each saved label's group when N-color went on (majority over its pixels)
-  const groupOf = new Map();
-  if (haveSaved) {
-    const votes = new Map();
+  if (saved && saved.length === n) {
+    const votes = new Map();   // label -> group -> pixels
     for (let i = 0; i < n; i += 1) {
-      const l = saved[i] | 0;
-      if (l <= 0) continue;
+      const l = saved[i];
+      if (!l) continue;
       if (l >= nextLabel) nextLabel = l + 1;
-      const g = groups[i] | 0;
-      if (g <= 0) continue;
+      const g = groups[i];
+      if (!g) continue;
       let v = votes.get(l);
       if (!v) { v = new Map(); votes.set(l, v); }
       v.set(g, (v.get(g) || 0) + 1);
     }
+    const groupOf = new Map();
     votes.forEach((v, l) => {
       let best = 0; let bestN = -1;
       v.forEach((c, g) => { if (c > bestN) { bestN = c; best = g; } });
       groupOf.set(l, best);
     });
+    for (let i = 0; i < n; i += 1) {
+      if (saved[i] && groups[i] && groupOf.get(saved[i]) === groups[i]) kept[i] = saved[i];
+    }
   }
   const seen = new Uint8Array(n);
-  const stack = new Int32Array(n);
-  const members = new Int32Array(n);
+  const members = new Int32Array(n);   // of the region, those from `next` on still to visit
   for (let s = 0; s < n; s += 1) {
-    const g = groups[s] | 0;
-    if (g <= 0 || seen[s]) continue;
-    let top = 0; let count = 0;
-    stack[top++] = s; seen[s] = 1;
+    const g = groups[s];
+    if (!g || seen[s]) continue;
+    let count = 0;
+    members[count++] = s; seen[s] = 1;
     const tally = new Map();
-    while (top > 0) {
-      const i = stack[--top];
-      members[count++] = i;
-      if (haveSaved) {
-        const l = saved[i] | 0;
-        if (l > 0 && groupOf.get(l) === g) tally.set(l, (tally.get(l) || 0) + 1);
-      }
+    for (let next = 0; next < count; next += 1) {
+      const i = members[next];
+      const label = kept[i];
+      if (label) tally.set(label, (tally.get(label) || 0) + 1);
       const x = i % width; const y = (i - x) / width;
-      if (x > 0 && !seen[i - 1] && (groups[i - 1] | 0) === g) { seen[i - 1] = 1; stack[top++] = i - 1; }
-      if (x < width - 1 && !seen[i + 1] && (groups[i + 1] | 0) === g) { seen[i + 1] = 1; stack[top++] = i + 1; }
-      if (y > 0 && !seen[i - width] && (groups[i - width] | 0) === g) { seen[i - width] = 1; stack[top++] = i - width; }
-      if (y < height - 1 && !seen[i + width] && (groups[i + width] | 0) === g) { seen[i + width] = 1; stack[top++] = i + width; }
+      const x0 = Math.max(x - 1, 0); const x1 = Math.min(x + 1, width - 1);
+      for (let ny = Math.max(y - 1, 0); ny <= Math.min(y + 1, height - 1); ny += 1) {
+        for (let j = ny * width + x0; j <= ny * width + x1; j += 1) {
+          if (seen[j] || groups[j] !== g || (label && kept[j] && kept[j] !== label)) continue;
+          seen[j] = 1;
+          members[count++] = j;
+        }
+      }
     }
     let label = 0; let bestN = 0;
     tally.forEach((c, l) => { if (c > bestN || (c === bestN && l < label)) { bestN = c; label = l; } });
@@ -10877,6 +10903,15 @@ if (sidebarEl) {
 }
 
 window.addEventListener('keydown', (evt) => {
+  // Also from a slider or a text field: the browser would save the page instead.
+  if ((evt.ctrlKey || evt.metaKey) && !evt.altKey && !evt.shiftKey && evt.key.toLowerCase() === 's') {
+    evt.preventDefault();
+    if (!evt.repeat) {
+      flashButton(saveStateButton);
+      saveLabels();
+    }
+    return;
+  }
   // Bail when the user is typing into any editable field, so bare-letter
   // shortcuts (w/s/e/h, …) aren't stolen mid-typing. Beyond native
   // <input>, this must cover <textarea> (e.g. the tooltip editor) and

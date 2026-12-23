@@ -5,15 +5,17 @@ from __future__ import annotations
 import base64
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from ..dependencies import get_session_state
-from ..exceptions import BadRequest, NotFound, UnknownSession
+from ..exceptions import APIError, BadRequest, ImageNotOpen, NotFound, UnknownSession
 from ..routes import _choose_path_osascript
 from ..schemas import (
     OpenImageFolderPayload,
@@ -524,6 +526,38 @@ def api_save_mask(session_id: str) -> dict:
         raise UnknownSession() from exc
     path = SESSION_MANAGER.save_edited_mask(state)
     return {"ok": path is not None, "path": path}
+
+
+@router.post("/save_labels/{session_id}")
+async def api_save_labels(session_id: str, request: Request, image: str = "") -> dict:
+    """Write the cell labels of the 2D ``image`` (the page config's imagePath, empty for
+    the sample) to a file beside it, see :meth:`SessionManager.save_labels`. The body is
+    one little-endian uint32 per pixel, plain or as gzip."""
+    # (as when the page is loaded: a page can still save after a restart of the server)
+    state = await run_in_threadpool(SESSION_MANAGER.get_or_create, session_id)
+    path, shape = state.current_path, state.current_image.shape[:2]
+    if image != str(path or "") or state.current_volume is not None:
+        raise ImageNotOpen(detail="another image was opened in this session; reload the page")
+    size = 4 * shape[0] * shape[1]
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > size + 1024:   # gzip adds a little to labels that it cannot compress
+            break
+    if body.startswith(b"\x1f\x8b") and len(body) != size:
+        try:
+            body = zlib.decompressobj(wbits=31).decompress(body, size + 1)
+        except zlib.error as exc:
+            raise BadRequest("the labels arrived damaged") from exc
+    if len(body) != size:
+        raise BadRequest("the labels do not have the size of the image")
+    labels = np.frombuffer(body, "<u4").reshape(shape)
+    has_folder = path is not None and _UPLOAD_DIR not in path.parents
+    try:
+        return {"ok": True, **await run_in_threadpool(
+            SESSION_MANAGER.save_labels, path or Path("sample.tif"), labels, has_folder=has_folder)}
+    except OSError as exc:
+        raise APIError(exc.strerror or str(exc)) from exc
 
 
 @router.get("/volume_bundle/{session_id}")
