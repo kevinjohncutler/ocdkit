@@ -1892,6 +1892,41 @@ button:not(:disabled):hover {
   color: var(--accent-ink, #161616);
 }
 
+/* messages at the top of the page (js/notice.js) */
+.viewer-notices {
+  position: fixed;
+  top: 12px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 10000;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.viewer-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--panel-surface);
+  color: var(--panel-text-color);
+  border: 1px solid var(--panel-border);
+  border-radius: calc(var(--slider-track-height) / 2 + 6px);
+  padding: 6px 6px 6px 14px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.35);
+  backdrop-filter: blur(var(--control-blur));
+  -webkit-backdrop-filter: blur(var(--control-blur));
+  font-size: 0.8rem;
+  line-height: 1.3;
+}
+
+.viewer-notice .omni-confirm-button {
+  flex-shrink: 0;
+}
+
 .omni-context-backdrop {
   position: fixed;
   inset: 0;

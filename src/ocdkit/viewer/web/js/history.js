@@ -76,7 +76,7 @@
     return result;
   }
 
-  function restore(serialized, decoder, expectedLength) {
+  function restore(serialized, decoder) {
     clear();
     if (!serialized || typeof serialized !== 'object') {
       return;
@@ -84,11 +84,11 @@
     const decode = typeof decoder === 'function'
       ? decoder
       : (value) => value;
-    fillStack(state.undo, serialized.undo, decode, expectedLength);
-    fillStack(state.redo, serialized.redo, decode, expectedLength);
+    fillStack(state.undo, serialized.undo, decode);
+    fillStack(state.redo, serialized.redo, decode);
   }
 
-  function fillStack(target, serialized, decode, expectedLength) {
+  function fillStack(target, serialized, decode) {
     if (!Array.isArray(serialized)) {
       return;
     }
@@ -96,7 +96,7 @@
     for (let i = start; i < serialized.length; i += 1) {
       const entry = serialized[i] || {};
       target.push({
-        indices: decode(entry.indices, expectedLength),
+        indices: decode(entry.indices),
         before: decode(entry.before),
         after: decode(entry.after),
       });

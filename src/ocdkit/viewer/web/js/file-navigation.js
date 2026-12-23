@@ -56,27 +56,66 @@
     }
   }
 
-  function dimPage() {
-    // no-op — user prefers no visual dimming during navigation
-  }
-
-  function undimPage() {
-    // no-op
-  }
-
   // ---------------------------------------------------------------------------
   // Core navigation
   // ---------------------------------------------------------------------------
 
+  // Open another image: request() asks the server and resolves to its answer.
+  // Resolves to whether another image was opened.
+  function leaveImage(request) {
+    return navigate(function () {
+      return request().then(function (result) {
+        // a stroke can be made while the server reads the image
+        return whenSaved(function () {
+          handleNavigationResult(result);
+          return Boolean(result && result.ok);
+        });
+      });
+    });
+  }
+
+  function navigate(go) {
+    if (_navigationInFlight) { return Promise.resolve(false); }
+    _navigationInFlight = true;
+    return whenSaved(go).catch(function (err) {
+      console.warn('could not open the image:', err);
+      return false;
+    }).then(function (opened) {
+      _navigationInFlight = false;
+      return opened;
+    });
+  }
+
+  // go() once the edits on this image are saved. If they cannot be, the page stays
+  // here, and goes on only if the user says so.
+  function whenSaved(go) {
+    if (typeof _saveBeforeNavigate !== 'function') { return Promise.resolve(go()); }
+    return _saveBeforeNavigate(function () { navigate(go); }).then(function (mayLeave) {
+      return mayLeave ? go() : false;
+    });
+  }
+
+  // The JSON answer to a POST. A refused request is an error with the server's text.
+  function post(url, body) {
+    var isForm = body instanceof FormData;
+    return fetch(url, {
+      method: 'POST',
+      headers: isForm ? {} : { 'Content-Type': 'application/json' },
+      body: isForm ? body : JSON.stringify(body),
+    }).then(function (response) {
+      if (response.ok) { return response.json(); }
+      return response.text().then(function (text) { throw new Error(url + ' ' + response.status + ' ' + text); });
+    });
+  }
+
   function requestImageChange(opts) {
     if (!opts) { opts = {}; }
-    if (_navigationInFlight) { return Promise.resolve(); }
     var path = opts.path || null;
     var direction = opts.direction || null;
     var sessionId = typeof _getSessionId === 'function' ? _getSessionId() : null;
     if (!sessionId) {
       console.warn('Session not initialized; cannot change image');
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
     var payload = { sessionId: sessionId };
     if (typeof path === 'string' && path) {
@@ -85,33 +124,7 @@
     if (typeof direction === 'string' && direction) {
       payload.direction = direction;
     }
-    _navigationInFlight = true;
-    dimPage();
-    var save = typeof _saveBeforeNavigate === 'function'
-      ? _saveBeforeNavigate()
-      : Promise.resolve();
-    return save.catch(function () {}).then(function () {
-      return fetch('/api/open_image', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
-      });
-    }).then(function (response) {
-      if (!response.ok) {
-        return response.text().catch(function () { return 'unknown'; }).then(function (message) {
-          console.warn('open_image failed', response.status, message);
-          undimPage();
-        });
-      }
-      return response.json().catch(function () { return {}; }).then(function (result) {
-        handleNavigationResult(result);
-      });
-    }).catch(function (err) {
-      console.warn('open_image request failed', err);
-      undimPage();
-    }).then(function () {
-      _navigationInFlight = false;
-    });
+    return leaveImage(function () { return post('/api/open_image', payload); });
   }
 
   // Browser-side single-file picker. Uploads bytes to /api/upload_image so it
@@ -129,49 +142,26 @@
   }
 
   function selectImageFile() {
-    if (_navigationInFlight) { return Promise.resolve(); }
+    if (_navigationInFlight) { return Promise.resolve(false); }
     var sessionId = typeof _getSessionId === 'function' ? _getSessionId() : null;
     if (!sessionId) {
       console.warn('Session not initialized; cannot pick image');
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
     var inp = _ensureFilePickerInput();
     inp.value = '';
     return new Promise(function (resolve) {
       var done = false;
-      function finish(result) {
+      function finish(opened) {
         if (done) return;
         done = true;
         inp.removeEventListener('change', onChange);
-        resolve(result || null);
+        resolve(opened);
       }
       function onChange() {
         var f = inp.files && inp.files[0];
-        if (!f) return finish(null);
-        _navigationInFlight = true;
-        var save = typeof _saveBeforeNavigate === 'function'
-          ? _saveBeforeNavigate()
-          : Promise.resolve();
-        save.catch(function () {}).then(function () {
-          var fd = new FormData();
-          fd.append('sessionId', sessionId);
-          fd.append('file', f, f.name);
-          return fetch('/api/upload_image', { method: 'POST', body: fd });
-        }).then(function (response) {
-          if (!response.ok) {
-            return response.text().catch(function () { return ''; }).then(function (msg) {
-              console.warn('upload_image failed', response.status, msg);
-            });
-          }
-          return response.json().then(function (result) {
-            handleNavigationResult(result);
-          });
-        }).catch(function (err) {
-          console.warn('upload_image request failed', err);
-        }).then(function () {
-          _navigationInFlight = false;
-          finish();
-        });
+        if (!f) return finish(false);
+        leaveImage(function () { return uploadImage(f); }).then(finish);
       }
       inp.addEventListener('change', onChange, { once: true });
       inp.click();
@@ -197,51 +187,36 @@
   }
 
   function selectImageFolder() {
-    if (_navigationInFlight) { return Promise.resolve(); }
+    if (_navigationInFlight) { return Promise.resolve(false); }
     var sessionId = typeof _getSessionId === 'function' ? _getSessionId() : null;
     if (!sessionId) {
       console.warn('Session not initialized; cannot pick folder');
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
     var inp = _ensureFolderPickerInput();
     inp.value = '';
     return new Promise(function (resolve) {
       var done = false;
-      function finish() {
+      function finish(opened) {
         if (done) return;
         done = true;
         inp.removeEventListener('change', onChange);
-        resolve(null);
+        resolve(opened);
       }
       function onChange() {
         var allFiles = inp.files ? Array.from(inp.files) : [];
         var images = allFiles.filter(function (f) { return _IMAGE_EXTS.test(f.name); });
-        if (!images.length) return finish();
-        _navigationInFlight = true;
-        var save = typeof _saveBeforeNavigate === 'function'
-          ? _saveBeforeNavigate()
-          : Promise.resolve();
+        if (!images.length) return finish(false);
         // Upload each image sequentially. The last response carries the
         // session into the right state; the navigator dropdown then refreshes
         // automatically via handleNavigationResult.
-        save.catch(function () {}).then(function () {
+        leaveImage(function () {
           return images.reduce(function (chain, f) {
             return chain.then(function () {
-              var fd = new FormData();
-              fd.append('sessionId', sessionId);
-              fd.append('file', f, f.name);
-              return fetch('/api/upload_image', { method: 'POST', body: fd })
-                .then(function (r) { return r.ok ? r.json() : null; });
+              return uploadImage(f).catch(function () { return null; });
             });
           }, Promise.resolve(null));
-        }).then(function (lastResult) {
-          if (lastResult) handleNavigationResult(lastResult);
-        }).catch(function (err) {
-          console.warn('folder upload failed', err);
-        }).then(function () {
-          _navigationInFlight = false;
-          finish();
-        });
+        }).then(finish);
       }
       inp.addEventListener('change', onChange, { once: true });
       inp.click();
@@ -251,50 +226,25 @@
   function openImageFolder(path) {
     if (!path) {
       console.warn('No path provided for openImageFolder');
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
-    if (_navigationInFlight) { return Promise.resolve(); }
     var sessionId = typeof _getSessionId === 'function' ? _getSessionId() : null;
-    _navigationInFlight = true;
-    dimPage();
-    var save = typeof _saveBeforeNavigate === 'function'
-      ? _saveBeforeNavigate()
-      : Promise.resolve();
-    return save.catch(function () {}).then(function () {
-      return fetch('/api/open_image_folder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId: sessionId, path: path }),
-      });
-    }).then(function (response) {
-      if (!response.ok) {
-        return response.text().catch(function () { return 'unknown'; }).then(function (message) {
-          console.warn('open_image_folder failed', response.status, message);
-          undimPage();
-        });
-      }
-      return response.json().catch(function () { return {}; }).then(function (result) {
-        handleNavigationResult(result);
-      });
-    }).catch(function (err) {
-      console.warn('open_image_folder request failed', err);
-      undimPage();
-    }).then(function () {
-      _navigationInFlight = false;
+    return leaveImage(function () {
+      return post('/api/open_image_folder', { sessionId: sessionId, path: path });
     });
   }
 
   function openImageByPath(path) {
     if (!path) {
       console.warn('No path provided for openImageByPath');
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
     return requestImageChange({ path: path });
   }
 
   function navigateDirectory(delta) {
     if (delta === 0) {
-      return Promise.resolve();
+      return Promise.resolve(false);
     }
     var direction = delta > 0 ? 'next' : 'prev';
     return requestImageChange({ direction: direction });
@@ -338,29 +288,13 @@
     var formData = new FormData();
     formData.append('file', file);
     formData.append('sessionId', sessionId);
-    return fetch('/api/upload_image', {
-      method: 'POST',
-      body: formData,
-    }).then(function (response) {
-      if (!response.ok) {
-        return response.text().then(function (t) { throw new Error(t); });
-      }
-      return response.json();
-    });
+    return post('/api/upload_image', formData);
   }
 
   function uploadModel(file) {
     var formData = new FormData();
     formData.append('file', file);
-    return fetch('/api/upload_model', {
-      method: 'POST',
-      body: formData,
-    }).then(function (response) {
-      if (!response.ok) {
-        return response.text().then(function (t) { throw new Error(t); });
-      }
-      return response.json();
-    });
+    return post('/api/upload_model', formData);
   }
 
   function setupDragAndDrop(viewer, dropOverlay) {
@@ -439,11 +373,7 @@
         openImageByPath(filePath);
       } else if (file) {
         // Browser mode — upload the file (server validates format)
-        uploadImage(file).then(function (result) {
-          handleNavigationResult(result);
-        }).catch(function (err) {
-          console.warn('Image upload failed', err);
-        });
+        leaveImage(function () { return uploadImage(file); });
       }
     });
 
@@ -474,6 +404,11 @@
 
     if (!imageNavigator) {
       return;
+    }
+    function keepCurrentUnless(opened) {
+      if (opened) return;   // the new image has filled the list again
+      imageNavigator.value = currentImagePath || '';
+      refreshDropdownFn('imageNavigator');
     }
     function syncDropdownMenu() {
       var dd = getDropdownFn('imageNavigator');
@@ -519,15 +454,9 @@
       _navigatorChangeHandler = function () {
         var v = imageNavigator.value;
         if (v === '__open_file__') {
-          selectImageFile().then(function () {
-            imageNavigator.value = currentImagePath || '';
-            refreshDropdownFn('imageNavigator');
-          });
+          selectImageFile().then(keepCurrentUnless);
         } else if (v === '__open_folder__') {
-          selectImageFolder().then(function () {
-            imageNavigator.value = currentImagePath || '';
-            refreshDropdownFn('imageNavigator');
-          });
+          selectImageFolder().then(keepCurrentUnless);
         }
       };
       imageNavigator.addEventListener('change', _navigatorChangeHandler);
@@ -581,22 +510,14 @@
         return;
       }
       if (nextPath === '__open_file__') {
-        selectImageFile().then(function () {
-          imageNavigator.value = currentImagePath || '';
-          refreshDropdownFn('imageNavigator');
-        });
+        selectImageFile().then(keepCurrentUnless);
         return;
       }
       if (nextPath === '__open_folder__') {
-        selectImageFolder().then(function () {
-          imageNavigator.value = currentImagePath || '';
-          refreshDropdownFn('imageNavigator');
-        });
+        selectImageFolder().then(keepCurrentUnless);
         return;
       }
-      openImageByPath(nextPath).catch(function (err) {
-        console.warn('openImageByPath failed', err);
-      });
+      openImageByPath(nextPath).then(keepCurrentUnless);
     };
     imageNavigator.addEventListener('change', _navigatorChangeHandler);
   }

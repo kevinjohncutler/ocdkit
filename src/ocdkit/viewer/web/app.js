@@ -850,7 +850,7 @@ function applyMaskRedrawImmediate() {
 
 ViewerFileNav.init({
   getSessionId: function () { return sessionId; },
-  saveBeforeNavigate: function () { return saveViewerState({ immediate: true }); },
+  saveBeforeNavigate: ViewerState.saveBeforeLeaving,
   onReinitialize: function (config) { reinitializeForNewImage(config); },
 });
 
@@ -2594,7 +2594,7 @@ if (resetViewButton) {
 }
 if (saveStateButton) {
   saveStateButton.addEventListener('click', () => {
-    saveViewerState({ immediate: true }).catch(() => {});
+    saveViewerState().catch(() => {});  // a notice tells about a failure
   });
 }
 // rotate: in 3D, 90 degrees about the chosen axis (the View pane's axis button);
@@ -2668,6 +2668,7 @@ ViewerState.init({
   getLocalStateKey: function () { return localStateKey; },
   getSessionId: function () { return sessionId; },
   getCurrentImagePath: function () { return currentImagePath; },
+  getImageName: function () { return currentImageName; },
 });
 const undoStack = typeof ViewerHistory.getUndoStack === 'function'
   ? ViewerHistory.getUndoStack()
@@ -4393,10 +4394,10 @@ function serializeHistoryState() {
   return { undo: [], redo: [] };
 }
 
-function restoreHistoryState(serialized, expectedLength) {
+function restoreHistoryState(serialized) {
   if (typeof ViewerHistory.restore === 'function') {
     try {
-      ViewerHistory.restore(serialized || {}, decodeHistoryField, expectedLength);
+      ViewerHistory.restore(serialized || {}, decodeHistoryField);
       updateHistoryButtons();
       return;
     } catch (err) {
@@ -4524,10 +4525,7 @@ function restoreViewerState(saved) {
     } else {
       outlineState.fill(0);
     }
-    restoreHistoryState(
-      { undo: saved.undoStack, redo: saved.redoStack },
-      expectedLength,
-    );
+    restoreHistoryState({ undo: saved.undoStack, redo: saved.redoStack });
     if (typeof saved.currentLabel === 'number') {
       currentLabel = saved.currentLabel;
     }
@@ -11108,13 +11106,12 @@ window.addEventListener('keyup', (evt) => {
   }
 });
 
-// Always save to localStorage on page unload (server save requires sessionId)
-window.addEventListener('beforeunload', () => {
-  try {
-    saveViewerState({ immediate: true });
-  } catch (_) {
-    /* ignore */
-  }
+// The page cannot wait for a save while it is closed, so the browser asks first.
+window.addEventListener('beforeunload', (evt) => {
+  if (!ViewerState.isStateDirty()) return;
+  saveViewerState().catch(() => {});
+  evt.preventDefault();
+  evt.returnValue = '';
 });
 
 function initialize() {

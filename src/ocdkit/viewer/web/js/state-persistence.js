@@ -175,13 +175,20 @@
   }
 
   // ---------------------------------------------------------------------------
-  // State save scheduling
+  // Saving
   // ---------------------------------------------------------------------------
 
-  var _stateSaveTimer = null;
-  var _stateDirty = false;
-  var _stateDirtySeq = 0;
-  var _lastSavedSeq = 0;
+  var SAVE_DELAY_MS = 600;       // after the last change
+  var RETRY_DELAY_MS = 5000;     // doubled after every further failure
+  var MAX_RETRY_DELAY_MS = 60000;
+  var UNSAVED = 'unsaved-edits';  // the notice
+
+  var _saveTimer = null;
+  var _saves = Promise.resolve();  // one request at a time
+  var _changes = 0;                // changes made so far
+  var _savedChanges = 0;           // how many of them the server has
+  var _failures = 0;               // saves that failed since the last good one
+  var _leave = null;               // leaves the image, while the user is asked about that
   var _isRestoringState = false;
 
   // Callbacks supplied via init()
@@ -189,18 +196,14 @@
   var _getLocalStateKey = null;
   var _getSessionId = null;
   var _getCurrentImagePath = null;
-
-  function nextStateDirtySeq() {
-    _stateDirtySeq += 1;
-    return _stateDirtySeq;
-  }
+  var _getImageName = null;
 
   function getStateDirtySeq() {
-    return _stateDirtySeq;
+    return _changes;
   }
 
   function isStateDirty() {
-    return _stateDirty;
+    return _changes !== _savedChanges;
   }
 
   function isRestoringState() {
@@ -212,116 +215,117 @@
   }
 
   function resetSaveState() {
-    _stateDirty = false;
-    _stateDirtySeq = 0;
-    _lastSavedSeq = 0;
+    clearTimeout(_saveTimer);
+    _changes = 0;
+    settle(0);
   }
 
-  function scheduleStateSave(delay) {
-    if (delay === undefined) { delay = 600; }
+  // The server has the first `changes` changes, or they no longer matter.
+  function settle(changes) {
+    _savedChanges = changes;
+    _failures = 0;
+    _leave = null;
+    global.ViewerNotice.hide(UNSAVED);
+  }
+
+  function scheduleStateSave() {
     if (_isRestoringState) {
-      stateDebugLog('skip schedule (restoring)', {});
+      stateDebugLog('skip schedule (restoring)');
       return;
     }
-    _stateDirty = true;
-    var scheduledSeq = nextStateDirtySeq();
-    var delayMs = Math.max(150, delay | 0);
-    stateDebugLog('schedule', { seq: scheduledSeq, delay: delayMs, immediate: false });
-    if (_stateSaveTimer) {
-      clearTimeout(_stateSaveTimer);
-    }
-    _stateSaveTimer = setTimeout(function () {
-      _stateSaveTimer = null;
-      stateDebugLog('timer fire', { seq: scheduledSeq });
-      saveViewerState({ seq: scheduledSeq }).catch(function (err) {
-        console.warn('saveViewerState failed', err);
-        stateDebugLog('save error (scheduled)', { seq: scheduledSeq, message: err && err.message ? err.message : String(err) });
-      });
-    }, delayMs);
+    _changes += 1;
+    stateDebugLog('schedule', { seq: _changes });
+    startSaveTimer(SAVE_DELAY_MS);
   }
 
-  function saveViewerState(opts) {
-    if (!opts) { opts = {}; }
-    var immediate = opts.immediate || false;
-    var seq = opts.seq != null ? opts.seq : null;
+  function startSaveTimer(delay) {
+    clearTimeout(_saveTimer);
+    _saveTimer = setTimeout(saveNow, delay);
+  }
 
-    if (!_stateDirty && !immediate) {
-      stateDebugLog('skip save (clean state)', { seq: _stateDirtySeq, immediate: immediate });
-      return Promise.resolve(true);
-    }
-    var requestSeq = typeof seq === 'number' ? seq : _stateDirtySeq;
-    stateDebugLog('save start', {
-      seq: requestSeq,
-      immediate: immediate,
-      dirtySeq: _stateDirtySeq,
-      lastSavedSeq: _lastSavedSeq,
-    });
-    var viewerState = typeof _collectViewerState === 'function' ? _collectViewerState() : {};
-    var localStateKey = typeof _getLocalStateKey === 'function' ? _getLocalStateKey() : '';
-    var sessionId = typeof _getSessionId === 'function' ? _getSessionId() : null;
-    var currentImagePath = typeof _getCurrentImagePath === 'function' ? _getCurrentImagePath() : null;
+  // Save where nobody waits for the outcome. The notice tells about a failure.
+  function saveNow() {
+    saveViewerState().catch(function () {});
+  }
 
-    // Always save to localStorage (works without sessionId)
-    if (typeof window !== 'undefined' && window.localStorage && localStateKey) {
+  // Resolves once the server has every change made so far, rejects if it does not take them.
+  function saveViewerState() {
+    clearTimeout(_saveTimer);
+    _saves = _saves.catch(function () {}).then(sendChanges);
+    return _saves;
+  }
+
+  async function sendChanges() {
+    const changes = _changes;
+    if (changes === _savedChanges) return;
+    stateDebugLog('save start', { seq: changes });
+    try {
+      const viewerState = _collectViewerState();
+      // the browser's own copy, if the state fits into it
       try {
-        window.localStorage.setItem(localStateKey, JSON.stringify(viewerState));
+        global.localStorage.setItem(_getLocalStateKey(), JSON.stringify(viewerState));
       } catch (_) {
         /* ignore */
       }
-    }
-    // Server-side save requires sessionId
-    if (!sessionId) {
-      stateDebugLog('skip server save (no session)', { immediate: immediate, seq: seq });
-      _stateDirty = false;
-      return Promise.resolve(true);
-    }
-    var payload = {
-      sessionId: sessionId,
-      imagePath: currentImagePath,
-      viewerState: viewerState,
-    };
-    var body = JSON.stringify(payload);
-
-    if (immediate && typeof navigator !== 'undefined' && navigator.sendBeacon) {
-      var blob = new Blob([body], { type: 'application/json' });
-      navigator.sendBeacon('/api/save_state', blob);
-      _lastSavedSeq = Math.max(_lastSavedSeq, requestSeq);
-      if (requestSeq === _stateDirtySeq) {
-        _stateDirty = false;
-        stateDebugLog('state clean (beacon)', { seq: requestSeq });
-      } else {
-        stateDebugLog('stale beacon save', { seq: requestSeq, latest: _stateDirtySeq });
+      const sessionId = _getSessionId();
+      if (sessionId) {
+        await post('/api/save_state', { sessionId, imagePath: _getCurrentImagePath(), viewerState });
       }
-      return Promise.resolve(true);
-    }
-
-    return fetch('/api/save_state', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: body,
-      keepalive: immediate,
-    }).then(function (response) {
-      if (!response.ok) {
-        throw new Error('HTTP ' + response.status);
-      }
-      _lastSavedSeq = Math.max(_lastSavedSeq, requestSeq);
-      if (requestSeq === _stateDirtySeq) {
-        _stateDirty = false;
-        stateDebugLog('state clean (fetch)', { seq: requestSeq, status: response.status });
-      } else {
-        stateDebugLog('stale fetch save', { seq: requestSeq, latest: _stateDirtySeq, status: response.status });
-      }
-      return true;
-    }).catch(function (err) {
-      if (!immediate) {
-        _stateDirty = true;
-        stateDebugLog('save failed, state remains dirty', {
-          seq: requestSeq,
-          message: err && err.message ? err.message : String(err),
-        });
+    } catch (err) {
+      stateDebugLog('save failed', { seq: changes, reason: err.message });
+      _failures += 1;
+      showUnsaved(err.message);
+      if (err.mayPass) {
+        startSaveTimer(Math.min(RETRY_DELAY_MS * 2 ** (_failures - 1), MAX_RETRY_DELAY_MS));
       }
       throw err;
-    });
+    }
+    stateDebugLog('saved', { seq: changes });
+    settle(changes);
+  }
+
+  // POST to the API. The error of a failed request says why in words for the user,
+  // and mayPass whether the same request can work later.
+  async function post(url, body) {
+    let response;
+    try {
+      response = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    } catch (_) {
+      throw Object.assign(new Error('the viewer server does not answer'), { mayPass: true });
+    }
+    if (response.ok) return;
+    const answer = await response.json().catch(() => ({}));
+    throw Object.assign(new Error(answer.error || `HTTP ${response.status}`), { mayPass: response.status >= 500 });
+  }
+
+  function showUnsaved(reason) {
+    const actions = [{ label: 'Try again', onClick: saveNow }];
+    if (_leave) actions.push({ label: 'Leave anyway', onClick: leaveAnyway });
+    global.ViewerNotice.show(UNSAVED, `Your edits to ${_getImageName()} are not saved (${reason}).`, { actions });
+  }
+
+  // Save before another image replaces this one. Resolves to whether it may. If the
+  // save fails, the notice also offers to leave without it, by calling leave().
+  async function saveBeforeLeaving(leave) {
+    try {
+      while (isStateDirty()) await saveViewerState();   // a stroke can be made meanwhile
+      return true;
+    } catch (err) {
+      _leave = leave;
+      showUnsaved(err.message);
+      return false;
+    }
+  }
+
+  function leaveAnyway() {
+    const leave = _leave;
+    clearTimeout(_saveTimer);
+    settle(_changes);
+    leave();
   }
 
   // ---------------------------------------------------------------------------
@@ -336,6 +340,7 @@
     _getLocalStateKey = typeof opts.getLocalStateKey === 'function' ? opts.getLocalStateKey : null;
     _getSessionId = typeof opts.getSessionId === 'function' ? opts.getSessionId : null;
     _getCurrentImagePath = typeof opts.getCurrentImagePath === 'function' ? opts.getCurrentImagePath : null;
+    _getImageName = typeof opts.getImageName === 'function' ? opts.getImageName : null;
   }
 
   // ---------------------------------------------------------------------------
@@ -367,7 +372,7 @@
     // Save scheduling
     scheduleStateSave: scheduleStateSave,
     saveViewerState: saveViewerState,
-    nextStateDirtySeq: nextStateDirtySeq,
+    saveBeforeLeaving: saveBeforeLeaving,
     getStateDirtySeq: getStateDirtySeq,
     isStateDirty: isStateDirty,
     isRestoringState: isRestoringState,
