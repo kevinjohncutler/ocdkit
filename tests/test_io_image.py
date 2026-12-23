@@ -49,6 +49,14 @@ class TestRoundTrip:
         assert back.dtype == arr.dtype
         np.testing.assert_array_equal(back, arr)
 
+    @pytest.mark.parametrize("ext", ["png", "jp2", "jxl", "tif", "npy", "npz"])
+    def test_big_endian(self, tmp_path, ext):
+        """Some instruments write 16-bit files in the other byte order."""
+        arr = _noise("uint16", GRAY)
+        path = str(tmp_path / f"a.{ext}")
+        imwrite(path, arr.astype(">u2"))
+        np.testing.assert_array_equal(imread(path), arr)
+
     @pytest.mark.parametrize("ext", ["png", "jpg", "jp2", "jxl", "bmp", "tif", "npy", "npz", "other"])
     @pytest.mark.parametrize("view", [np.s_[..., 0], np.s_[:, ::-1, 0], np.s_[::2, 5:30, 1]])
     def test_view_of_a_color_image(self, tmp_path, ext, view):

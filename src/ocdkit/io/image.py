@@ -82,8 +82,10 @@ def imwrite(filename, arr, **kwargs):
             (np.save if ext == '.npy' else np.savez_compressed)(f, arr, **kwargs)
         return
 
-    # The encoders refuse views with gaps or reversed axes, such as rgb[..., 0].
-    arr = np.ascontiguousarray(arr)
+    # The encoders refuse views with gaps or reversed axes, such as rgb[..., 0], and
+    # some read the bytes of a foreign order (big-endian files) as other numbers.
+    arr = np.asarray(arr)
+    arr = np.ascontiguousarray(arr, dtype=arr.dtype.newbyteorder('='))
 
     if ext in ('.webp', '.jxl'):
         quality = kwargs.pop('quality', None)
