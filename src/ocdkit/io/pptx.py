@@ -2,7 +2,9 @@
 #need an option on spectral color plot to recolor IR
 
 
+import copy as _copy
 import re as _re
+from contextlib import contextmanager as _contextmanager
 
 _SVG_ROOT_RE = _re.compile(rb"(<svg\b[^>]*?)>", _re.DOTALL)
 _SVG_WIDTH_ATTR_RE = _re.compile(rb'\s+width="([^"]*)"')
@@ -38,7 +40,7 @@ def _set_svg_root_dimensions(svg_bytes: bytes,
     return svg_bytes[:m.start()] + open_tag + b">" + svg_bytes[m.end():]
 
 
-def _unwrap_figs(figs, caller):
+def _unwrap_figs(figs, caller, *, fontcolor=None, axcolor=None):
     """Normalize an iterable of figs to a list of matplotlib Figures.
 
     Accepts:
@@ -54,6 +56,11 @@ def _unwrap_figs(figs, caller):
         :class:`ocdkit.io.LiveFigure`) — rendered to an ``SvgFigure``
         on demand, then treated as above.
 
+    ``fontcolor`` and ``axcolor`` recolor a copy of the SVG, before it is
+    rasterized, so that both variants on the slide have the colors.  The
+    copy also loses its opaque background, which would sit on the slide's
+    own background as a card.
+
     Anything else raises a TypeError naming the offending type.
     """
     from matplotlib.figure import Figure as _MplFigure
@@ -68,6 +75,10 @@ def _unwrap_figs(figs, caller):
         if isinstance(fig, _MplFigure):
             out.append(fig)
         elif isinstance(fig, _SvgFigure):
+            if fontcolor is not None or axcolor is not None:
+                fig = _copy.deepcopy(fig)
+                fig.apply_color_scheme(font=fontcolor, axes=axcolor)
+                fig.set_facecolor("none")
             out.append(_svgfigure_to_mpl(fig))
         else:
             hint = ""
@@ -81,6 +92,57 @@ def _unwrap_figs(figs, caller):
                 f"got {type(fig).__name__}{hint}"
             )
     return out
+
+
+@_contextmanager
+def _borrowed(fig, *, fontcolor=None, axcolor=None):
+    """Lend a matplotlib figure to an export, with other colors if wanted.
+
+    The figure comes back as it was: in its own colors, at its own
+    resolution, and on its own canvas, which ``fig.show()`` needs.
+    """
+    from matplotlib.axis import Axis
+    from matplotlib.spines import Spine
+    from matplotlib.text import Text
+    from .fig_export import FigureCanvas
+
+    canvas, dpi = fig.canvas, fig.dpi
+    colors, ticks = [], []
+    try:
+        # Before anything else, or a window would follow every change.
+        FigureCanvas(fig)
+        if fontcolor is not None or axcolor is not None:
+            artists = fig.findobj(lambda artist: isinstance(artist, (Text, Spine)))
+            for axis in fig.findobj(Axis):
+                ticks.append((axis, dict(axis._major_tick_kw),
+                              len(axis.majorTicks), len(axis.minorTicks)))
+                # findobj leaves out the ticks that the current limits do not
+                # need, but they are recolored too and can be shown again.
+                for tick in (*axis.majorTicks, *axis.minorTicks):
+                    artists += tick.findobj()
+            # The attributes, because one setter can change several of them.
+            colors = [(artist, {name: value for name, value in vars(artist).items() if "color" in name})
+                      for artist in artists]
+        for ax in fig.get_axes():
+            if fontcolor is not None:
+                ax.tick_params(colors=fontcolor)
+            if axcolor is not None:
+                for spine in ax.spines.values():
+                    spine.set_color(axcolor)
+                ax.tick_params(color=axcolor)
+        if fontcolor is not None:
+            for text in fig.findobj(Text):
+                text.set_color(fontcolor)
+        yield
+    finally:
+        for artist, old in colors:
+            vars(artist).update(old)
+        for axis, params, n_major, n_minor in ticks:
+            axis._major_tick_kw = params
+            # Ticks made in the meantime have the colors of the slide.
+            del axis.majorTicks[n_major:], axis.minorTicks[n_minor:]
+        fig.set_dpi(dpi)
+        fig.set_canvas(canvas)
 
 
 _SVG_BRIDGE_RENDER_DPI = 200  # quality of the SVG → raster handoff
@@ -290,10 +352,11 @@ def _array_to_mpl_figure(arr, render_dpi):
     inches-times-final-dpi blowup we'd get from a figsize-in-inches
     bridge.
     """
-    import matplotlib.pyplot as plt
+    # Not through pyplot, which would keep the figure open.
+    from matplotlib.figure import Figure
     h, w = arr.shape[:2]
-    fig, ax = plt.subplots(figsize=(w / render_dpi, h / render_dpi),
-                            dpi=render_dpi)
+    fig = Figure(figsize=(w / render_dpi, h / render_dpi), dpi=render_dpi)
+    ax = fig.add_subplot()
     ax.imshow(arr)
     ax.set_position([0, 0, 1, 1])
     ax.axis("off")
@@ -336,8 +399,8 @@ def figs_to_deck(
 ):
     """
     Build a PPTX deck by delegating to figs_to_deck_precise_combined to ensure
-    identical behavior to the demo path. Applies optional color overrides to
-    figures before export, then constructs a per-slide options list.
+    identical behavior to the demo path. ``fontcolor`` and ``axcolor`` are the
+    colors of text and axes on the slides; the figures passed in keep theirs.
 
     Per-slide titles default to each input handle's ``.title`` attribute
     (e.g. a :class:`ocdkit.io.LiveFigure`) when ``titles=`` is not supplied.
@@ -347,53 +410,10 @@ def figs_to_deck(
         _handle_titles = [getattr(f, "title", None) for f in figs]
         if any(t is not None for t in _handle_titles):
             titles = _handle_titles
-    # Pre-apply the color scheme on Figure-abstraction inputs BEFORE
-    # rasterizing.  For SvgFigure the recolor mutates the underlying
-    # SVG, so the colors carry into both the PNG rasterization (via
-    # the bridge) and the natively-embedded SVG variant.  Also drop
-    # the SVG's own opaque background so the slide background shows
-    # through naturally — otherwise the SVG renders as a coloured card
-    # sitting on top of whatever ``background_rgb`` was set.
-    if fontcolor is not None or axcolor is not None:
-        from ocdkit.io import SvgFigure as _SvgFigure
-        for fig in figs:
-            if isinstance(fig, _SvgFigure):
-                fig.apply_color_scheme(font=fontcolor, axes=axcolor)
-                fig.set_facecolor("none")
     # Normalize: accept mpl Figures, SvgFigure, or LiveFigure handles; SVG-backed
     # ones get rasterized so the legacy precise-export path (which is
     # matplotlib-native) can consume them unchanged.
-    figs = _unwrap_figs(figs, "figs_to_deck")
-    # Optional color overrides before cropping/rasterization
-    if fontcolor is not None or axcolor is not None:
-        from matplotlib.text import Text
-        for fig in figs:
-            for ax in fig.get_axes():
-                if fontcolor is not None:
-                    ax.title.set_color(fontcolor)
-                    if ax.xaxis is not None:
-                        ax.xaxis.label.set_color(fontcolor)
-                    if ax.yaxis is not None:
-                        ax.yaxis.label.set_color(fontcolor)
-                    ax.tick_params(colors=fontcolor)
-                    for txt in getattr(ax, "texts", []):
-                        try:
-                            txt.set_color(fontcolor)
-                        except Exception:
-                            pass
-                if axcolor is not None:
-                    for sp in getattr(ax, "spines", {}).values():
-                        try:
-                            sp.set_color(axcolor)
-                        except Exception:
-                            pass
-                    ax.tick_params(color=axcolor)
-            if fontcolor is not None:
-                for txt in fig.findobj(Text):
-                    try:
-                        txt.set_color(fontcolor)
-                    except Exception:
-                        pass
+    figs = _unwrap_figs(figs, "figs_to_deck", fontcolor=fontcolor, axcolor=axcolor)
 
     # Prepare slides list with per-slide opts (identical to combined path)
     # Default crops_dir to debug/ if not provided so artifacts are easy to find.
@@ -424,6 +444,8 @@ def figs_to_deck(
             per_slide_title = titles[i]
         opts = dict(
             dpi=dpi,
+            fontcolor=fontcolor,
+            axcolor=axcolor,
             background_rgb=background_rgb,
             layout_name=layout_name,
             title=per_slide_title,
@@ -631,23 +653,15 @@ def _add_precise_slide(
         snap_to_pixel=snap_to_pixel,
     )
     # Ensure figure pixel size corresponds to the same DPI used for cropping
-    _orig_dpi = fig.dpi
-    full_fig_png = None
+    fig.set_dpi(dpi)
+    canvas = FE.FigureCanvas(fig); canvas.draw()
+    fig_w_px, fig_h_px = canvas.get_width_height()
     try:
-        fig.set_dpi(dpi)
-        canvas = FE.FigureCanvas(fig); canvas.draw()
-        fig_w_px, fig_h_px = canvas.get_width_height()
-        try:
-            buf_full = _io.BytesIO()
-            fig.savefig(buf_full, format="png", dpi=dpi, facecolor=fig.get_facecolor())
-            full_fig_png = buf_full.getvalue()
-        except Exception:
-            full_fig_png = None
-    finally:
-        try:
-            fig.set_dpi(_orig_dpi)
-        except Exception:
-            pass
+        buf_full = _io.BytesIO()
+        fig.savefig(buf_full, format="png", dpi=dpi, facecolor=fig.get_facecolor())
+        full_fig_png = buf_full.getvalue()
+    except Exception:
+        full_fig_png = None
 
     try:
         fig_text_crops = FE.export_figure_texts_to_buffers(fig, dpi=dpi, pad_inches=0.0)
@@ -946,7 +960,8 @@ def figs_to_deck_precise_combined(
     """Build a single deck with per-slide options.
 
     slides: list of (fig, kwargs) tuples where kwargs accept the same keys as
-    figs_to_deck_precise (except pptx_path).
+    figs_to_deck_precise (except pptx_path), and ``fontcolor`` and ``axcolor``
+    as in figs_to_deck.
     """
     from pptx import Presentation
     from pptx.util import Inches, Pt
@@ -1021,7 +1036,7 @@ def figs_to_deck_precise_combined(
     slide_idx_to_svg: dict[int, str] = {}
     for idx, entry in enumerate(slides, start=1):
         if isinstance(entry, tuple):
-            fig, opts = entry
+            fig, opts = entry[0], dict(entry[1])
         else:
             fig = entry.get("fig"); opts = dict(entry)
             opts.pop("fig", None)
@@ -1037,17 +1052,18 @@ def figs_to_deck_precise_combined(
         slide_crops_dir = requested_crops_dir if save_debug else crops_dir
         slide_crops_prefix = opts.pop('crops_prefix', prefix)
         slide_snap_to_pixel = opts.pop('snap_to_pixel', snap_to_pixel)
-        _add_precise_slide(
-            prs,
-            fig,
-            save_crops=slide_save_crops,
-            crops_dir=str(out_dir_for_crops if slide_crops_dir is None else slide_crops_dir),
-            crops_prefix=slide_crops_prefix,
-            snap_to_pixel=slide_snap_to_pixel,
-            save_debug=save_debug,
-            debug_dir=debug_dir,
-            **opts,
-        )
+        with _borrowed(fig, fontcolor=opts.pop('fontcolor', None), axcolor=opts.pop('axcolor', None)):
+            _add_precise_slide(
+                prs,
+                fig,
+                save_crops=slide_save_crops,
+                crops_dir=str(out_dir_for_crops if slide_crops_dir is None else slide_crops_dir),
+                crops_prefix=slide_crops_prefix,
+                snap_to_pixel=slide_snap_to_pixel,
+                save_debug=save_debug,
+                debug_dir=debug_dir,
+                **opts,
+            )
 
     out_path = Path(pptx_path)
     if not write_debug:
