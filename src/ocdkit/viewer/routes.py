@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import sys
-from pathlib import Path
 from typing import Any, Mapping, Optional
 
 import numpy as np
@@ -18,28 +17,14 @@ from .masks import format_labels as _format_labels
 from .segmentation import ACTIVE_PLUGIN, run_mask_update, run_segmentation
 from .session import SESSION_COOKIE_NAME, SESSION_MANAGER, SessionState
 
-WEBGL_LOG_PATH = Path("/tmp/ocdkit_viewer_webgl_log.txt")
-try:
-    WEBGL_LOG_PATH.write_text("", encoding="utf-8")
-except OSError:
-    pass
-
 
 class DebugAPI:
     """Helper used by the desktop launcher (pywebview js_api) and the FastAPI
     routes. Wraps the plugin-aware operations into a class with a single log
     sink and consistent error envelopes."""
 
-    def __init__(self, log_path: Path | None = None) -> None:
-        self._log_path = log_path or WEBGL_LOG_PATH
-
     def log(self, message: str) -> None:
-        message = str(message)
-        try:
-            with self._log_path.open("a", encoding="utf-8") as fh:
-                fh.write(message + "\n")
-        except OSError:
-            return
+        append_gui_log(str(message))
 
     # -- segmentation -------------------------------------------------------
 
@@ -154,18 +139,20 @@ def _choose_path_osascript(kind: str, default_location: Optional[str] = None) ->
         import subprocess
     except Exception:
         return None
-    loc = ""
-    if default_location:
-        # open the dialog at this folder (e.g. the source image's directory)
-        safe = str(default_location).replace('"', '\\"')
-        loc = f' default location (POSIX file "{safe}")'
-    script = (
-        f'POSIX path of (choose file with prompt "Select mask file"{loc})'
+    dialog = (
+        'choose file with prompt "Select mask file"'
         if kind == "file"
-        else f'POSIX path of (choose folder with prompt "Select image folder"{loc})'
+        else 'choose folder with prompt "Select image folder"'
     )
+    arguments = []
+    if default_location:
+        # Open the dialog at this folder (e.g. the source image's directory). It is an
+        # argument: if it were part of the script, its name could contain commands.
+        dialog += " default location (POSIX file (item 1 of argv))"
+        arguments = [str(default_location)]
+    script = f"on run argv\nreturn POSIX path of ({dialog})\nend run"
     result = subprocess.run(
-        ["osascript", "-e", script], capture_output=True, text=True
+        ["osascript", "-e", script, *arguments], capture_output=True, text=True
     )
     if result.returncode != 0:
         return None
@@ -175,7 +162,6 @@ def _choose_path_osascript(kind: str, default_location: Optional[str] = None) ->
 
 __all__ = [
     "DebugAPI",
-    "WEBGL_LOG_PATH",
     "_choose_path_osascript",
     "SESSION_COOKIE_NAME",
     "SessionState",

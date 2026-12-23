@@ -453,18 +453,21 @@ def _create_windows_shortcut(app: AppIdentity):
         )
         store.Commit()
     except Exception:
+        # As variables: in the text of the script, a "$" in a path would be a command.
         ps_script = (
             '$ws = New-Object -ComObject WScript.Shell; '
-            f'$s = $ws.CreateShortcut("{shortcut_path}"); '
-            f'$s.TargetPath = "{target}"; '
-            f'$s.IconLocation = "{icon_ico},0"; '
-            f'$s.Description = "{app.description}"; '
+            '$s = $ws.CreateShortcut($env:OCDKIT_SHORTCUT_PATH); '
+            '$s.TargetPath = $env:OCDKIT_SHORTCUT_TARGET; '
+            '$s.IconLocation = $env:OCDKIT_SHORTCUT_ICON; '
+            '$s.Description = $env:OCDKIT_SHORTCUT_TEXT; '
             '$s.Save()'
         )
+        env = dict(os.environ, OCDKIT_SHORTCUT_PATH=shortcut_path, OCDKIT_SHORTCUT_TARGET=target,
+                   OCDKIT_SHORTCUT_ICON=f"{icon_ico},0", OCDKIT_SHORTCUT_TEXT=app.description)
         try:
             subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps_script],
-                capture_output=True, timeout=10,
+                capture_output=True, timeout=10, env=env,
             )
         except Exception:
             pass
@@ -669,7 +672,7 @@ def _create_macos_app_bundle(app: AppIdentity):
         # --args ...``.  This is also how ``relaunch_via_bundle`` re-enters
         # the original Python CLI with its argv intact.
         with open(launcher, "w") as f:
-            f.write(f'#!/bin/bash\nexec "{target}" "$@"\n')
+            f.write(f'#!/bin/bash\nexec {_sh_quote(target)} "$@"\n')
         os.chmod(launcher, 0o755)
     except Exception:
         return
@@ -916,31 +919,34 @@ def _sh_quote(s: str) -> str:
 
 
 def open_in_terminal(command: str, cwd: str):
-    """Open *command* in a new platform-native terminal window."""
+    """Open *command* in a new platform-native terminal window.
+
+    ``cwd`` never becomes part of a script: a folder's name could contain commands.
+    """
     if SYSTEM == "Darwin":
         script = (
-            f'tell application "Terminal"\n'
-            f"  activate\n"
-            f'  do script "cd {_sh_quote(cwd)} && {command}"\n'
-            f"end tell"
+            "on run argv\n"
+            '  tell application "Terminal"\n'
+            "    activate\n"
+            "    do script (item 1 of argv)\n"
+            "  end tell\n"
+            "end run"
         )
-        subprocess.Popen(["osascript", "-e", script])
+        subprocess.Popen(["osascript", "-e", script, f"cd {_sh_quote(cwd)} && {command}"])
 
     elif SYSTEM == "Windows":
         import base64
         shell = shell_executable()
         if shell == "cmd":
-            subprocess.Popen(
-                f'start cmd /k "cd /d "{cwd}" && {command}"', shell=True
-            )
+            subprocess.Popen(f'start cmd /k "{command}"', shell=True, cwd=cwd)
         else:
-            ps_code = f"Set-Location '{cwd}'; {command}"
+            ps_code = f"Set-Location -LiteralPath $env:OCDKIT_TERMINAL_DIR; {command}"
             encoded = base64.b64encode(
                 ps_code.encode("utf-16-le")
             ).decode("ascii")
             subprocess.Popen(
                 f"start {shell} -NoExit -EncodedCommand {encoded}",
-                shell=True,
+                shell=True, env=dict(os.environ, OCDKIT_TERMINAL_DIR=cwd),
             )
     else:
         for term in ("gnome-terminal", "xfce4-terminal", "konsole", "xterm"):

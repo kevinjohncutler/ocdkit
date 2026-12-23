@@ -18,7 +18,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import tempfile
 import threading
 import time
 from contextlib import closing
@@ -75,7 +74,6 @@ def _add_to_env_list(name: str, values: Iterable[str]) -> None:
 
 
 SCRIPT_START = time.perf_counter()
-_DEV_CERT_DIR = Path(tempfile.gettempdir()) / "ocdkit_viewer_dev_ssl"
 
 
 # -----------------------------------------------------------------------------
@@ -84,10 +82,14 @@ _DEV_CERT_DIR = Path(tempfile.gettempdir()) / "ocdkit_viewer_dev_ssl"
 
 
 def _ensure_dev_certificate() -> tuple[str, str]:
-    _DEV_CERT_DIR.mkdir(exist_ok=True)
-    cert_path = _DEV_CERT_DIR / "localhost.pem"
-    key_path = _DEV_CERT_DIR / "localhost.key"
-    if cert_path.exists() and key_path.exists():
+    from ..tls.local_ca import _local_cert_valid
+    from ..tls.paths import config_dir
+
+    folder = config_dir() / "dev"
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)  # nobody else may read the key
+    cert_path = folder / "localhost.pem"
+    key_path = folder / "localhost.key"
+    if key_path.exists() and _local_cert_valid(cert_path, threshold_hours=24):
         return str(cert_path), str(key_path)
     openssl = shutil.which("openssl")
     if openssl is None:
