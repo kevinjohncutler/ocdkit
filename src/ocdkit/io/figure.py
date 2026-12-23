@@ -2199,6 +2199,23 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       if (h && window.__ocdResolveTileUrl) h = window.__ocdResolveTileUrl(h);
       return h;
     }
+
+    // The tile that an arrow key leads to, or null. Left and right follow the order of the
+    // tiles; up and down stay in the column. image_grid stamps ``data-ncol`` on its root SVG
+    // (without it there are no columns), and ``data-cell`` on a tile whose place in the grid
+    // is not its index because empty cells come before it.
+    function neighborTile_(tile, key) {
+      const all = Array.from(wrapper.querySelectorAll('.fig-tile'));
+      const at = all.indexOf(tile);
+      if (at < 0) return null;
+      const step = (key === 'ArrowRight' || key === 'ArrowDown') ? 1 : -1;
+      if (key === 'ArrowLeft' || key === 'ArrowRight') return all[at + step] || null;
+      const root = wrapper.querySelector('svg');
+      const ncol = root ? parseInt(root.getAttribute('data-ncol'), 10) || 0 : 0;
+      const column = (i) => Number(all[i].getAttribute('data-cell') || i) % ncol;
+      for (let i = at + step; all[i]; i += step) if (column(i) === column(at)) return all[i];
+      return null;
+    }
     function openZoom(tile) {
       // Do NOT blank the recycled viewer on a tile switch: the new tile's thumb is a
       // tileserve fetch that can lag (off-screen neighbour not browser-cached + the
@@ -2470,18 +2487,10 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       // hit — the low-res shows immediately and upgrades, instead of a blank/decode gap.
       if (viewerAtOpen && viewerAtOpen.prefetch && wrapper) {
         try {
-          const allT = Array.from(wrapper.querySelectorAll('.fig-tile'));
-          const ci = allT.indexOf(tile);
-          if (ci >= 0) {
-            const isvg2 = wrapper.querySelector('svg');
-            const nc = isvg2 ? (parseInt(isvg2.getAttribute('data-ncol'), 10) || 0) : 0;
-            [ci - 1, ci + 1, ci - nc, ci + nc].forEach((ni) => {
-              if (ni >= 0 && ni < allT.length && ni !== ci) {
-                const th = tileThumbHref_(allT[ni]);
-                if (th) viewerAtOpen.prefetch(th);
-              }
-            });
-          }
+          ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].forEach((key) => {
+            const th = tileThumbHref_(neighborTile_(tile, key));
+            if (th) viewerAtOpen.prefetch(th);
+          });
         } catch (_) {}
       }
 
@@ -3630,29 +3639,11 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         // cells, etc.
         e.preventDefault();
         e.stopPropagation();
-        // Arrow keys navigate to adjacent tiles in the grid. Ncol is
-        // read from the wrapper's data-ncol attribute (set by
-        // image_grid); falls back to "left/right only" treatment if
-        // ncol is unset.
+        // Arrow keys navigate to adjacent tiles in the grid.
         if (e.key === 'ArrowRight' || e.key === 'ArrowLeft' ||
             e.key === 'ArrowUp'    || e.key === 'ArrowDown') {
-          if (!currentTile) return;
-          const all = Array.from(wrapper.querySelectorAll('.fig-tile'));
-          const idx = all.indexOf(currentTile);
-          if (idx < 0) return;
-          // image_grid stamps ``data-ncol`` on the inner root SVG; fall
-          // back to 0 (= left/right only) if it isn't set.
-          const innerSvg = wrapper.querySelector('svg');
-          const ncol = innerSvg
-            ? parseInt(innerSvg.getAttribute('data-ncol'), 10) || 0
-            : 0;
-          let next = idx;
-          if (e.key === 'ArrowRight') next = idx + 1;
-          else if (e.key === 'ArrowLeft') next = idx - 1;
-          else if (e.key === 'ArrowDown' && ncol > 0) next = idx + ncol;
-          else if (e.key === 'ArrowUp'   && ncol > 0) next = idx - ncol;
-          if (next < 0 || next >= all.length || next === idx) return;
-          openZoom(all[next]);   // re-uses overlay; no flicker close+reopen
+          const next = neighborTile_(currentTile, e.key);
+          if (next) openZoom(next);   // re-uses overlay; no flicker close+reopen
           return;
         }
         // Any other key closes.

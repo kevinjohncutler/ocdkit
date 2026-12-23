@@ -44,6 +44,7 @@ import numpy as np
 from .grid import image_grid_matplotlib
 from .figure import split_list
 from .svg import SVG
+from .text_metrics import measure_text
 from ..io.figure import SvgFigure
 
 
@@ -63,6 +64,25 @@ def _plain_title(t):
     t = re.sub(r'\\([A-Za-z]+)', lambda m: _GREEK.get(m.group(1), m.group(1)), t)
     t = t.replace('$', '').replace('{', '').replace('}', '')
     return re.sub(r'\s*=\s*', ' = ', t)
+
+
+def _is_scene(x):
+    """An object that carries its image, such as a microscope scene."""
+    return any(hasattr(x, name) for name in ('rgb_path', '_rgb_linear_p3', 'rgb'))
+
+
+def _is_image(x):
+    """One image, rather than a list or a stack of images."""
+    if isinstance(x, np.ndarray):
+        return x.ndim == 2 or (x.ndim == 3 and x.shape[2] in (1, 3, 4))
+    return isinstance(x, dict) or _is_scene(x)
+
+
+def _nested_rows(x):
+    """The rows of a nested list, or None for a flat one."""
+    if not any(isinstance(row, (list, tuple)) for row in x):
+        return None
+    return [list(row) if isinstance(row, (list, tuple)) else [row] for row in x]
 
 
 def _finite_range(a):
@@ -310,7 +330,8 @@ def image_grid(
     # scaled to [vmin, vmax] (default: the array's own range) and shown through ``cmap``
     # (default gray), as display values rather than linear light. RGB items are untouched.
     cmap=None, vmin=None, vmax=None,
-    # titles above the first row / left of the first column (both backends)
+    # titles above the first row / left of the first column (both backends); a line break
+    # in a title starts a new line
     column_titles=None, row_titles=None,
     # Equal-height cells (aspect kept), like a matplotlib grid, when source heights differ.
     # ``False`` lays cells out at native pixel size, so small images get small cells.
@@ -320,7 +341,18 @@ def image_grid(
     # mpl-backend passthrough
     **mpl_kwargs,
 ):
-    """Image grid with auto-selected SVG (default) or matplotlib backend."""
+    """Image grid with auto-selected SVG (default) or matplotlib backend.
+
+    ``items`` is one image, a list of images, or a list of rows. A flat list is cut into rows
+    of ``ncol`` images (default 5). Nested rows stay as given unless ``ncol`` asks for another
+    number of columns than the longest row has. ``None`` leaves a cell empty, and so does the
+    end of a short row. ``plot_labels`` has the shape of ``items`` or names the images in order.
+    """
+    if backend not in ('svg', 'matplotlib'):
+        raise ValueError(f"backend must be 'svg' or 'matplotlib', got {backend!r}")
+    if backend == 'svg' and mpl_kwargs:
+        raise TypeError(f"image_grid: the SVG backend has no option {', '.join(map(repr, mpl_kwargs))}"
+                        " (options for matplotlib need backend='matplotlib')")
 
     # Resolve the fixed-shade sentinels up front. ``'auto'`` is handled
     # per-cell in the label-emission loop because it needs to sample each
@@ -334,36 +366,31 @@ def image_grid(
         # to the CSS-theme path.
         outline_color = 'currentColor'
 
-    # ── normalize input shape (flat list vs nested list) ────────────────
+    # ── normalize input shape (one image, flat list, or nested rows) ────
     _mpl_display_kw = {k: v for k, v in (('cmap', cmap), ('vmin', vmin), ('vmax', vmax)) if v is not None}
-    items = list(items)
-    if items and isinstance(items[0], (list, tuple)):
-        inferred_ncol = max(len(row) for row in items)
-        items = [x for row in items for x in row]
-        if ncol is None:
-            ncol = inferred_ncol
-    if ncol is None:
-        ncol = 5
-    if backend != 'matplotlib':
+    items = [items] if _is_image(items) else list(items)
+    plot_labels = [] if plot_labels is None else list(plot_labels)
+    rows, label_rows = _nested_rows(items), _nested_rows(plot_labels)
+    longest = max(map(len, rows)) if rows else 5
+    nested = rows is not None and ncol in (None, longest)
+    ncol = ncol or longest
+    if not nested:
+        rows = split_list(items if rows is None else [x for row in rows for x in row], ncol)
+    if not (nested and label_rows):
+        # Labels in one list go to the cells in the order given.
+        deal = iter(plot_labels if label_rows is None else [x for row in label_rows for x in row])
+        label_rows = [[next(deal, None) for _ in row] for row in rows]
+    if nested:
+        rows = [row + [None] * (ncol - len(row)) for row in rows]
+    cell_labels = {(r, c): label for r, row in enumerate(label_rows)
+                   for c, label in enumerate(row) if label is not None}
+    # Everything below works on the images alone; ``cells`` has the (row, column) of each.
+    cells = [(r, c) for r, row in enumerate(rows) for c, it in enumerate(row) if it is not None]
+    items = [rows[r][c] for r, c in cells]
+    if not items:
+        raise ValueError("image_grid: items is empty")
+    if backend == 'svg':
         items = [_tile_array(it, cmap, vmin, vmax) for it in items]
-        if plot_labels is None and (column_titles is not None or row_titles is not None):
-            # SVG has per-cell labels only: column titles label the first row, row titles the
-            # first column (joined when a cell gets both).
-            plot_labels = []
-            for i in range(len(items)):
-                r, c = divmod(i, ncol)
-                parts = []
-                if column_titles is not None and r == 0 and c < len(column_titles):
-                    parts.append(_plain_title(column_titles[c]))
-                if row_titles is not None and c == 0 and r < len(row_titles):
-                    parts.append(_plain_title(row_titles[r]))
-                plot_labels.append(' / '.join(parts) if parts else None)
-
-    # plot_labels can mirror the nested shape; flatten the same way.
-    if plot_labels is not None:
-        plot_labels = list(plot_labels)
-        if plot_labels and isinstance(plot_labels[0], (list, tuple)):
-            plot_labels = [x for row in plot_labels for x in row]
 
     # ── layered tiles: ``{'base': <img>, 'overlay': <RGBA uint8>}`` ──────
     # A dict item is a two-layer cell. The overlay (a pre-rasterized RGBA
@@ -482,24 +509,23 @@ def image_grid(
         items = base_items
 
     if backend == 'matplotlib':
-        # Re-split for the legacy nested-list API.
-        images = split_list(_to_array_only(items, dx=dx), ncol)
-        labels = (split_list(list(plot_labels), ncol)
-                  if plot_labels is not None else None)
+        for (r, c), image in zip(cells, _to_array_only(items, dx=dx)):
+            rows[r][c] = image
         # The SVG-only sentinels (``'auto'``, ``'currentColor'``) have no
         # matplotlib equivalent. Map them to a neutral gray so the legacy
         # backend renders cleanly; pinned ``'light'`` / ``'dark'`` were
         # already resolved to literals above.
-        mpl_fontcolor = (
-            '#808080' if fontcolor in ('auto', 'currentColor') else fontcolor
-        )
+        def _mpl_color(c):
+            return '#808080' if isinstance(c, str) and c in (*_ADAPTIVE_TEXT, 'currentColor') else c
         result = image_grid_matplotlib(
-            images,
+            rows,
             column_titles=column_titles, row_titles=row_titles,
             **_mpl_display_kw,
-            plot_labels=labels,
+            plot_labels=label_rows if cell_labels else None,
             figsize=figsize if figsize is not None else ncol,
-            fontsize=fontsize, fontcolor=mpl_fontcolor, lpos=lpos,
+            fontsize=fontsize, fontcolor=_mpl_color(fontcolor), lpos=lpos,
+            outline=outline, outline_color=_mpl_color(outline_color), outline_width=outline_width,
+            facecolor=facecolor,
             dpi=dpi if dpi is not None else 300,
             **mpl_kwargs,
         )
@@ -524,12 +550,6 @@ def image_grid(
             return None
         return result
 
-    if backend != 'svg':
-        raise ValueError(f"backend must be 'svg' or 'matplotlib', got {backend!r}")
-
-    if not items:
-        raise ValueError("image_grid: items is empty")
-
     if target_tile_px is None:
         from . import _config
         target_tile_px = _config.target_tile_px
@@ -547,9 +567,7 @@ def image_grid(
     # Scoped to the MIX so an all-scene grid keeps the fast embedded-thumb path.
     _has_float_arr = any(isinstance(it, np.ndarray)
                          and np.issubdtype(it.dtype, np.floating) for it in items)
-    _has_scene = any((not isinstance(it, np.ndarray))
-                     and (hasattr(it, 'rgb_path') or hasattr(it, '_rgb_linear_p3')
-                          or hasattr(it, 'rgb')) for it in items)
+    _has_scene = any(not isinstance(it, np.ndarray) and _is_scene(it) for it in items)
     _hdr_unify = bool(hdr_nearest and _has_float_arr and _has_scene)
 
     arrays, auto_fmt, cell_fmts = _resolve_items(items, dx=dx,
@@ -611,30 +629,53 @@ def image_grid(
     # thumb raster (250² etc); the browser nearest-neighbor-upscales by
     # an integer factor. Saves the Python upscale cost completely.
 
-    nrow = math.ceil(len(items) / ncol)
-    # Row height = tallest source in that row (for non-uniform grids).
-    row_heights = [
-        max(cell_h_pxs[r * ncol:(r + 1) * ncol], default=0)
-        for r in range(nrow)
-    ]
+    nrow = len(rows)
+    src_cell_h = max(cell_h_pxs)
+    # Row height = tallest source in that row (for non-uniform grids). An empty cell is as wide
+    # as the widest image of its column. A row or column without images gets the largest size.
+    row_heights, col_widths = [0] * nrow, [0] * ncol
+    for (r, c), h, w in zip(cells, cell_h_pxs, cell_w_pxs):
+        row_heights[r] = max(row_heights[r], h)
+        col_widths[c] = max(col_widths[c], w)
+    row_heights = [h or src_cell_h for h in row_heights]
+    cell_widths = [[w or max(cell_w_pxs) for w in col_widths[:len(row)]] for row in rows]
+    for (r, c), w in zip(cells, cell_w_pxs):
+        cell_widths[r][c] = w
     # Display sizing decision: target_tile_px is the on-screen height
     # we want a typical (max-height) cell to occupy in CSS pixels at
     # the SVG's default rendering size. Everything else scales off
     # that. ``figsize`` overrides by stating an absolute CSS width.
-    src_cell_h = max(cell_h_pxs) if cell_h_pxs else 1
     effective_dpi = float(dpi if dpi is not None else 96)
     # source-pixel units per CSS pixel (= the inverse display scale).
     vb_per_css = src_cell_h / float(target_tile_px)
     gap_vb = gap_px * vb_per_css
     margin_vb = margin_px * vb_per_css
-    # Recompute row widths now that gap_vb is known.
-    row_widths = [
-        sum(cell_w_pxs[r * ncol:(r + 1) * ncol]) +
-        gap_vb * (min(ncol, len(items) - r * ncol) - 1)
-        for r in range(nrow)
-    ]
-    canvas_w_vb = max(row_widths) + 2 * margin_vb
-    canvas_h_vb = sum(row_heights) + (nrow - 1) * gap_vb + 2 * margin_vb
+    # Font / outline are SPECIFIED as matplotlib-style points but RENDERED
+    # in viewBox units. Points → CSS pixels via dpi/72; CSS px → viewBox
+    # via vb_per_css.
+    fontsize_uu = fontsize * effective_dpi / 72.0 * vb_per_css
+    outline_width_uu = outline_width * effective_dpi / 72.0 * vb_per_css
+
+    # The titles get a margin of their own, so cell labels can be shown as well and an empty
+    # cell can have a title too. Text is measured at a size where rounding does not matter.
+    def _title_lines(titles, n):
+        return [(_plain_title(t) or '').splitlines()
+                for t in ([] if titles is None else list(titles)[:n])]
+    col_titles = _title_lines(column_titles, len(rows[0]))
+    side_titles = _title_lines(row_titles, nrow)
+    title_line_uu, title_pad_uu = 1.2 * fontsize_uu, 0.4 * fontsize_uu
+    title_top = max((len(t) * title_line_uu + title_pad_uu for t in col_titles if t), default=0.0)
+    title_left = max((measure_text(line, 100)[0] / 100 * fontsize_uu + title_pad_uu
+                      for t in side_titles for line in t), default=0.0)
+
+    # Labels above the images need room over every row.
+    label_above = lpos == 'above_middle' and bool(cell_labels)
+    label_rise_uu = _LABEL_PAD + title_line_uu if label_above else 0.0
+
+    row_widths = [sum(widths) + gap_vb * (len(widths) - 1) for widths in cell_widths]
+    canvas_w_vb = max(row_widths) + 2 * margin_vb + title_left
+    canvas_h_vb = (sum(row_heights) + (nrow - 1) * gap_vb + 2 * margin_vb
+                   + title_top + nrow * label_rise_uu)
 
     # Outer SVG CSS size: prefer figsize × dpi, else use target_tile_px
     # per cell as the implied CSS scale.
@@ -645,12 +686,6 @@ def image_grid(
     else:
         svg_w_css = int(round(canvas_w_vb / vb_per_css))
         svg_h_css = int(round(canvas_h_vb / vb_per_css))
-
-    # Font / outline are SPECIFIED as matplotlib-style points but RENDERED
-    # in viewBox units. Points → CSS pixels via dpi/72; CSS px → viewBox
-    # via vb_per_css.
-    fontsize_uu = fontsize * effective_dpi / 72.0 * vb_per_css
-    outline_width_uu = outline_width * effective_dpi / 72.0 * vb_per_css
 
     data_attrs = {"ncol": str(ncol)}
     if popup_viewer:
@@ -933,10 +968,18 @@ def image_grid(
     # Pre-compute each row's vertical offset (cumulative row heights +
     # gaps) since rows can vary in height for non-uniform grids.
     row_y_offsets = []
-    y_cursor = margin_vb
+    y_cursor = margin_vb + title_top + label_rise_uu
     for r in range(nrow):
         row_y_offsets.append(y_cursor)
-        y_cursor += row_heights[r] + gap_vb
+        y_cursor += row_heights[r] + gap_vb + label_rise_uu
+
+    def _cell_x(r, c):
+        return margin_vb + title_left + sum(cell_widths[r][:c]) + gap_vb * c
+
+    def _background_text(text, x, y, anchor, baseline):
+        """Text that stands beside the images, on the figure background."""
+        svg.text(x, y, text, fill=_background_text_color(fontcolor, facecolor), size=fontsize_uu,
+                 anchor=anchor, baseline=baseline, class_='fig-figure-text')
 
     # Pre-build the seg-polygon SVG overlay string. Pasted verbatim
     # into every linked cell so the same vector outlines pan/zoom with
@@ -989,10 +1032,15 @@ def image_grid(
         auto_upgrade = (_n_hires <= 16) or (_n_encode_hires == 0)
 
     for i, arr in enumerate(arrays):
-        r, c = divmod(i, ncol)
-        x = margin_vb + sum(cell_w_pxs[r * ncol:r * ncol + c]) + gap_vb * c
+        r, c = cells[i]
+        x = _cell_x(r, c)
         y = row_y_offsets[r]
         w, h = cell_w_pxs[i], cell_h_pxs[i]
+        label = cell_labels.pop((r, c), None)
+        # The zoom view steps through the tiles with the arrow keys, by their place in the
+        # grid. That is the index of the tile, unless empty cells come before it.
+        place = r * ncol + c
+        place_attr = f' data-cell="{place}"' if place != i else ''
         hires_attr = (f' data-hires-href="{hires_urls[i]}"'
                       if hires_urls[i] else '')
         # data-hdr raw path: the decimated raw-f16 disp tier (progressive first paint).
@@ -1010,7 +1058,7 @@ def image_grid(
         alpha_attr = ' data-see-through="1"' if arr.shape[2:] == (4,) else ''
         svg.add(
             f'<g class="fig-tile" data-bbox="{x:.2f} {y:.2f} {w:.2f} {h:.2f}"'
-            f'{thumb_attr}{hires_attr}{raw_disp_attr}{upgrade_attr}{alpha_attr}>'
+            f'{thumb_attr}{hires_attr}{raw_disp_attr}{upgrade_attr}{alpha_attr}{place_attr}>'
         )
         if label_tiles[i] is not None:
             # Behind the (transparent) GPU label canvas:
@@ -1050,10 +1098,8 @@ def image_grid(
             # as a normal SVG <text> AFTER the foreignObject (below) so it
             # paints on top; SVG text lays out where an HTML <div> inside the
             # foreignObject would collapse to zero size.
-            lt_title = (plot_labels[i]
-                        if plot_labels and i < len(plot_labels) else None)
             svg.add(_label_tile_svg(label_tiles[i], x, y, w, h,
-                                    title=lt_title, fontsize_uu=fontsize_uu,
+                                    title=label, fontsize_uu=fontsize_uu,
                                     lpos=lpos))
         elif link_axes:
             # Converge on the canonical linked-cell emitter (shared with the
@@ -1073,9 +1119,7 @@ def image_grid(
                 'roi_str': f'{roi_x:.4f} {roi_y:.4f} {roi_w:.4f} {roi_h:.4f}',
                 'tile_urls': [img_href],
             }
-            _ti = _NS(x0=x, y0=y, x1=x + w, y1=y + h,
-                      label=(plot_labels[i] if plot_labels and i < len(plot_labels) else ''),
-                      has_content=True)
+            _ti = _NS(x0=x, y0=y, x1=x + w, y1=y + h, label=label or '', has_content=True)
             _emit_linked_cell(
                 svg, 0, _ti, _lc, 0,
                 False, 'outline', 0,
@@ -1156,8 +1200,9 @@ def image_grid(
             svg.rect(x, y, w, h,
                      fill='none', stroke=outline_color,
                      stroke_width=outline_width_uu)
-        label = (plot_labels[i]
-                 if plot_labels and i < len(plot_labels) else None)
+        if label and label_above:
+            _background_text(str(label), *_label_position(x, y, w, h, lpos))
+            label = None
         if label and label_tiles[i] is not None and not label_tiles[i].get('has_base'):
             # No-base segmentation tile sits on a SOLID ``Canvas`` (page-bg)
             # backdrop (added behind the canvas above). The title uses
@@ -1183,7 +1228,7 @@ def image_grid(
         # div would collapse to zero size; see _label_tile_svg).
         if label:
             tx, ty, anchor, baseline = _label_position(x, y, w, h, lpos)
-            if fontcolor in ('auto', 'auto-cell', 'auto-letter'):
+            if fontcolor in _ADAPTIVE_TEXT:
                 # Two adaptive modes — both pick from local 90th-percentile
                 # luminance so a few outlier pixels under the label don't
                 # blend a light fill into a bright spot:
@@ -1267,6 +1312,22 @@ def image_grid(
                          class_='fig-figure-text')
         svg.add('</g>')
 
+    for c, lines in enumerate(col_titles):
+        x = _cell_x(0, c) + cell_widths[0][c] / 2
+        y = margin_vb + title_top - title_pad_uu
+        for k, line in enumerate(reversed(lines)):
+            _background_text(line, x, y - k * title_line_uu, 'middle', 'alphabetic')
+    for r, lines in enumerate(side_titles):
+        x = margin_vb + title_left - title_pad_uu
+        y = row_y_offsets[r] + row_heights[r] / 2 - (len(lines) - 1) / 2 * title_line_uu
+        for k, line in enumerate(lines):
+            _background_text(line, x, y + k * title_line_uu, 'end', 'middle')
+    # Labels of the images were taken out above, so these belong to empty cells.
+    for (r, c), label in cell_labels.items():
+        if label and r < nrow and c < len(cell_widths[r]):
+            _background_text(str(label), *_label_position(
+                _cell_x(r, c), row_y_offsets[r], cell_widths[r][c], row_heights[r], lpos))
+
     return SvgFigure(svg.finalize())
 
 
@@ -1282,6 +1343,10 @@ _DARK_TEXT = '#000000'
 _LIGHT_TEXT = '#ffffff'
 # Where the page shows through the image, the page's own text color is the one that reads.
 _PAGE_TEXT = 'currentColor'
+# Distance of a label from the edge of its image, in source pixels.
+_LABEL_PAD = 3.0
+# Values of ``fontcolor`` that pick one of these by what the text stands on.
+_ADAPTIVE_TEXT = ('auto', 'auto-cell', 'auto-letter')
 
 
 def _see_through(region):
@@ -1296,6 +1361,15 @@ def _text_pick(luminance):
     if luminance is None:
         return _PAGE_TEXT
     return _DARK_TEXT if luminance > 0.5 else _LIGHT_TEXT
+
+
+def _background_text_color(fontcolor, facecolor):
+    """Color for text beside the images: on ``facecolor``, or on the page without one."""
+    if fontcolor not in _ADAPTIVE_TEXT:
+        return fontcolor
+    from matplotlib.colors import is_color_like, to_rgba
+    r, g, b, a = to_rgba(facecolor) if is_color_like(facecolor) else (0, 0, 0, 0)
+    return _text_pick(0.2126 * r + 0.7152 * g + 0.0722 * b if a else None)
 
 
 def _label_region_luminance(arr, lpos, fontsize_uu, w_vb, h_vb, label_len,
@@ -1343,7 +1417,7 @@ def _label_region_luminance(arr, lpos, fontsize_uu, w_vb, h_vb, label_len,
     # blow past the cell edges and skew the sample.
     label_w_vb = min(0.6 * fontsize_uu * max(label_len, 1), w_vb)
     label_h_vb = fontsize_uu * 1.2
-    pad = 3.0  # mirrors ``_label_position``
+    pad = _LABEL_PAD
 
     if lpos == 'top_middle':
         x0_vb = (w_vb - label_w_vb) / 2
@@ -1427,7 +1501,7 @@ def _per_letter_picks(arr, lpos, fontsize_uu, w_vb, h_vb, label_text,
 
     label_w_vb = min(0.6 * fontsize_uu * n, w_vb)
     label_h_vb = fontsize_uu * 1.2
-    pad = 3.0
+    pad = _LABEL_PAD
     if lpos == 'top_middle':
         x0_vb = (w_vb - label_w_vb) / 2
         y0_vb = pad
@@ -2049,7 +2123,7 @@ def _resize_nearest(arr, dst_h, dst_w):
 
 
 def _label_position(x, y, w, h, lpos):
-    pad = 3.0
+    pad = _LABEL_PAD
     if lpos == 'top_middle':
         return x + w / 2, y + pad, 'middle', 'hanging'
     if lpos == 'top_left':

@@ -259,7 +259,7 @@ def image_grid_matplotlib(images, column_titles=None, row_titles=None,
                                 va='center', ha='right', transform=ax.transAxes)
 
                 # Add outline if needed
-                if outline:
+                if outline and img is not None:
                     for s in ax.spines.values():
                         s.set_color(outline_color)
                         s.set_linewidth(outline_width)
