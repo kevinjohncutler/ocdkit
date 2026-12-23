@@ -19,6 +19,7 @@ def test_arrow_keys_stay_in_the_column(browser):
     try:
         page.set_content(html)
         page.locator("g.fig-tile").first.click()
+        page.wait_for_selector(".ocd-zoom-overlay.active")      # it takes keys from the next frame on
         title = page.locator(".ocd-zoom-title")
         shown = [title.text_content()]
         for key in ("Down", "Right", "Up", "Right", "Up", "Left"):
