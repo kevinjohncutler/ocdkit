@@ -85,10 +85,24 @@ def _externalize(obj, shms):
     return obj
 
 
+def _open_block(name):
+    """Open a shared-memory block of the kernel without taking it over.
+
+    Python also notes a block that is only opened as one to free when this process
+    ends, although the kernel frees it. Python 3.13 added ``track`` to prevent that.
+    """
+    if sys.version_info >= (3, 13):
+        return _shm.SharedMemory(name=name, track=False)
+    from multiprocessing import resource_tracker
+    blk = _shm.SharedMemory(name=name)
+    resource_tracker.unregister(blk._name, "shared_memory")
+    return blk
+
+
 def _internalize(obj):
     """Reconstruct ndarrays from _ShmRef (copy out so it survives the kernel's free)."""
     if isinstance(obj, _ShmRef):
-        blk = _shm.SharedMemory(name=obj.name, track=False)   # 3.13: kernel owns the unlink
+        blk = _open_block(obj.name)
         try:
             arr = np.ndarray(obj.shape, np.dtype(obj.dtype), buffer=blk.buf).copy()
         finally:
@@ -104,10 +118,10 @@ def _internalize(obj):
 
 
 # ── child process ────────────────────────────────────────────────────────────
-def serve_child(control_path: str, port: int, ext_modules):
-    """Child entry: import host route extensions, run the FastAPI app on ``port``,
-    then serve the control socket — applying each pushed command to the local
-    in-process server stores."""
+def serve_child(control_path: str, ext_modules):
+    """Child entry: import host route extensions, run the FastAPI app, then
+    serve the control socket: send the port of the app, and apply each pushed command
+    to the local in-process server stores."""
     import importlib
     for m in ext_modules:
         if m:
@@ -117,20 +131,7 @@ def serve_child(control_path: str, port: int, ext_modules):
                 print(f"[tileserve-child] ext import {m!r} failed: {e}", flush=True)
 
     from . import server as S
-    import uvicorn
-
-    config = uvicorn.Config(S.make_app(), host="127.0.0.1", port=int(port),
-                            log_level="warning")
-    srv = uvicorn.Server(config)
-    threading.Thread(target=srv.run, daemon=True,
-                     name="ocdkit-tileserve-child").start()
-    deadline = time.time() + 20.0
-    while time.time() < deadline:                    # wait until HTTP accepts
-        try:
-            with socket.create_connection(("127.0.0.1", int(port)), timeout=0.5):
-                break
-        except OSError:
-            time.sleep(0.03)
+    _server, _thread, port = S.start_server()
 
     if os.path.exists(control_path):
         os.unlink(control_path)
@@ -139,6 +140,7 @@ def serve_child(control_path: str, port: int, ext_modules):
     lsock.listen(1)
     print(f"[tileserve-child] ready port={port}", flush=True)
     conn, _ = lsock.accept()
+    _send(conn, port)
     while True:
         msg = _recv(conn)
         if msg is None:
@@ -160,12 +162,13 @@ class ProcClient:
     """Kernel-side proxy to the child. ``call(op, args, kwargs)`` runs the named
     command in the child and returns its result (raising on the child's error)."""
 
-    def __init__(self, control_path, proc, url):
-        self.url = url
+    def __init__(self, control_path, proc):
         self._proc = proc
         self._lock = threading.Lock()
         self._sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         self._sock.connect(control_path)
+        self.port = _recv(self._sock)
+        self.url = f"http://127.0.0.1:{self.port}"
 
     def call(self, op, args=(), kwargs=None):
         shms = []
@@ -204,8 +207,8 @@ class ProcClient:
         _rm_private_dir(getattr(self, "_private_dir", None))
 
 
-def spawn(port: int, ext_modules, control_dir=None) -> "ProcClient":
-    """Launch the child process bound to ``port`` and return a connected client.
+def spawn(ext_modules, control_dir=None) -> "ProcClient":
+    """Launch the child process and return a connected client.
     ``ext_modules`` = module names whose import re-registers host route extensions."""
     import subprocess
     import tempfile
@@ -224,7 +227,7 @@ def spawn(port: int, ext_modules, control_dir=None) -> "ProcClient":
     env.pop("OCDKIT_TILESERVE_OOP", None)            # child runs in-process; never recurse
     proc = subprocess.Popen(
         [sys.executable, "-m", "ocdkit.tileserve._proc",
-         control_path, str(port), ",".join(ext_modules)],
+         control_path, ",".join(ext_modules)],
         env=env)
     deadline = time.time() + 40.0
     while time.time() < deadline:
@@ -233,7 +236,7 @@ def spawn(port: int, ext_modules, control_dir=None) -> "ProcClient":
             raise RuntimeError(f"tileserve child exited early (code {proc.returncode})")
         if os.path.exists(control_path):
             try:
-                client = ProcClient(control_path, proc, f"http://127.0.0.1:{port}")
+                client = ProcClient(control_path, proc)
                 client._private_dir = private_dir
                 return client
             except (ConnectionRefusedError, FileNotFoundError, OSError):
@@ -256,5 +259,5 @@ if __name__ == "__main__":
     # ocdkit.tileserve._proc.* paths (otherwise isinstance checks in _internalize
     # fail and shm arrays pass through unreconstructed).
     from ocdkit.tileserve import _proc as _m
-    _exts = sys.argv[3].split(",") if len(sys.argv) > 3 and sys.argv[3] else []
-    _m.serve_child(sys.argv[1], int(sys.argv[2]), _exts)
+    _exts = sys.argv[2].split(",") if len(sys.argv) > 2 and sys.argv[2] else []
+    _m.serve_child(sys.argv[1], _exts)

@@ -10,7 +10,7 @@ its HTTPS + token/cookie auth and same origin — no extra open ports and no
 Jupyter itself runs on).
 
 Scope: GET-only (the tile API is read-only: /info, /tile, /attach, /grid …) and
-restricted to the engine's stable ports — this is NOT a general-purpose proxy.
+restricted to the engine's own ports — this is NOT a general-purpose proxy.
 
 Enable once per environment (then restart the Jupyter server)::
 
@@ -27,12 +27,12 @@ import tornado.web
 from jupyter_server.base.handlers import JupyterHandler
 from jupyter_server.utils import url_path_join
 
-from ._ports import LEGACY_PORTS, stable_ports
+from ._ports import LEGACY_PORTS, extra_ports, stable_ports
 
 # This user's tile-server ports (the Jupyter server runs as the same user as its
 # kernels, so it derives the same per-user block), plus the legacy fixed ports
 # used by older ocdkit kernels.
-_ALLOWED_PORTS = {str(p) for p in (*stable_ports(), *LEGACY_PORTS)}
+_ALLOWED_PORTS = {str(p) for p in (*stable_ports(), *extra_ports(), *LEGACY_PORTS)}
 
 # Engine response headers the viewer reads — forwarded verbatim. Content-Encoding
 # is essential: the engine gzips compressible tiles (mask matrices ~30x), and the
@@ -57,6 +57,9 @@ class TileProxyHandler(JupyterHandler):
     async def get(self, port: str, path: str):
         if port not in _ALLOWED_PORTS:
             raise tornado.web.HTTPError(403, f"port {port} is not a tileserve port")
+        # Send on the path as the browser wrote it. The ``path`` argument is decoded,
+        # and a decoded space, accent, "#", or "?" does not fit into an address.
+        path = self.request.path.partition(f"ocdkit-tiles/{port}/")[2]
         url = f"http://127.0.0.1:{port}/{path}"
         if self.request.query:
             url += "?" + self.request.query

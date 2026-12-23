@@ -681,6 +681,12 @@ _SHELL_CSS = """
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .ocd-zoom-overlay[data-uid="__UID__"] .ocd-zoom-note {
+    color: #bdbdbd;
+    font: 12px var(--jp-ui-font-family, system-ui, sans-serif);
+    text-align: center;
+    margin: 0 0 8px 0;
+  }
   .ocd-zoom-overlay[data-uid="__UID__"] .ocd-zoom-canvas {
     flex: 1 1 auto;
     position: relative;
@@ -2097,6 +2103,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
               if (viewer.disposed) return;
               if (ready) _ingest(raw, key, onLoaded); else _pendingTex = { raw, key, onLoaded }; })
             .catch(e => {
+              if (!attempt && _wantUrl === key) checkGone_(u);
               if (attempt < 20) { attempt++; setTimeout(tryFetch, 250); }
               else { _inflight.delete(key); console.warn('SvgFigure WebGPU-HDR: image load failed:', key, e); }
             });
@@ -2222,7 +2229,24 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       for (let i = at + step; all[i]; i += step) if (column(i) === column(at)) return all[i];
       return null;
     }
+    // A zoom image did not load. If its source is gone (the kernel restarted, or
+    // dropped it to save memory), open the tile again with the small picture that is
+    // part of the document. ``zoomTurn`` changes when the popup opens or closes, so a
+    // late answer never touches another view.
+    let zoomTurn = 0;
+    function checkGone_(url) {
+      const m = /^(.*)\/attach\/([^\/]+)\//.exec(url);
+      if (!m) return;
+      const tile = currentTile, turn = zoomTurn;
+      fetch(m[1] + '/info/' + m[2]).then((r) => {
+        if (turn !== zoomTurn || !r.headers.get('X-Tileserve-Gone')) return;
+        tile.setAttribute('data-gone', '1');
+        openZoom(tile);
+      }).catch(() => {});
+    }
     function openZoom(tile) {
+      zoomTurn++;
+      const gone = tile.hasAttribute('data-gone');
       // Do NOT blank the recycled viewer on a tile switch: the new tile's thumb is a
       // tileserve fetch that can lag (off-screen neighbour not browser-cached + the
       // in-kernel server is GIL-bound), and blanking turns that lag into a flash to the
@@ -2231,7 +2255,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       // load from the tile we left can't paint. Cache hits (incl. prefetched neighbours)
       // still swap in the same frame, so warm tiles are instant.
       currentTile = tile;
-      let hiresHref = tile.getAttribute('data-hires-href');
+      let hiresHref = gone ? null : tile.getAttribute('data-hires-href');
       // Remote pages: route a baked-loopback hi-res URL (e.g. a tileserve
       // /attach/<sid>/<name> served on 127.0.0.1) through the Jupyter-origin
       // proxy so click-to-expand loads full-res off-machine. No-op for local
@@ -2271,8 +2295,8 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       // HDR tile (image_grid hdr_nearest): a hidden/opacity:0 <image data-hdr>
       // carries the sRGB-OETF PNG. Render the zoom through the WebGPU HDR viewer
       // so the enlarged view glows too (the CSS-img / WebGL viewers only show SDR).
-      let isHdrTile = !!tile.querySelector('image[data-hdr="1"]');
-      if (!isHdrTile) {
+      let isHdrTile = !gone && !!tile.querySelector('image[data-hdr="1"]');
+      if (!gone && !isHdrTile) {
         const ims = tile.getElementsByTagName('image');
         for (let i = 0; i < ims.length; i++) { if (ims[i].getAttribute('data-hdr') === '1') { isHdrTile = true; break; } }
       }
@@ -2387,6 +2411,15 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         titleDiv.textContent = labelText;
       } else if (titleDiv) {
         titleDiv.remove();
+      }
+      let noteDiv = overlayInner.querySelector('.ocd-zoom-note');
+      if (gone && !noteDiv) {
+        noteDiv = document.createElement('div');
+        noteDiv.className = 'ocd-zoom-note';
+        noteDiv.textContent = 'The full-size image is no longer in memory. Run the cell again to see it.';
+        overlayInner.insertBefore(noteDiv, canvasEl);
+      } else if (!gone && noteDiv) {
+        noteDiv.remove();
       }
 
       // Thumb-first: always load the small data-URL thumb before the
@@ -2701,6 +2734,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
           });
           newImg.addEventListener('error', (e) => {
             if (newImg.parentElement) newImg.parentElement.removeChild(newImg);
+            if (!attempt && _wantUrl === url) checkGone_(url);
             if (attempt < 20) { attempt++; setTimeout(tryLoad, 250); }
             else { inFlight.delete(url); console.warn('SvgFigure CSS-img viewer image load failed', url, e); }
           });
@@ -3275,6 +3309,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       _watchdogRect = null;
     }
     function closeZoom() {
+      zoomTurn++;
       detachOverlayResizeTracking();
       // Label-tile popups keep a floating 'label N' tooltip on document.body
       // and persist the viewer across closes (texture LRU). Clear the hover
@@ -6439,8 +6474,9 @@ _STATIC_HDR_CONTROLLER_JS = r"""
     function _decode(url, resize) {   // resize ignored — raw f16 is full-res + mips
       return fetch(url).then(function (r) {
         // 204 = the tile is still resolving (attached off the critical path) —
-        // signal the caller to retry rather than reading an empty body.
-        if (r.status === 204) return Promise.reject('204');
+        // signal the caller to retry rather than reading an empty body, unless the
+        // source is gone for good.
+        if (r.status === 204) return Promise.reject(r.headers.get('X-Tileserve-Gone') ? 410 : '204');
         if (!r.ok) return Promise.reject(r.status);
         return r.arrayBuffer();
       })
@@ -6484,7 +6520,7 @@ _STATIC_HDR_CONTROLLER_JS = r"""
         // so it outlasts a long Run-All.
         var fatal = (typeof err === 'number' && err >= 400 && err < 500);
         if (!fatal && (tries || 0) < 600) setTimeout(function () { _showHires(c, (tries || 0) + 1); }, Math.min(200 + (tries || 0) * 30, 2000));
-        // else: give up (no raw hi-res) — loadTex restores the native <image>
+        else if (!c.ready) c.im.style.opacity = '';   // give up: show the native <image>
       });
     }
     function loadTex(c, tries) {

@@ -65,8 +65,9 @@ _GRID_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>key sli
  #ovl{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
  /* spectra-density raster — sits in the panel box, BEHIND the #ovl axes/refs */
  #speccv{position:absolute;left:0;top:0;pointer-events:none;display:block}
- /* 2D hover-highlight overlay over the density (pointer-events ON to pick lines) */
- #specovl{position:absolute;left:0;top:0;display:block}
+ /* 2D hover-highlight overlay over the density (pointer-events ON to pick lines).
+    No size until drawSpectra() gives it one: it would take the mouse from the tiles. */
+ #specovl{position:absolute;left:0;top:0;width:0;height:0;display:block}
  #sgtip{position:fixed;pointer-events:none;background:rgba(20,20,22,0.4);
    backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);color:#fff;
    font:11px system-ui,sans-serif;padding:4px 8px;border-radius:6px;display:none;
@@ -106,7 +107,7 @@ _GRID_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>key sli
 <script>__SPECTRA_GL__</script>
 <script>__SCATTER_GL__</script>
 <script>
-const SID="__SID__";
+const SID=__SID__;
 // Base path for this viewer's own requests — works at the origin root (/grid/<sid>)
 // OR behind a sub-path proxy (…/proxy/<port>/grid/<sid>, e.g. jupyter-server-proxy).
 // _LOC: the page's location, or the virtual one the kernel-channel transport
@@ -224,19 +225,9 @@ function _sizeBars(){
 // clipped to this radius with a CSS mask (rounded white rects over the canvas),
 // so the rounded frame and the image corners match. 0 = sharp.
 const RX=(()=>{ const v=parseFloat(new URLSearchParams(_LOC.search).get('rx')); return isNaN(v)?2:Math.max(0,v); })();
-// Tile-title position — mirrors ocdkit image_grid._label_position (same names +
-// pad semantics) so the option set is unified: top_middle (default) / top_left /
-// bottom_middle / bottom_left / above_middle. Returns [tx,ty,anchor,baseline].
+// Tile-title position, for /layout: the names of ocdkit image_grid._label_position
+// (top_middle / top_left / bottom_middle / bottom_left / above_middle).
 const LPOS=(new URLSearchParams(_LOC.search).get('lpos'))||'top_middle';
-function _labelPos(x,y,w,h,lpos,pad){
-  switch(lpos){
-    case 'top_left':      return [x+pad,   y+pad,   'start', 'hanging'];
-    case 'bottom_middle': return [x+w/2,   y+h-pad, 'middle','alphabetic'];
-    case 'bottom_left':   return [x+pad,   y+h-pad, 'start', 'alphabetic'];
-    case 'above_middle':  return [x+w/2,   y-pad,   'middle','alphabetic'];
-    case 'top_middle': default: return [x+w/2, y+pad, 'middle','hanging'];
-  }
-}
 // Axis tick stroke width: ?tickw= (CSS px at Wref scale); 0/absent = match the
 // axes/frame stroke width (bw) — the default per user preference.
 const TICKW=(()=>{ const v=parseFloat(new URLSearchParams(_LOC.search).get('tickw')); return isNaN(v)?0:Math.max(0,v); })();
@@ -257,6 +248,7 @@ const SNAP0=(new URLSearchParams(_LOC.search).get('snap'))==='1';
 //   paint(entry, vp, rect, lo, hi) draw one tile into rect=[x,y,wpx,hpx] (GL px, y-up)
 //   paintOutline(vp, rect, hwpx, rgba) draw the seg outline into rect
 //   frameEnd()                     present (no-op on GL; submits on WebGPU)
+//   maxTex                         largest texture side in px (known after init)
 // `vp` is the shared viewport rect {x,y,w,h} in FOV-norm [0,1]; `rect` is in
 // device px with y measured from the canvas bottom (GL convention) so backends
 // can flip as needed.
@@ -277,6 +269,7 @@ function GL2Backend(){
   init(canvas){
     gl=canvas.getContext('webgl2',{antialias:false});
     if(!gl){ return false; }
+    this.maxTex=gl.getParameter(gl.MAX_TEXTURE_SIZE);
     const VS=`#version 300 es
 in vec2 p; out vec2 uv; void main(){ uv=vec2(p.x*0.5+0.5,p.y*0.5+0.5); gl_Position=vec4(p,0,1); }`;
     // u_tr = the FOV-norm rect (x,y,w,h) this texture COVERS — (0,0,1,1) for a
@@ -481,7 +474,10 @@ function WebGPUBackend(){
     const adapter=await navigator.gpu.requestAdapter();
     if(!adapter) return false;
     FLOAT_FILT=adapter.features.has('float32-filterable');
-    device=await adapter.requestDevice(FLOAT_FILT?{requiredFeatures:['float32-filterable']}:{});
+    // A device allows textures of 8192 px unless more is asked for.
+    this.maxTex=adapter.limits.maxTextureDimension2D;
+    device=await adapter.requestDevice({requiredFeatures:FLOAT_FILT?['float32-filterable']:[],
+      requiredLimits:{maxTextureDimension2D:this.maxTex}});
     const _tDev=performance.now();
     ctx=canvas.getContext('webgpu'); if(!ctx) return false;
     format=navigator.gpu.getPreferredCanvasFormat();
@@ -866,6 +862,7 @@ async function init(){ try{
   const useGpu = await gpuP;
   if(!useGpu){ backend=GL2Backend(); if(!backend.init(canvas)){ hud.textContent='no WebGL2 context'; return; } }
   console.log('BACKEND '+backend.name+(backend.HDR?' (HDR)':''));
+  sizeCanvas();                  // again, now that the largest texture is known
   // Probe whatever HDR signals this context exposes — useful because notebook
   // iframes and older Chrome builds often hide the numeric headroom.
   try{ console.log('HDR probe', JSON.stringify({
@@ -922,11 +919,7 @@ async function poll(){
   if(allReady){ if(!_paintedAll){ _paintedAll=true; warmPyramid(); } draw(); } else { setTimeout(poll, 100); }
 }
 // ── Figure GEOMETRY: single source of truth = the Python compute_layout served
-// at /layout?w= (mirrors this file's layout() math, parity-tested ≤1px). Fetched
-// into _G for the current container width; layout() consumes it and falls back to
-// its inline math only when the fetch is unavailable (older server / offline), so
-// the viewer can never go blank. [the inline fallback is slated for deletion once
-// real-browser validation confirms the served geometry across notebook/proxy.]
+// at /layout?w=. Fetched into _G for the current container width; layout() draws it.
 let _G=null;
 async function refreshLayoutGeom(){
   try{
@@ -934,27 +927,15 @@ async function refreshLayoutGeom(){
     _G = r.ok ? await r.json() : null;
   }catch(e){ _G=null; }
 }
+// Pixels of the canvas for its CSS size. A canvas larger than the largest texture stays
+// empty (WebGPU) or loses its shape (WebGL2), so a very tall figure gets fewer pixels.
+function sizeCanvas(){
+  const w=parseFloat(canvas.style.width)||0, h=parseFloat(canvas.style.height)||0;
+  dpr=Math.min(window.devicePixelRatio||1, (backend?backend.maxTex:8192)/Math.max(w,h,1));
+  canvas.width=Math.round(w*dpr); canvas.height=Math.round(h*dpr);
+}
 function layout(){
-  // ``exc*`` layers are AUXILIARY data for the RGB cell's live composite
-  // (toggleable per-excitation), NOT their own cells — skip them in layout.
   const W0=window.innerWidth;
-  // Prefer the 2D LAYOUT grid (info.grid) so the arrangement matches the host's
-  // intended layout (label cells, reference columns, reduction layers in the
-  // gaps, blank cells for absent entries). null = blank cell. Fall back to a
-  // flat wrap when no grid is supplied.
-  let cols, rows, placed;
-  if(info.grid && info.grid.length){
-    rows=info.grid.length;
-    cols=info.grid.reduce((m,r)=>Math.max(m,r.length),0);
-    placed=[];
-    info.grid.forEach((grow,r)=>grow.forEach((lbl,col)=>{
-      if(typeof lbl==='string') placed.push({label:lbl,r,col});
-      else if(lbl && lbl.empty) placed.push({empty:lbl.empty,r,col}); }));   // absent readout
-  } else {
-    const order=Object.keys(info.layers).filter(l=>!/^exc\d+$/.test(l));
-    cols=order.length<=6?order.length:7; rows=cols?Math.ceil(order.length/cols):0;   // cols=0 (panel-only) → rows=0, not NaN
-    placed=order.map((lbl,i)=>({label:lbl,r:Math.floor(i/cols),col:i%cols}));
-  }
   // ── SCALE-TO-FIT (matches the SVG figure, which scales the whole grid+spectra
   // unit to the container at a FIXED aspect). The panel keeps a proper aspect
   // (PANEL_ASPECT × plot width) instead of "whatever height is left", which
@@ -968,34 +949,32 @@ function layout(){
   // ── WIDTH-DRIVEN scale (aspect set by the COMPOSED ELEMENTS, not a fixed box).
   // The whole figure (tiles, gaps, axes, FONTS) is designed at a reference width
   // ``Wref`` and uniformly scaled by ``k=W0/Wref`` to the actual container width.
-  // Consequences: (1) the layout ASPECT is constant — set by cols/rows + whether
-  // the panel is present — so the embedding iframe (aspect-ratio in scene_layers)
-  // fits with NO letterbox / zoom-out; (2) the figure grows/shrinks with the
+  // Consequences: (1) the layout ASPECT is constant, set by cols/rows, the image
+  // proportions, and whether the panel is present, so the embedding iframe
+  // (aspect-ratio in embed_viewer) fits with NO letterbox / zoom-out; (2) the figure grows/shrinks with the
   // output-box width; (3) text scales WITH the figure (wider box → bigger text)
   // instead of shrinking when the panel is added (the OLD H-fit shrank k as
   // fullH0 grew, which is why the fonts got smaller once the spectra plot landed).
   const TA=(hasAx&&!isXY)?AX.top_axis:null;     // readout top-axis layout (data, not geometry)
-  // GEOMETRY — prefer the server-computed layout (_G, Python compute_layout =
-  // single source of truth); fall back to the inline width-driven math otherwise.
   let k, cw, gap, totH, vgap=0, XLAB_H=0, TOPAX_H, contentLeft, contentW, topAxTop, panelTop, plotW, plotH, fullH;
-  let SERVERCELLS=null;
   // GEOMETRY — the server-computed layout (_G = Python compute_layout, served at
   // /layout) is the SINGLE source of truth. It is fetched in refreshLayoutGeom()
   // before every layout() (init + resize), so it's always present here; there is
-  // no inline duplicate of the layout math. (cols/rows/hasAx above are derived
-  // from the same info compute_layout used, so _G always agrees.)
+  // no inline duplicate of the layout math.
   if(!_G){ console.warn('layout(): /layout geometry (_G) unavailable — skipping draw'); return; }
   k=_G.k; cw=_G.cw; gap=_G.gap; totH=_G.canvas_h; TOPAX_H=_G.top_ax_h;
   contentLeft=_G.content_left; contentW=_G.content_w; topAxTop=_G.top_ax_top;
   panelTop=_G.panel_top; plotW=_G.panel_w; plotH=_G.panel_h; fullH=_G.full_h;
-  SERVERCELLS=_G.cells;
   const fs=px=>Math.max(7, px*k);
   // Canvas spans the FULL container width (dpr maps cleanly); the grid sits in
   // [contentLeft, contentLeft+contentW].
   canvas.style.width=W0+'px'; canvas.style.height=totH+'px';
-  canvas.width=Math.round(W0*dpr); canvas.height=Math.round(totH*dpr);
+  sizeCanvas();
   const _wrap=canvas.parentNode; if(_wrap&&_wrap.style) _wrap.style.height=fullH+'px';
   _kNow=k; _sizeBars();   // ctl strip above + hud strip below scale with the figure
+  // The frame around an embedded figure was sized before its images were known.
+  if(_sgEmbedded) window.parent.postMessage({__ocdFigAspect:
+    W0/(fullH+k*(_G.ctl_h+_G.hud_h+(info.title?_G.title_h:0)))}, '*');
   // SVG OVERLAY — vector annotation layer (cell frames + labels AND the spectra
   // axes) on TOP of the canvas, spanning grid + panel. Built ONCE here (on
   // layout/resize), NOT per zoom frame → zero per-frame cost.
@@ -1010,30 +989,20 @@ function layout(){
   // tile-box / plot-box stroke (shared so the spectra box matches the tiles).
   const bw=Math.max(1, cw*0.012);
   // cell frames + labels (grid in the same x-extent as the plot)
-  // Unified cell list: server geometry (_G.cells, with label positions) when
-  // present, else the inline placed→rect math. Same drawing path for both.
-  const _cells = SERVERCELLS ? SERVERCELLS.map(c=>({
-      x:c.x, y:c.y, w:c.w, h:c.h, lx:c.label_x, ly:c.label_y,
-      anchor:c.anchor, baseline:c.baseline, label:c.label, empty:c.empty }))
-    : placed.map(p=>{
-      const x=contentLeft+gap+p.col*(cw+gap), y=gap+p.r*(cw+gap);
-      const LP=_labelPos(x,y,cw,cw,LPOS,4*k);   // unified ocdkit-style title position
-      return {x, y, w:cw, h:cw, lx:LP[0], ly:LP[1], anchor:LP[2], baseline:LP[3],
-              label:p.label, empty:p.empty}; });
-  _cells.forEach(c=>{
+  _G.cells.forEach(c=>{
     const bl=c.baseline==='hanging'?'hanging':'auto';
     if(c.empty){
       // ABSENT readout: translucent frame + faded label, no tile/data.
       ovl.appendChild(_svg('rect',{x:c.x+bw/2,y:c.y+bw/2,width:Math.max(0,c.w-bw),
         height:Math.max(0,c.h-bw),fill:'none',stroke:'#888','stroke-width':bw,rx:RX,opacity:0.3}));
-      _txt(c.lx, c.ly, c.empty, {fill:'#fff','font-family':'system-ui,sans-serif',
+      _txt(c.label_x, c.label_y, c.empty, {fill:'#fff','font-family':'system-ui,sans-serif',
         'font-size':fs(12),opacity:0.3,'text-anchor':c.anchor,'dominant-baseline':bl});
       return;
     }
     cells.push({label:c.label,x:c.x,y:c.y,w:c.w,h:c.h});
     ovl.appendChild(_svg('rect',{x:c.x+bw/2,y:c.y+bw/2,width:Math.max(0,c.w-bw),
       height:Math.max(0,c.h-bw),fill:'none',stroke:'#888','stroke-width':bw,rx:RX}));
-    const _lt=_txt(c.lx, c.ly, c.label, {fill:'#fff','font-family':'system-ui,sans-serif',
+    const _lt=_txt(c.label_x, c.label_y, c.label, {fill:'#fff','font-family':'system-ui,sans-serif',
       'font-size':fs(12),'text-anchor':c.anchor,'dominant-baseline':bl});
     if(c.label==='Masks'){   // clickable → toggle the ncolor pixel-segmentation underlay
       _lt.style.cursor='pointer'; _lt.style.pointerEvents='auto';
@@ -1206,16 +1175,28 @@ function layout(){
   } else { _specRect=null; }
   positionExcChips();
 }
-window.addEventListener('resize',()=>{dpr=window.devicePixelRatio||1; refreshLayoutGeom().then(()=>{layout(); draw();});});
+window.addEventListener('resize',()=>{refreshLayoutGeom().then(()=>{layout(); draw();});});
 
 function vpFor(){                            // shared viewport rect in FOV-norm [0,1]
   const vw=Math.min(1, view.s), vh=Math.min(1, view.s);
   return {x:view.cx-vw/2, y:view.cy-vh/2, w:vw, h:vh};
 }
-function pickLevel(label, cellWpx){
+// Show the part of size ``s`` around (cx,cy), moved so that it lies inside the image.
+function setView(cx, cy, s){
+  s=Math.min(1,s); const inside=c=>Math.min(1-s/2, Math.max(s/2, c));
+  view.cx=inside(cx); view.cy=inside(cy); view.s=s; draw();
+}
+// Finest level of which the graphics card can hold the part (w,h), a fraction of the image.
+function finestLevel(label, w=1, h=1){
+  const dims=info.layers[label]; let l=dims.length-1;
+  while(l>0 && Math.max(dims[l][0]*h, dims[l][1]*w)>backend.maxTex) l--;
+  return l;
+}
+// Coarsest level that is sharp in a cell at the current zoom, or the finest one that fits.
+function pickLevel(label, cellWpx, w, h){
   if(window.PANEL_ONLY||!info.layers||!info.layers[label]) return 0;
-  const dims=info.layers[label]; const need=cellWpx/Math.max(view.s,1e-6);
-  for(let i=0;i<dims.length;i++){ if(dims[i][1]>=need) return i; } return dims.length-1;
+  const dims=info.layers[label]; const need=cellWpx/Math.max(view.s,1e-6), top=finestLevel(label,w,h);
+  for(let i=0;i<top;i++){ if(dims[i][1]>=need) return i; } return top;
 }
 function setCmap(name){
   // SDR mode + hdr_cmap → upload the non-lifted float LUT so the colormapped
@@ -1304,9 +1285,13 @@ function buildControls(){
 // it uploads them straight to rgba16float (no per-pixel float->half CPU loop, the
 // ~30ms zoom-level hitch). WebGL2/SDR omit it → float32 wire (unchanged path).
 function _rgbf16Q(){ return (backend && backend.HDR) ? '&rgbf16=1' : ''; }
+// The address of one level of a layer. A layer name can hold any character.
+function tileUrl(label, level, query){
+  return VBASE+'tile/'+SID+'/'+encodeURIComponent(label)+'/'+level+'?fmt=raw'+(query||'');
+}
 async function fetchTile(label, level){
   const key=label+'/'+level; if(texCache.has(key)) return null;
-  const r=await fetch(VBASE+'tile/'+SID+'/'+label+'/'+level+'?fmt=raw'+_rgbf16Q());
+  const r=await fetch(tileUrl(label, level, _rgbf16Q()));
   if(r.status===204 || !r.ok) return null;     // not projected yet — retry later
   const w=+r.headers.get('X-Level-Width'), h=+r.headers.get('X-Level-Height');
   const ch=+r.headers.get('X-Channels'), dt=r.headers.get('X-Dtype');
@@ -1342,6 +1327,7 @@ async function getTex(label, level){
 // full tile in the background and supersedes it. Zoomed out, or once the full
 // target level is cached, requestDetail does NOTHING → zero extra work, so the
 // common grid view and small (prefetched) images are completely unaffected.
+// A level too large for one texture is only ever shown this way.
 let _detail=new Map();              // label -> {reqKey, level, e}  (e.rect/e.cover set)
 let _detailReq=new Set();           // in-flight request keys (dedup concurrent fetches)
 const CROP_S=0.6;                   // only crop when showing <60% of the FOV across a cell
@@ -1367,7 +1353,7 @@ function requestDetail(){
     if(cell.label==='RGB' && excState && backend.hasExc && backend.hasExc()) continue;  // live-compose: no pyramid crop
     const L=_texOf(cell.label);
     if(!info.layers[L]) continue;
-    const target=pickLevel(L, cell.w*dpr);
+    const target=kk ? pickLevel(L, cell.w*dpr, kk.x1-kk.x0, kk.y1-kk.y0) : 0;
     if(!kk || texCache.has(L+'/'+target)){ if(_detail.has(L)) _detail.delete(L); continue; }
     const reqKey=L+'/'+target+'/'+kk.x0+','+kk.y0+','+kk.x1+','+kk.y1;
     const cur=_detail.get(L);
@@ -1375,7 +1361,7 @@ function requestDetail(){
     _detailReq.add(reqKey);
     (async()=>{
       try{
-        const r=await fetch(VBASE+'tile/'+SID+'/'+L+'/'+target+'?fmt=raw&crop='+kk.x0+','+kk.y0+','+kk.x1+','+kk.y1+_rgbf16Q());
+        const r=await fetch(tileUrl(L, target, '&crop='+kk.x0+','+kk.y0+','+kk.x1+','+kk.y1+_rgbf16Q()));
         if(r.status===204 || !r.ok) return;
         const w=+r.headers.get('X-Level-Width'), h=+r.headers.get('X-Level-Height');
         const ch=+r.headers.get('X-Channels'), dt=r.headers.get('X-Dtype');
@@ -1711,15 +1697,15 @@ async function loadCellInfo(){
   console.log('CELLINFO loaded '+_cellBoxes.size+' boxes, idmap '+_idW+'x'+_idH
               +', contours '+(_cellContours?_cellContours.size:0));
 }
-// Snap-to-cell: zoom the (shared) grid view to a SQUARE crop centred on the cell
-// + SNAP_PAD image px. The cell is ALWAYS centred — for edge cells the crop runs
-// off the image (transparent beyond the FOV) rather than shifting inward, so the
-// cell never drifts from the middle. (Deliberately NOT ocdkit make_square, which
-// clamps the box to stay in bounds and would off-centre edge cells.)
+// Snap-to-cell: zoom the (shared) grid view to the part of the image around the
+// cell + SNAP_PAD image px, in the proportions of the image. The cell is ALWAYS
+// centered: for edge cells the view runs off the image (transparent beyond the FOV)
+// rather than shifting inward, so the cell never drifts from the middle.
+// (Deliberately NOT setView, which keeps the view inside the image.)
 function snapToCell(id){
   if(!_cellBoxes || !info) return; const b=_cellBoxes.get(id); if(!b) return;
   const W=info.width, H=info.height;
-  const side=Math.max(b[2]-b[0], b[3]-b[1])+2*SNAP_PAD;  // square crop side (px)
+  const side=Math.max(b[2]-b[0], b[3]-b[1])+2*SNAP_PAD;  // what has to be in view (px)
   view.cx=((b[0]+b[2])/2)/W; view.cy=((b[1]+b[3])/2)/H;  // exact cell centre, no clamp
   view.s=Math.min(1, Math.max(side/W, side/H));
   stopAutoZoom(); draw();
@@ -1907,8 +1893,8 @@ async function loadExc(){
   if(!labels.length) return;
   const layers=[]; let W=0,H=0;
   for(const l of labels){
-    const dims=info.layers[l]; const lvl=dims.length-1;     // finest
-    const r=await fetch(VBASE+'tile/'+SID+'/'+l+'/'+lvl+'?fmt=raw');
+    const lvl=finestLevel(l);
+    const r=await fetch(tileUrl(l, lvl));
     if(r.status===204 || !r.ok){ setTimeout(loadExc, 300); return; }   // not projected yet
     W=+r.headers.get('X-Level-Width'); H=+r.headers.get('X-Level-Height');
     layers.push(new Uint8Array(await r.arrayBuffer()));
@@ -2005,7 +1991,7 @@ async function fetchOutlineGroups(){
   if(r.status===204 || !r.ok){ setTimeout(fetchOutlineGroups, 500); return; }
   const spec=await r.json();
   for(const g of (spec.groups||[])){
-    try{ const rb=await fetch(VBASE+'attach/'+SID+'/'+g.attach);
+    try{ const rb=await fetch(VBASE+'attach/'+SID+'/'+encodeURIComponent(g.attach));
          if(rb.ok && rb.status!==204) backend.setOutline(await rb.arrayBuffer(), g.attach); }
     catch(e){ console.warn('outline group', g.attach, e); }
   }
@@ -2103,7 +2089,7 @@ function render(){
   const be=backend.name+(backend.HDR
     ?' HDR · headroom '+HEADROOM.toFixed(2)+' (auto '+AUTOHR.toFixed(2)+' via '+HRSRC+')'
     :' · SDR');
-  hud.textContent=`${cells.length} tiles  zoom ${(100/view.s).toFixed(0)}%  ·  ${be}  (drag pan, wheel zoom)`;
+  hud.textContent=`${cells.length} tiles  zoom ${(100/view.s).toFixed(0)}%  ·  ${be}  (drag pan, wheel zoom, double-click reset)`;
   _drawCellHighlight();   // reposition the white cell outline at the current view (tracks zoom/pan)
 }
 // Refinement: fetch the target levels for the current view, then repaint.
@@ -2173,15 +2159,15 @@ async function warmPyramid(){
     // demand. (Cheap: re-visited tiles are browser-cached now, so no refetch.)
     const BUDGET=32<<20;
     let finestBytes=0;
-    for(const c of cells){ const d=info.layers[c.label]; if(d){ const f=d[d.length-1];
+    for(const c of cells){ const d=info.layers[c.label]; if(d){ const f=d[finestLevel(c.label)];
       const mt=info.meta&&info.meta[c.label]; const bpp=(mt&&mt.mode==='intensity')?2:4;
       finestBytes+=f[0]*f[1]*bpp; } }
     const prefetchFinest=finestBytes<=BUDGET;
     const buildWork=()=>{ const w=[], seen=new Set();
       const push=(lbl,l)=>{ const k=lbl+'/'+l; if(!seen.has(k)&&!texCache.has(k)){ seen.add(k); w.push([lbl,l]); } };
-      if(prefetchFinest) for(const c of cells){ const d=info.layers[c.label]; if(d) push(c.label, d.length-1); }
+      if(prefetchFinest) for(const c of cells){ const d=info.layers[c.label]; if(d) push(c.label, finestLevel(c.label)); }
       for(const c of cells){ const d=info.layers[c.label]; if(!d) continue;
-        const top=prefetchFinest?d.length:Math.max(1,d.length-1);   // skip finest when over budget
+        const top=Math.max(1, finestLevel(c.label)+(prefetchFinest?1:0));   // skip finest when over budget
         for(let l=0;l<top;l++) push(c.label,l); }
       return w; };
     for(let pass=0; pass<80 && !_warmDone; pass++){
@@ -2191,7 +2177,9 @@ async function warmPyramid(){
       for(const [lbl,l] of work){
         if(_warmStop) return;                          // interaction → bail
         const p=await fetchTile(lbl,l);
-        if(p){ uploadTile(p); uploaded=true; await new Promise(r=>requestAnimationFrame(r)); }
+        // Repaint after each upload: refine() finds this level loaded and skips its
+        // own repaint, which left the figure blurry until the next interaction.
+        if(p){ uploadTile(p); render(); uploaded=true; await new Promise(r=>requestAnimationFrame(r)); }
         else { pending=true; }                          // not projected yet
       }
       if(!pending){ _warmDone=true; break; }
@@ -2251,8 +2239,8 @@ function cellAt(px,py){ for(const c of cells){ if(px>=c.x&&px<c.x+c.w&&py>=c.y&&
 let drag=null;
 canvas.addEventListener('pointerdown',e=>{stopAutoZoom();pauseWarm();drag={x:e.clientX,y:e.clientY,c:cellAt(e.offsetX,e.offsetY)};canvas.setPointerCapture(e.pointerId);});
 canvas.addEventListener('pointermove',e=>{ if(!drag||!drag.c)return;
-  view.cx-=(e.clientX-drag.x)/drag.c.w*view.s; view.cy-=(e.clientY-drag.y)/drag.c.h*view.s;
-  drag.x=e.clientX; drag.y=e.clientY; draw(); });
+  setView(view.cx-(e.clientX-drag.x)/drag.c.w*view.s, view.cy-(e.clientY-drag.y)/drag.c.h*view.s, view.s);
+  drag.x=e.clientX; drag.y=e.clientY; });
 canvas.addEventListener('pointerup',()=>{drag=null;});
 canvas.addEventListener('wheel',e=>{e.preventDefault(); stopAutoZoom(); pauseWarm(); const c=cellAt(e.offsetX,e.offsetY); if(!c)return;
   const fx=(e.offsetX-c.x)/c.w, fy=(e.offsetY-c.y)/c.h;       // cursor frac within the cell
@@ -2260,12 +2248,20 @@ canvas.addEventListener('wheel',e=>{e.preventDefault(); stopAutoZoom(); pauseWar
   // macOS trackpad PINCH comes through as ctrl+wheel with much smaller deltaY
   // than scroll → amplify it so a pinch zooms at the same rate as a scroll.
   const zk = e.ctrlKey ? 0.01 : 0.0015;
-  view.s=Math.min(1, view.s*Math.exp(e.deltaY*zk));
-  const nvp={w:Math.min(1,view.s)};
-  view.cx=ax-(fx-0.5)*nvp.w; view.cy=ay-(fy-0.5)*nvp.w; draw();
+  const s=Math.min(1, view.s*Math.exp(e.deltaY*zk));
+  setView(ax-(fx-0.5)*s, ay-(fy-0.5)*s, s);
 },{passive:false});
+canvas.addEventListener('dblclick',()=>setView(0.5, 0.5, 1));
 init();
 </script></body></html>"""
+
+# Shown when the source of a page is gone, for example when a saved notebook opens
+# its figures after the kernel restarted. Dark scheme and no background, like the
+# viewer page, because a frame of another scheme is painted opaque.
+GONE_HTML = """<!DOCTYPE html><html><head><meta charset="utf-8"><title>Figure not available</title>
+<style>html{color-scheme:dark;background:transparent}
+ body{margin:0;padding:12px;color:gray;font:13px/1.4 system-ui,sans-serif}</style></head>
+<body>This figure is no longer in memory. Run its cell again to show it.</body></html>"""
 
 
 def grid_html(sid: str, *, panel: str = "spectra", hdr_cmap: str = "",
@@ -2277,6 +2273,7 @@ def grid_html(sid: str, *, panel: str = "spectra", hdr_cmap: str = "",
     ``ref_token_re``: optional regex (token chars only) -> when a cell label
     matches, the matching reference overlays light up; "" disables it.
     """
+    import json as _json
     import re as _re
     try:
         g = 0.0 if hdr_gain == "auto" else max(0.0, float(hdr_gain))
@@ -2288,12 +2285,18 @@ def grid_html(sid: str, *, panel: str = "spectra", hdr_cmap: str = "",
     # the common metacharacters) — blocks `/`, `<`, `;`, quotes → no injection.
     safe = ref_token_re if ref_token_re and _re.fullmatch(r"[\w\\+*?.|()\[\]^$-]+", ref_token_re) else ""
     re_js = ("/%s/g" % safe) if safe else "null"
-    return (_GRID_HTML.replace("__SPECTRA_GL__", _spectra_gl_js())
-            .replace("__SCATTER_GL__", _scatter_gl_js())
-            .replace("__PANEL_KIND__", panel if panel in ("spectra", "scatter") else "spectra")
-            .replace("__REF_TOKEN_RE__", re_js)
-            .replace("__SID__", sid)
-            .replace("__LUTS__", _luts_hdr_json() if hc else _luts_json())
-            .replace("__LUTS_SDR__", _luts_sdr_float_json() if hc else "{}")
-            .replace("__HDR_CMAP__", hc)
-            .replace("__HRGAIN__", repr(g)))
+    values = {
+        "__SPECTRA_GL__": _spectra_gl_js(),
+        "__SCATTER_GL__": _scatter_gl_js(),
+        "__PANEL_KIND__": panel if panel in ("spectra", "scatter") else "spectra",
+        "__REF_TOKEN_RE__": re_js,
+        # The id comes from the address, so it is quoted as a string, and "<" is
+        # escaped because "</script>" ends a script even inside a string.
+        "__SID__": _json.dumps(sid).replace("<", "\\u003c"),
+        "__LUTS__": _luts_hdr_json() if hc else _luts_json(),
+        "__LUTS_SDR__": _luts_sdr_float_json() if hc else "{}",
+        "__HDR_CMAP__": hc,
+        "__HRGAIN__": repr(g),
+    }
+    # One pass, so that a placeholder name inside an inserted value stays text.
+    return _re.sub("|".join(values), lambda m: values[m.group()], _GRID_HTML)

@@ -17,7 +17,6 @@ port, so the figure shell's ``__ocdResolveTileUrl`` can route them through the
 
 from __future__ import annotations
 
-import hashlib
 import io
 import os
 import threading
@@ -400,34 +399,21 @@ class ArraySource(Source):
         return self._cached
 
 
-# One tileserve source backs all registrations, with an attachment per picture.
-_COMPAT_SID = None
-
-
 def register(source: "Source") -> str:
     """Host ``source``'s encoded bytes as a tileserve attachment and return a
     URL the SvgFigure shell resolves through the ocdkit-tiles proxy, so that it
-    is reachable from a remote browser. The same picture has the same URL each
-    time."""
-    global _COMPAT_SID
-    from ..tileserve.server import (ensure_server, register_pending, attach,
-                                    get_source)
+    is reachable from a remote browser. The same picture has the same URL while
+    the server holds it."""
+    from ..tileserve.server import ensure_server, register_blob
     base = ensure_server()
-    if _COMPAT_SID is None or get_source(_COMPAT_SID) is None:
-        _COMPAT_SID = register_pending(1, 1, ['_compat'])
-    data = source.get_bytes()
-    # Named after the content: showing a picture again replaces its attachment
-    # instead of adding one, and what a URL stands for never changes. That is
-    # why the browser may cache it (overriding /attach's ``no-store`` default).
-    # Without this, the SvgFigure inline auto-upgrade AND the click-to-zoom popup
-    # each re-stream the SAME full-res bytes (they use separate <img> elements).
-    digest = hashlib.blake2b(data, digest_size=16)
-    digest.update(source.content_type.encode())
-    name = "h_" + digest.hexdigest()
-    attach(_COMPAT_SID, name, data,
-           headers={"Cache-Control": "private, max-age=86400, immutable"},
-           media=source.content_type)
-    return f"{base}/attach/{_COMPAT_SID}/{name}"
+    # What a URL stands for never changes, so the browser may cache it (overriding
+    # /attach's ``no-store`` default). Without this, the SvgFigure inline
+    # auto-upgrade AND the click-to-zoom popup each re-stream the SAME full-res
+    # bytes (they use separate <img> elements).
+    sid = register_blob("image", source.get_bytes(),
+                        headers={"Cache-Control": "private, max-age=86400, immutable"},
+                        media=source.content_type)
+    return f"{base}/attach/{sid}/image"
 
 
 def _is_jpeg(path) -> bool:

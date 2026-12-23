@@ -8,7 +8,7 @@ See :mod:`ocdkit.tileserve.server`. A host application:
 """
 from .server import (
     TileSource,
-    register, register_pending, register_array, fill, register_lazy, attach,
+    register, register_pending, register_array, register_blob, fill, register_lazy, attach,
     get_source, drop,
     register_extension, register_reset_hook,
     make_app, ensure_server, reset_server,
@@ -16,7 +16,7 @@ from .server import (
 from .embed import embed_viewer, figure_embed_height
 
 __all__ = [
-    "TileSource", "register", "register_pending", "register_array", "fill",
+    "TileSource", "register", "register_pending", "register_array", "register_blob", "fill",
     "register_lazy", "attach", "get_source", "drop", "register_extension",
     "register_reset_hook", "make_app", "ensure_server", "reset_server",
     "embed_viewer", "figure_embed_height",

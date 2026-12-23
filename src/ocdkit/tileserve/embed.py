@@ -17,15 +17,16 @@ from __future__ import annotations
 from .layout import compute_layout, WREF
 
 
-def figure_embed_height(grid, layers, panel_axes, *, has_title, wref=WREF):
+def figure_embed_height(grid, layers, panel_axes, *, has_title, wref=WREF, cell_aspect=1.0):
     """Wref-unit height of the embedded figure = ``compute_layout`` geometry +
     its chrome-strip heights (ctl + hud, plus title when present). The ONE place
     an embed computes its aspect, so no layout default is specified twice.
 
     ``layers`` is the ``info.layers`` mapping (only its keys matter, for the
     grid-less flat-wrap fallback); pass ``{}`` for a panel-only figure.
+    ``cell_aspect`` is the height of the images divided by their width.
     """
-    g = compute_layout(grid, layers or {}, panel_axes, wref)
+    g = compute_layout(grid, layers or {}, panel_axes, wref, cell_aspect=cell_aspect)
     full_h = float(g["full_h"]) + float(g["ctl_h"]) + float(g["hud_h"])
     if has_title:
         full_h += float(g["title_h"])
@@ -41,18 +42,23 @@ def embed_viewer(sid, base, url, full_h, *, background="transparent", wref=WREF)
     ``ocdkit-tiles`` Jupyter proxy then ``jupyter-server-proxy`` (so the figure
     works when the notebook is opened on another machine, inheriting Jupyter's
     HTTPS + auth), and only falls back to direct ``http://127.0.0.1:{port}`` when
-    the page itself is local (or a VS Code webview). ``full_h`` is in Wref units.
+    the page itself is local (or a VS Code webview). ``full_h`` is in Wref units; if the
+    figure turns out to have another height, the iframe follows it.
     """
     from IPython.display import HTML
     import json as _json
+    import uuid as _uuid
     _bg = str(background or "transparent")
     import re as _re
     _m = _re.search(r":(\d+)$", base.rstrip("/"))
     _port = _m.group(1) if _m else ""
     _path = url[len(base):]                       # /grid/{sid}?…
-    _iid = f"ocdtile-{sid}"
+    _iid = f"ocdtile-{sid}-{_uuid.uuid4().hex[:8]}"
     _script = (
-        "<script>(function(){var f=document.getElementById(" + _json.dumps(_iid) + ");if(!f)return;"
+        "<script>(function(){"
+        # The same output can be on the page twice: each script takes a frame of its own.
+        "var f=document.querySelector('iframe[id=" + _json.dumps(_iid) + "]:not([data-ocd])');"
+        "if(!f)return;f.setAttribute('data-ocd','');"
         "function jbase(){"
         "try{var el=document.getElementById('jupyter-config-data');"
         "if(el){var c=JSON.parse(el.textContent||'{}');if(c.baseUrl)return c.baseUrl;}}catch(e){}"
@@ -116,6 +122,7 @@ def embed_viewer(sid, base, url, full_h, *, background="transparent", wref=WREF)
         # iframe's listener filters to its own contentWindow.
         "window.addEventListener('message',function(ev){"
         "if(ev.source!==f.contentWindow)return;"
+        "if(ev.data&&ev.data.__ocdFigAspect){f.style.aspectRatio=ev.data.__ocdFigAspect;return;}"
         "var d=ev.data&&ev.data.__ocdSgTip;if(!d)return;"
         "var t=document.getElementById('ocd-sgtip-portal');"
         "if(!t){t=document.createElement('div');t.id='ocd-sgtip-portal';"
