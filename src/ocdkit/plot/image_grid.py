@@ -174,13 +174,17 @@ def _fit_uint16(labels, palette=None):
     explicit = palette is not None and not isinstance(palette, str)
     n = len(palette) if explicit else 1
     rows, row = np.unique([int(i) % n for i in new], return_inverse=True)
+    rows = rows[:65535]     # a page has no ids for more colors than this
     n = len(rows)
-    # The k-th cell of a color gets the k-th multiple of ``n`` plus the row of that color.
+    row = row % n
+    # The k-th cell of a color gets the k-th multiple of ``n`` plus the row of that color,
+    # as far as that fits. Row 0 starts at the first multiple, because id 0 is the background.
     order = np.argsort(row, kind='stable')
     k = np.empty_like(row)
     k[order] = np.arange(len(row)) - np.searchsorted(row[order], row[order])
     ids = np.zeros(max(new.values()) + 1, np.uint16)
-    ids[list(new.values())] = row + n * (1 + k % max(65536 // n - 1, 1))
+    first = (row == 0).astype(np.int64)
+    ids[list(new.values())] = row + n * (first + k % ((65535 - row) // n + 1 - first))
     return ids[dense], (np.asarray(palette)[rows] if explicit else palette)
 
 

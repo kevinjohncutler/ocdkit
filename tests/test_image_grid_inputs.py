@@ -17,6 +17,7 @@ import pytest
 
 from ocdkit.io.figure_server import ArraySource
 from ocdkit.plot import image_grid
+from ocdkit.plot.image_grid import _fit_uint16
 from ocdkit.plot.svg import _linear_p3_to_uint8_srgb_peaknorm, uhdr_data_url
 
 RAMP = np.tile(np.linspace(0, 1, 128), (32, 1))     # black on the left, white on the right
@@ -276,3 +277,16 @@ def test_no_cell_is_lost_when_there_are_more_than_16_bits_of_them():
     shown, sent = _label_tile(mask, palette=np.arange(28, dtype=np.uint8).reshape(7, 4))
     np.testing.assert_array_equal(shown == 0, mask == 0)
     np.testing.assert_array_equal(sent[shown % len(sent)][mask > 0, 0] // 4, mask[mask > 0] % 7)
+
+
+def test_many_cells_keep_their_colors_when_each_has_its_own():
+    """40,000 cells with ids above 65535 leave no room for a second id of any color."""
+    mask = np.arange(200 * 200).reshape(200, 200) + 100_000
+    palette = np.random.default_rng(0).integers(0, 256, (140_000, 4), np.uint8)
+    shown, sent = _fit_uint16(mask, palette)
+    assert shown.min() > 0 and len(np.unique(shown)) == mask.size
+    np.testing.assert_array_equal(sent[shown.astype(int) % len(sent)], palette[mask])
+    # More colors than 16 bits can name: some cells share one, and none is lost.
+    mask = np.arange(300 * 300).reshape(300, 300) + 100_000
+    shown, sent = _fit_uint16(mask, np.zeros((200_000, 4), np.uint8))
+    assert shown.min() > 0 and len(sent) == 65535
