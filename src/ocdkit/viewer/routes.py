@@ -14,7 +14,7 @@ from typing import Any, Mapping, Optional
 import numpy as np
 
 from .assets import append_gui_log
-from .masks import compute_ncolor_mask, format_labels as _format_labels
+from .masks import format_labels as _format_labels
 from .segmentation import ACTIVE_PLUGIN, run_mask_update, run_segmentation
 from .session import SESSION_COOKIE_NAME, SESSION_MANAGER, SessionState
 
@@ -57,37 +57,6 @@ class DebugAPI:
         return run_mask_update(settings, state=state)
 
     # -- mask post-processing ----------------------------------------------
-
-    def get_ncolor(self) -> dict[str, Any]:
-        # Use cached encoding (issue #7). ACTIVE_PLUGIN.get_encoded_ncolor()
-        # only re-encodes once per stored result.
-        return {"nColorMask": ACTIVE_PLUGIN.get_encoded_ncolor()}
-
-    def ncolor_from_mask(self, payload: Mapping[str, Any]) -> dict[str, Any]:
-        try:
-            mask_b64 = payload.get("mask")
-            width = int(payload.get("width"))
-            height = int(payload.get("height"))
-        except Exception:
-            return {"error": "invalid payload"}
-        if not mask_b64 or width <= 0 or height <= 0:
-            return {"error": "missing mask/shape"}
-        try:
-            raw = base64.b64decode(mask_b64)
-            arr = np.frombuffer(raw, dtype=np.uint32)
-            if arr.size != width * height:
-                return {"error": "mask size mismatch"}
-            mask = arr.reshape((height, width)).astype(np.int32, copy=False)
-        except Exception as exc:
-            return {"error": f"decode failed: {exc}"}
-        expand = bool(payload.get("expand", True))
-        ncm = compute_ncolor_mask(mask, expand=expand)
-        if ncm is None:
-            return {"nColorMask": None}
-        encoded = base64.b64encode(
-            np.ascontiguousarray(ncm.astype(np.uint32, copy=False)).tobytes()
-        ).decode("ascii")
-        return {"nColorMask": encoded, "width": int(width), "height": int(height)}
 
     def format_labels(self, payload: Mapping[str, Any]) -> dict[str, Any]:
         try:
@@ -169,19 +138,12 @@ class DebugAPI:
             return {"error": f"{type(exc).__name__}: {exc}"}
 
         new_labels = np.asarray(new_labels, dtype=np.int32)
-        ncm = compute_ncolor_mask(new_labels, expand=True)
-        ACTIVE_PLUGIN.store_result(new_labels, ACTIVE_PLUGIN.get_last_extras(), ncolor=ncm)
+        ACTIVE_PLUGIN.store_result(new_labels, ACTIVE_PLUGIN.get_last_extras())
         encoded_mask = base64.b64encode(
             np.ascontiguousarray(new_labels.astype(np.uint32, copy=False)).tobytes()
         ).decode("ascii")
-        encoded_ncolor = None
-        if ncm is not None:
-            encoded_ncolor = base64.b64encode(
-                np.ascontiguousarray(ncm.astype(np.uint32, copy=False)).tobytes()
-            ).decode("ascii")
         return {
             "mask": encoded_mask,
-            "nColorMask": encoded_ncolor,
             "affinityGraph": ACTIVE_PLUGIN.get_last_extras().get("affinityGraph"),
             "width": int(width),
             "height": int(height),

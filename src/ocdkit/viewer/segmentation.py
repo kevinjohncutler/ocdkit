@@ -1,8 +1,8 @@
 """Server-side segmentation dispatch — bridges HTTP routes to the active plugin.
 
 The viewer keeps a small per-process cache of the most recent segmentation
-result so that routes like ``GET /api/ncolor`` and the n-color/affinity-graph
-helpers can return data without re-running the plugin.
+result so that a rebuild or an affinity-graph edit can use it without
+re-running the plugin.
 """
 
 from __future__ import annotations
@@ -15,7 +15,6 @@ from typing import Any, Mapping, Optional, TYPE_CHECKING
 import numpy as np
 
 from .assets import append_gui_log
-from .masks import compute_ncolor_mask
 from .plugins.base import SegmentationPlugin, split_run_result
 from .plugins.registry import REGISTRY
 from .sample_image import load_image_uint8
@@ -30,8 +29,8 @@ class ActivePlugin:
     The frontend can switch plugins at runtime via ``POST /api/plugin/select``.
     All segmentation requests dispatch through ``current()``.
 
-    Caches base64 encodings of the last mask + ncolor so repeated GET requests
-    (e.g. polling /api/ncolor) don't re-encode the same arrays (issue #7).
+    Caches the base64 encoding of the last mask so repeated reads don't encode
+    the same array again (issue #7).
     """
 
     def __init__(self) -> None:
@@ -39,9 +38,7 @@ class ActivePlugin:
         self._lock = threading.Lock()
         self._last_mask: Optional[np.ndarray] = None
         self._last_extras: dict[str, Any] = {}
-        self._last_ncolor: Optional[np.ndarray] = None
         self._encoded_mask: Optional[str] = None
-        self._encoded_ncolor: Optional[str] = None
 
     def select(self, name: Optional[str]) -> Optional[SegmentationPlugin]:
         """Set the active plugin by name. ``None`` clears it."""
@@ -107,36 +104,22 @@ class ActivePlugin:
         with self._lock:
             return dict(self._last_extras)
 
-    def get_last_ncolor(self) -> Optional[np.ndarray]:
-        with self._lock:
-            return None if self._last_ncolor is None else self._last_ncolor.copy()
-
     def _reset_cache(self) -> None:
         # Caller already holds the lock.
         self._last_mask = None
         self._last_extras = {}
-        self._last_ncolor = None
         self._encoded_mask = None
-        self._encoded_ncolor = None
 
     def reset_cache(self) -> None:
         with self._lock:
             self._reset_cache()
 
-    def store_result(
-        self,
-        mask: np.ndarray,
-        extras: Mapping[str, Any],
-        *,
-        ncolor: Optional[np.ndarray] = None,
-    ) -> None:
+    def store_result(self, mask: np.ndarray, extras: Mapping[str, Any]) -> None:
         with self._lock:
             self._last_mask = np.ascontiguousarray(mask.astype(np.uint32, copy=False))
             self._last_extras = dict(extras)
-            self._last_ncolor = ncolor
             # Invalidate base64 cache; lazily re-encoded on first read.
             self._encoded_mask = None
-            self._encoded_ncolor = None
 
     def get_encoded_mask(self) -> Optional[str]:
         """Return base64-encoded uint32 mask bytes, computing once and caching."""
@@ -148,17 +131,6 @@ class ActivePlugin:
             self._encoded_mask = base64.b64encode(self._last_mask.tobytes()).decode("ascii")
             return self._encoded_mask
 
-    def get_encoded_ncolor(self) -> Optional[str]:
-        """Return base64-encoded uint32 ncolor mask, computing once and caching."""
-        with self._lock:
-            if self._encoded_ncolor is not None:
-                return self._encoded_ncolor
-            if self._last_ncolor is None:
-                return None
-            arr = np.ascontiguousarray(self._last_ncolor.astype(np.uint32, copy=False))
-            self._encoded_ncolor = base64.b64encode(arr.tobytes()).decode("ascii")
-            return self._encoded_ncolor
-
 
 ACTIVE_PLUGIN = ActivePlugin()
 
@@ -168,7 +140,6 @@ def _build_segment_payload(
     extras: Mapping[str, Any],
     *,
     plugin: SegmentationPlugin,
-    ncolor_mask: Optional[np.ndarray],
 ) -> dict[str, Any]:
     """Assemble the JSON response from the cached (already-encoded) state."""
     h, w = mask.shape
@@ -179,7 +150,6 @@ def _build_segment_payload(
         "width": int(w),
         "height": int(h),
         "canRebuild": plugin.resegment is not None,
-        "nColorMask": ACTIVE_PLUGIN.get_encoded_ncolor() if ncolor_mask is not None else None,
     }
     # Pass through plugin-supplied extras (flow overlay, affinity graph, points,
     # etc.). Names are conventional and rendered by the frontend if present:
@@ -223,12 +193,9 @@ def run_segmentation(
     if mask.ndim != 2:
         raise RuntimeError(f"plugin {plugin.name!r} returned mask with ndim={mask.ndim}")
 
-    t1 = time.perf_counter()
-    ncolor_mask = compute_ncolor_mask(mask, expand=True)
-    ncolor_ms = (time.perf_counter() - t1) * 1000.0
-    ACTIVE_PLUGIN.store_result(mask, extras, ncolor=ncolor_mask)
-    payload = _build_segment_payload(mask, extras, plugin=plugin, ncolor_mask=ncolor_mask)
-    payload["timing_ms"] = {"plugin": plugin_ms, "ncolor": ncolor_ms, "total": plugin_ms + ncolor_ms}
+    ACTIVE_PLUGIN.store_result(mask, extras)
+    payload = _build_segment_payload(mask, extras, plugin=plugin)
+    payload["timing_ms"] = {"plugin": plugin_ms, "total": plugin_ms}
     return payload
 
 
@@ -261,10 +228,7 @@ def run_mask_update(
     if mask.ndim != 2:
         raise RuntimeError(f"plugin {plugin.name!r}.resegment returned ndim={mask.ndim}")
 
-    t1 = time.perf_counter()
-    ncolor_mask = compute_ncolor_mask(mask, expand=True)
-    ncolor_ms = (time.perf_counter() - t1) * 1000.0
-    ACTIVE_PLUGIN.store_result(mask, extras, ncolor=ncolor_mask)
-    payload = _build_segment_payload(mask, extras, plugin=plugin, ncolor_mask=ncolor_mask)
-    payload["timing_ms"] = {"plugin": plugin_ms, "ncolor": ncolor_ms, "total": plugin_ms + ncolor_ms}
+    ACTIVE_PLUGIN.store_result(mask, extras)
+    payload = _build_segment_payload(mask, extras, plugin=plugin)
+    payload["timing_ms"] = {"plugin": plugin_ms, "total": plugin_ms}
     return payload

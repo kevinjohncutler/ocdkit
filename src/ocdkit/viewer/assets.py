@@ -27,6 +27,7 @@ HISTORY_JS = WEB_DIR / "js" / "history.js"
 BRUSH_JS = WEB_DIR / "js" / "brush.js"
 PAINTING_JS = WEB_DIR / "js" / "painting.js"
 INTERACTIONS_JS = WEB_DIR / "js" / "interactions.js"
+NCOLOR_JS = WEB_DIR / "js" / "ncolor.js"
 COLORMAP_JS = WEB_DIR / "js" / "colormap.js"
 UI_UTILS_JS = WEB_DIR / "js" / "ui-utils.js"
 STATE_PERSISTENCE_JS = WEB_DIR / "js" / "state-persistence.js"
@@ -86,6 +87,7 @@ JS_FILES = [
     BRUSH_JS,
     PAINTING_JS,
     INTERACTIONS_JS,
+    NCOLOR_JS,
     HDR_HEADROOM_JS,
     HDR_COLORMAP_JS,
     COLORMAP_IMAGE_JS,
@@ -115,6 +117,7 @@ JS_STATIC_PATHS = (
     "/static/js/brush.js",
     "/static/js/painting.js",
     "/static/js/interactions.js",
+    "/static/js/ncolor.js",
     "/hdr-static/hdr_headroom.js",
     "/hdr-static/hdr_colormap.js",
     "/hdr-static/colormap_image.js",

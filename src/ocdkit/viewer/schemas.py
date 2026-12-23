@@ -139,10 +139,6 @@ class MaskOpPayload(BaseModel):
     model_config = ConfigDict(extra="allow")
 
 
-class NColorFromMaskPayload(MaskOpPayload):
-    expand: bool = True
-
-
 class AffinityGraphFragment(BaseModel):
     width: int = Field(gt=0)
     height: int = Field(gt=0)

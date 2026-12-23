@@ -282,8 +282,8 @@ def api_select_mask_file(
 @router.get("/sidecar_mask/{session_id}")
 def api_sidecar_mask(session_id: str) -> dict:
     """A 2D image's ``*_masks`` sidecar as a segmentation payload: the cell
-    labels (``mask``) and their N-color groups (``nColorMask``), base64 uint32,
-    so the page applies it as it would a segmentation."""
+    labels (``mask``) as base64 uint32, so the page applies it as it would a
+    segmentation."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
@@ -291,12 +291,9 @@ def api_sidecar_mask(session_id: str) -> dict:
     arr = SESSION_MANAGER.sidecar_mask_2d(state)
     if arr is None:
         raise NotFound("no_mask")
-    from ..masks import compute_ncolor_mask
     labels = np.ascontiguousarray(arr.astype(np.uint32, copy=False))
-    groups = compute_ncolor_mask(labels.astype(np.int32), expand=True)
-    enc = lambda a: base64.b64encode(np.ascontiguousarray(a.astype(np.uint32, copy=False)).tobytes()).decode("ascii")
     h, w = labels.shape
-    return {"mask": enc(labels), "nColorMask": enc(groups) if groups is not None else None,
+    return {"mask": base64.b64encode(labels.tobytes()).decode("ascii"),
             "width": int(w), "height": int(h)}
 
 

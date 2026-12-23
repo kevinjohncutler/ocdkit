@@ -3,6 +3,7 @@ include LICENSE
 recursive-include src *.py
 include src/ocdkit/noise/OPENSIMPLEX_LICENSE.txt
 recursive-include src/ocdkit/viewer/web *.html *.css *.js *.svg *.c
+recursive-include src/ocdkit/viewer/web/vendor *
 recursive-include src/ocdkit/tileserve/vscode_ext *
 recursive-include tests *.py
 recursive-include tests/fixtures *

@@ -1,4 +1,4 @@
-"""Mask post-processing routes (n-color, format-labels, affinity-graph relabel)."""
+"""Mask post-processing routes (format-labels, affinity-graph relabel)."""
 
 from __future__ import annotations
 
@@ -8,20 +8,10 @@ from ..dependencies import require_plugin_capability
 from ..exceptions import BadRequest
 from ..plugins.base import SegmentationPlugin
 from ..routes import DebugAPI, WEBGL_LOG_PATH
-from ..schemas import MaskOpPayload, NColorFromMaskPayload, RelabelFromAffinityPayload
+from ..schemas import MaskOpPayload, RelabelFromAffinityPayload
 
 router = APIRouter(prefix="/api")
 _DEBUG_API = DebugAPI(log_path=WEBGL_LOG_PATH)
-
-
-@router.get("/ncolor")
-def api_ncolor() -> dict:
-    return _DEBUG_API.get_ncolor()
-
-
-@router.post("/ncolor_from_mask")
-def api_ncolor_from_mask(payload: NColorFromMaskPayload) -> dict:
-    return _DEBUG_API.ncolor_from_mask(payload.model_dump())
 
 
 @router.post("/format_labels")

@@ -101,6 +101,7 @@ where = ["src"]
     "web/html/*.html",
     "web/js/*.js",
     "web/js/*.c",
+    "web/vendor/ncolor/*",
     "web/icons/*.svg",
 ]
 

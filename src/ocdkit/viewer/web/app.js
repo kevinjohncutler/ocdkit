@@ -2900,7 +2900,7 @@ const paintingInitOptions = {
   markNeedsMaskRedraw: () => {
     needsMaskRedraw = true;
   },
-  applySegmentationMask,
+  applySegmentationMask: showSegmentation,
   getPendingSegmentationPayload: () => pendingSegmentationPayload,
   setPendingSegmentationPayload: (value) => {
     pendingSegmentationPayload = value;
@@ -4479,7 +4479,7 @@ async function loadSidecarMask() {
   try {
     const res = await fetch('/api/sidecar_mask/' + encodeURIComponent(sessionId));
     if (!res.ok) return false;
-    applySegmentationMask(await res.json());
+    await showSegmentation(await res.json());
     if (typeof ViewerHistory.clear === 'function') ViewerHistory.clear();
     updateHistoryButtons();
     scheduleStateSave();
@@ -7310,126 +7310,51 @@ function draw() {
 }
 
 
-// Recompute N-color mapping from the CURRENT client mask for display grouping.
-function recomputeNColorFromCurrentMask(forceActive = false) {
-  return new Promise((resolve) => {
-    try {
-      if (!nColorActive && !forceActive) { resolve(false); return; }
-      // Use a view, not a deep copy — base64FromUint8 reads sequentially
-      // and synchronously, so the underlying WASM heap can't mutate mid-encode.
-      // (issue #6: avoid 16MB+ allocation per recolor on 2K masks.)
-      const bytes = new Uint8Array(maskValues.buffer, maskValues.byteOffset, maskValues.byteLength);
-      const b64 = base64FromUint8(bytes);
-      const payload = { mask: b64, width: imgWidth, height: imgHeight, expand: true };
-      const applyMapping = (obj) => {
-        try {
-          if (!obj || !obj.nColorMask) { resolve(false); return; }
-          const bin = atob(obj.nColorMask);
-          if (bin.length !== maskValues.length * 4) { resolve(false); return; }
-          const buffer = new ArrayBuffer(bin.length);
-          const arr = new Uint8Array(buffer);
-          for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
-          const groups = new Uint32Array(buffer);
-          if (maskValues && maskValues.length === groups.length) {
-            const sampleMap = {};
-            const missingLabels = new Set();
-            let missing = 0;
-            const sampleLimit = 10;
-            for (let i = 0; i < groups.length; i += 1) {
-              const label = maskValues[i] | 0;
-              if (label > 0 && label <= sampleLimit && sampleMap[label] === undefined) {
-                sampleMap[label] = groups[i] | 0;
-              }
-              if (label > 0 && groups[i] === 0) {
-                missing += 1;
-                if (missingLabels.size < sampleLimit) {
-                  missingLabels.add(label);
-                }
-              }
-            }
-            console.warn('[ncolor] sample label->group:', sampleMap);
-            if (missing > 0) {
-              console.warn('[ncolor] group mapping returned 0 for labeled pixels:', missing, 'labels:', Array.from(missingLabels));
-            }
-          }
-          // Only save instance mask if we don't already have one with more unique labels
-          // (prevents overwriting valid instance data with N-color groups)
-          const currentMaskUniqueCount = (() => {
-            const s = new Set();
-            for (let i = 0; i < maskValues.length; i++) {
-              if (maskValues[i] > 0) s.add(maskValues[i]);
-            }
-            return s.size;
-          })();
-          const existingInstanceUniqueCount = nColorInstanceMask ? (() => {
-            const s = new Set();
-            for (let i = 0; i < nColorInstanceMask.length; i++) {
-              if (nColorInstanceMask[i] > 0) s.add(nColorInstanceMask[i]);
-            }
-            return s.size;
-          })() : 0;
-          if (!nColorInstanceMask || nColorInstanceMask.length !== maskValues.length) {
-            nColorInstanceMask = new Uint32Array(maskValues);
-          } else if (currentMaskUniqueCount > existingInstanceUniqueCount) {
-            // Only overwrite if current mask has MORE labels (true instance data)
-            nColorInstanceMask.set(maskValues);
-          }
-          // else: keep existing instance mask (it has more labels, so it's the real instance data)
-          let maxGroup = 0;
-          for (let i = 0; i < groups.length; i += 1) {
-            const g = groups[i] | 0;
-            if (g > maxGroup) maxGroup = g;
-          }
-          if (maxGroup > 0) {
-            const updatedPalette = ensureNColorPaletteLength(maxGroup);
-            if (updatedPalette.length !== nColorPaletteColors.length) {
-              setNColorPaletteColors(updatedPalette, { render: true, schedule: false });
-            }
-          }
-          // Overwrite maskValues with group IDs; no separate overlay state
-          let hasNonZero = false;
-          for (let i = 0; i < groups.length; i += 1) {
-            maskValues[i] = groups[i];
-            if (groups[i] > 0) {
-              hasNonZero = true;
-            }
-          }
-          maskHasNonZero = hasNonZero;
-          nColorValues = null;
-          nColorActive = true;
-          if (savedAffinityGraphPayload && savedAffinityGraphPayload.encoded) {
-            applyAffinityGraphPayload(savedAffinityGraphPayload);
-          }
-          clearColorCaches();
-          markPaletteDirty();
-          if (isWebglPipelineActive()) {
-            markMaskTextureFullDirty();
-            markOutlineTextureFullDirty();
-          } else {
-            redrawMaskCanvas();
-          }
-          // Do not modify the affinity graph when toggling N-color
-          draw();
-          resolve(true);
-        } catch (e) { resolve(false); }
-      };
-      if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.ncolor_from_mask === 'function') {
-        window.pywebview.api.ncolor_from_mask(payload).then(applyMapping).catch(() => resolve(false));
-        return;
-      }
-      if (typeof fetch === 'function') {
-        fetch('/api/ncolor_from_mask', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-          .then((res) => (res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status))))
-          .then(applyMapping)
-          .catch((err) => { console.warn('[ncolor_from_mask] fetch failed:', err); resolve(false); });
-        return;
-      }
-      resolve(false);
-    } catch (err) {
-      console.warn('[ncolor_from_mask] unexpected error:', err);
-      resolve(false);
-    }
-  });
+// The palette needs one color per group.
+function growNColorPalette(groupCount) {
+  const palette = ensureNColorPaletteLength(groupCount);
+  if (palette.length !== nColorPaletteColors.length) {
+    setNColorPaletteColors(palette, { render: true, schedule: false });
+  }
+}
+
+// Turn N-color on: color the cells in maskValues, keep their labels in
+// nColorInstanceMask, and put the groups in their place. Resolves to whether
+// N-color is on.
+async function showNColorGroups() {
+  let labels;
+  let found;
+  try {
+    do {
+      labels = new Uint32Array(maskValues);
+      found = await ViewerNColor.color(labels, imgWidth, imgHeight);
+      if (nColorActive) return true;  // an earlier call finished first
+      // color again if the mask was edited or replaced in the meantime
+    } while (labels.length !== maskValues.length || labels.some((label, i) => label !== maskValues[i]));
+  } catch (err) {
+    console.warn('[ncolor] coloring failed:', err);
+    return false;
+  }
+  nColorInstanceMask = labels;
+  growNColorPalette(found.n);
+  maskValues.set(found.colors);
+  maskHasNonZero = found.n > 0;
+  nColorValues = null;
+  nColorActive = true;
+  if (savedAffinityGraphPayload && savedAffinityGraphPayload.encoded) {
+    applyAffinityGraphPayload(savedAffinityGraphPayload);
+  }
+  clearColorCaches();
+  markPaletteDirty();
+  if (isWebglPipelineActive()) {
+    markMaskTextureFullDirty();
+    markOutlineTextureFullDirty();
+  } else {
+    redrawMaskCanvas();
+  }
+  // Do not modify the affinity graph when toggling N-color
+  draw();
+  return true;
 }
 
 async function relabelFromAffinity() {
@@ -9364,8 +9289,7 @@ function toggleColorMode() {
     // ON: compute groups from current mask and write into maskValues.
     lastLabelBeforeNColor = currentLabel;
     const prevLabel = currentLabel | 0;
-    recomputeNColorFromCurrentMask(true).then((ok) => {
-      if (!ok) console.warn('N-color mapping failed');
+    showNColorGroups().then(() => {
       // Repaint outlines with new palette without changing the graph
       rebuildOutlineFromAffinity();
       // Preserve currentLabel if valid in group space; otherwise default to 1
@@ -9611,7 +9535,7 @@ async function triggerMaskRebuild(interactive = false) {
     if (payload && payload.error) {
       throw new Error(payload.error);
     }
-    applySegmentationMask(payload);
+    await showSegmentation(payload);
     setSegmentStatus('Masks updated.');
     const endTime = Date.now();
     lastRebuildTime = endTime;
@@ -10061,6 +9985,28 @@ function applyPointsPayload(pointsPayload) {
   updateOverlayVisibility();
 }
 
+// A payload's mask as one label per pixel (base64 uint32, or one byte per pixel).
+function decodeMaskLabels(encoded) {
+  const bytes = ViewerState.decodeBase64ToUint8(encoded);
+  if (bytes.length === maskValues.length * 4) return new Uint32Array(bytes.buffer);
+  if (bytes.length === maskValues.length) return Uint32Array.from(bytes);
+  throw new Error('mask size mismatch (' + bytes.length + ' bytes vs expected ' + (maskValues.length * 4) + ')');
+}
+
+// Show a mask from the server. In N-color mode its cells are colored first, so
+// labels are never drawn in the group palette.
+async function showSegmentation(payload) {
+  if (nColorActive && payload && payload.mask && !payload.nColorGroups) {
+    try {
+      const labels = decodeMaskLabels(payload.mask);
+      payload.nColorGroups = { labels, ...(await ViewerNColor.color(labels, imgWidth, imgHeight)) };
+    } catch (err) {
+      console.warn('[ncolor] coloring failed:', err);
+    }
+  }
+  applySegmentationMask(payload);
+}
+
 function applySegmentationMask(payload, options = {}) {
   // If a segmentation update comes in while painting, apply it after the stroke
   if (isPainting) {
@@ -10075,66 +10021,23 @@ function applySegmentationMask(payload, options = {}) {
   } else if (!canRebuildMask) {
     canRebuildMask = true;
   }
-  const forceInstanceMask = Boolean(options.forceInstanceMask);
-  let maskPayload = payload.mask;
-  // Debug: log what conditions are met
-  log(`[applySegmentationMask] forceInstanceMask=${forceInstanceMask} nColorActive=${nColorActive} hasNColorMask=${Boolean(payload.nColorMask)}`);
-  if (!forceInstanceMask && nColorActive && payload.nColorMask) {
-    maskPayload = payload.nColorMask;
-    try {
-      const instBin = atob(payload.mask);
-      log(`[applySegmentationMask] saving instance mask: instBin.length=${instBin.length} expected=${maskValues.length * 4}`);
-      if (instBin.length === maskValues.length * 4) {
-        const instBuf = new ArrayBuffer(instBin.length);
-        const instArr = new Uint8Array(instBuf);
-        for (let i = 0; i < instBin.length; i += 1) instArr[i] = instBin.charCodeAt(i);
-        nColorInstanceMask = new Uint32Array(instBuf);
-        // Count unique labels in saved instance mask
-        const uniqueInst = new Set();
-        for (let i = 0; i < nColorInstanceMask.length; i++) {
-          if (nColorInstanceMask[i] > 0) uniqueInst.add(nColorInstanceMask[i]);
-        }
-        log(`[applySegmentationMask] saved instance mask with ${uniqueInst.size} unique labels`);
-      }
-    } catch (e) {
-      log(`[applySegmentationMask] error saving instance mask: ${e.message}`);
-    }
-  }
-  const binary = atob(maskPayload);
-  const byteLength = binary.length;
-  const expectedBytes = maskValues.length * 4;
+  const showGroups = nColorActive && !options.forceInstanceMask;
+  const groups = showGroups ? payload.nColorGroups : null;  // missing if coloring failed
+  const labels = groups ? groups.labels : decodeMaskLabels(payload.mask);
+  if (showGroups) nColorInstanceMask = labels;
+  if (groups) growNColorPalette(groups.n);
+  const values = groups ? groups.colors : labels;
   let changed = false;
   let hasNonZero = false;
-  if (byteLength === expectedBytes) {
-    const buffer = new ArrayBuffer(byteLength);
-    const bytes = new Uint8Array(buffer);
-    for (let i = 0; i < byteLength; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
+  for (let i = 0; i < values.length; i += 1) {
+    const value = values[i];
+    if (maskValues[i] !== value) {
+      changed = true;
     }
-    const labels = new Uint32Array(buffer);
-    for (let i = 0; i < labels.length; i += 1) {
-      const value = labels[i];
-      if (maskValues[i] !== value) {
-        changed = true;
-      }
-      maskValues[i] = value;
-      if (value > 0) {
-        hasNonZero = true;
-      }
+    maskValues[i] = value;
+    if (value > 0) {
+      hasNonZero = true;
     }
-  } else if (byteLength === maskValues.length) {
-    for (let i = 0; i < byteLength; i += 1) {
-      const value = binary.charCodeAt(i);
-      if (maskValues[i] !== value) {
-        changed = true;
-      }
-      maskValues[i] = value;
-      if (value > 0) {
-        hasNonZero = true;
-      }
-    }
-  } else {
-    throw new Error('mask size mismatch (' + byteLength + ' bytes vs expected ' + expectedBytes + ')');
   }
   if (paintingApi && typeof paintingApi.rebuildComponents === 'function') {
     paintingApi.rebuildComponents();
@@ -10299,16 +10202,8 @@ async function runSegmentation() {
     if (payload.error) {
       throw new Error(payload.error);
     }
-    applySegmentationMask(payload);
+    await showSegmentation(payload);
     if (nColorActive) {
-      // Only recompute N-color if payload didn't already include pre-computed nColorMask
-      // (applySegmentationMask already applied it and saved the instance mask correctly)
-      if (!payload.nColorMask) {
-        const ok = await recomputeNColorFromCurrentMask(true);
-        if (!ok) {
-          console.warn('Auto N-color mapping failed');
-        }
-      }
       updateColorModeLabel();
       updateMaskLabel();
       scheduleStateSave();

@@ -152,7 +152,13 @@ class _CachedStaticFiles:
     """
 
     def __init__(self, directory: Path) -> None:
+        import mimetypes
         from fastapi.staticfiles import StaticFiles
+        # Browsers run a module worker only if it is served as JavaScript. The
+        # default types come from the system, and on Windows .js can be text/plain.
+        mimetypes.add_type("text/javascript", ".js")
+        mimetypes.add_type("text/javascript", ".mjs")
+        mimetypes.add_type("application/wasm", ".wasm")
         self._app = StaticFiles(directory=directory)
 
     async def __call__(self, scope, receive, send):

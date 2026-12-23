@@ -46,6 +46,21 @@ def test_index_returns_html(client):
     assert "ocdkit.viewer" in r.text
 
 
+def test_ncolor_worker_files_have_browser_types(monkeypatch):
+    # a module worker runs only as JavaScript; Windows can list .js as text/plain
+    import mimetypes
+    monkeypatch.setitem(mimetypes.types_map, ".js", "text/plain")
+    monkeypatch.setitem(mimetypes.types_map, ".mjs", "text/plain")
+    client = TestClient(create_app())
+    for path, kind in (("js/ncolor-worker.js", "text/javascript"),
+                       ("vendor/ncolor/ncolor.mjs", "text/javascript"),
+                       ("vendor/ncolor/core.mjs", "text/javascript"),
+                       ("vendor/ncolor/core.wasm", "application/wasm")):
+        r = client.get("/static/" + path)
+        assert r.status_code == 200
+        assert r.headers["content-type"].split(";")[0] == kind, path
+
+
 def test_list_plugins_returns_threshold(client):
     r = client.get("/api/plugins")
     assert r.status_code == 200
