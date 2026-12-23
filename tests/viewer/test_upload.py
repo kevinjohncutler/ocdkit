@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from ocdkit.viewer.app import create_app  # noqa: E402
 from ocdkit.viewer.session import SESSION_COOKIE_NAME, SESSION_MANAGER  # noqa: E402
+from ocdkit.viewer.uploads import save_upload  # noqa: E402
 
 from .test_cli_plugins import MODULE, SRC, running_server  # noqa: E402
 
@@ -106,6 +107,21 @@ def test_no_upload_replaces_another(client):
     assert _value(session) == 200
     _open(client, session, path=first["imagePath"])
     assert _value(session) == 90
+
+
+def test_half_an_upload_is_not_kept(tmp_path, monkeypatch):
+    """When the disk is full, the other images of the folder stay the only ones listed."""
+    class Source(io.BytesIO):
+        def read(self, *args):
+            if self.tell():
+                raise OSError(28, "No space left on device")
+            return super().read(10)
+
+    monkeypatch.setenv("OCDKIT_VIEWER_UPLOAD_DIR", str(tmp_path))
+    first = save_upload(io.BytesIO(_png(90)), "a.png", batch="1")
+    with pytest.raises(OSError, match="No space"):
+        save_upload(Source(_png(200)), "b.png", batch="1")
+    assert [p.name for p in first.parent.iterdir()] == ["a.png"]
 
 
 def test_other_requests_do_not_wait_for_an_upload(client, monkeypatch):

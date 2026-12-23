@@ -52,6 +52,12 @@ def save_upload(source: BinaryIO, name: str, batch: str = "") -> Path:
         folder.mkdir(exist_ok=True)
     if not batch or (folder / name).exists():
         folder = Path(tempfile.mkdtemp(dir=root))
-    with open(folder / name, "xb") as out:
-        shutil.copyfileobj(source, out)
-    return folder / name
+    target = folder / name
+    with open(target, "xb") as out:
+        try:
+            shutil.copyfileobj(source, out)
+        except OSError:                      # a full disk: half an image must not be listed
+            out.close()
+            target.unlink(missing_ok=True)
+            raise
+    return target
