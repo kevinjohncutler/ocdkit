@@ -94,3 +94,68 @@ def test_wide_image_is_drawn_with_webgpu(playwright_instance, tile_server):
         assert not [m for m in messages if "exture" in m]
     finally:
         chrome.close()
+
+
+FULL_VIEW = {"cx": 0.5, "cy": 0.5, "s": 1}
+
+
+@pytest.fixture
+def cell_page(page, tile_server):
+    """The page of one image, and a function that gives a point of its cell."""
+    open_image(page, tile_server, gray_blocks(512, 512, 8))
+    left, top, width, height = page.evaluate(
+        "[cells[0].x, canvas.getBoundingClientRect().top + cells[0].y, cells[0].w, cells[0].h]")
+    return page, lambda fx, fy: (left + fx * width, top + fy * height)
+
+
+def zoom(page, point, delta):
+    page.mouse.move(*point)
+    page.mouse.wheel(0, delta)
+    page.wait_for_timeout(50)
+
+
+def test_zooming_out_returns_to_the_full_picture(cell_page):
+    page, at = cell_page
+    full = screenshot(page)
+    zoom(page, at(0.9, 0.9), -1500)
+    assert page.evaluate("view.s") < 0.2
+    zoom(page, at(0.1, 0.1), 600)
+    vp = page.evaluate("vpFor()")
+    assert min(vp["x"], vp["y"], 1 - vp["x"] - vp["w"], 1 - vp["y"] - vp["h"]) >= -1e-9
+    zoom(page, at(0.1, 0.1), 3000)
+    assert page.evaluate("view") == FULL_VIEW
+    assert (screenshot(page) == full).all()
+
+
+def test_double_click_returns_to_the_full_picture(cell_page):
+    page, at = cell_page
+    zoom(page, at(0.3, 0.6), -1500)
+    assert page.evaluate("view.s") < 0.2
+    page.mouse.dblclick(*at(0.5, 0.5))
+    assert page.evaluate("view") == FULL_VIEW
+
+
+def test_dragging_keeps_the_image_in_its_frame(cell_page):
+    page, at = cell_page
+
+    def drag(start, end):
+        page.mouse.move(*at(*start))
+        page.mouse.down()
+        page.mouse.move(*at(*end), steps=4)
+        page.mouse.up()
+        return page.evaluate("view")
+
+    assert drag((0.1, 0.1), (0.8, 0.8)) == FULL_VIEW
+    zoom(page, at(0.5, 0.5), -500)
+    before = page.evaluate("view")
+    moved = drag((0.5, 0.5), (0.4, 0.4))
+    assert moved["cx"] == pytest.approx(before["cx"] + 0.1 * before["s"], abs=1e-3)
+    corner = drag((0.05, 0.05), (0.95, 0.95))
+    corner = drag((0.05, 0.05), (0.95, 0.95))
+    assert corner["cx"] == corner["cy"] == pytest.approx(corner["s"] / 2)
+
+
+def test_snapping_to_a_cell_at_the_edge_still_centers_it(cell_page):
+    page, _ = cell_page
+    page.evaluate("_cellBoxes = new Map([[1, [0, 0, 20, 20]]]); snapToCell(1)")
+    assert page.evaluate("[view.cx, view.cy]") == [10 / 512, 10 / 512]

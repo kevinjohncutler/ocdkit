@@ -65,8 +65,9 @@ _GRID_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>key sli
  #ovl{position:absolute;left:0;top:0;pointer-events:none;overflow:visible}
  /* spectra-density raster — sits in the panel box, BEHIND the #ovl axes/refs */
  #speccv{position:absolute;left:0;top:0;pointer-events:none;display:block}
- /* 2D hover-highlight overlay over the density (pointer-events ON to pick lines) */
- #specovl{position:absolute;left:0;top:0;display:block}
+ /* 2D hover-highlight overlay over the density (pointer-events ON to pick lines).
+    No size until drawSpectra() gives it one: it would take the mouse from the tiles. */
+ #specovl{position:absolute;left:0;top:0;width:0;height:0;display:block}
  #sgtip{position:fixed;pointer-events:none;background:rgba(20,20,22,0.4);
    backdrop-filter:blur(24px);-webkit-backdrop-filter:blur(24px);color:#fff;
    font:11px system-ui,sans-serif;padding:4px 8px;border-radius:6px;display:none;
@@ -1217,6 +1218,11 @@ function vpFor(){                            // shared viewport rect in FOV-norm
   const vw=Math.min(1, view.s), vh=Math.min(1, view.s);
   return {x:view.cx-vw/2, y:view.cy-vh/2, w:vw, h:vh};
 }
+// Show the part of size ``s`` around (cx,cy), moved so that it lies inside the image.
+function setView(cx, cy, s){
+  s=Math.min(1,s); const inside=c=>Math.min(1-s/2, Math.max(s/2, c));
+  view.cx=inside(cx); view.cy=inside(cy); view.s=s; draw();
+}
 // Finest level of which the graphics card can hold the part (w,h), a fraction of the image.
 function finestLevel(label, w=1, h=1){
   const dims=info.layers[label]; let l=dims.length-1;
@@ -2116,7 +2122,7 @@ function render(){
   const be=backend.name+(backend.HDR
     ?' HDR · headroom '+HEADROOM.toFixed(2)+' (auto '+AUTOHR.toFixed(2)+' via '+HRSRC+')'
     :' · SDR');
-  hud.textContent=`${cells.length} tiles  zoom ${(100/view.s).toFixed(0)}%  ·  ${be}  (drag pan, wheel zoom)`;
+  hud.textContent=`${cells.length} tiles  zoom ${(100/view.s).toFixed(0)}%  ·  ${be}  (drag pan, wheel zoom, double-click reset)`;
   _drawCellHighlight();   // reposition the white cell outline at the current view (tracks zoom/pan)
 }
 // Refinement: fetch the target levels for the current view, then repaint.
@@ -2266,8 +2272,8 @@ function cellAt(px,py){ for(const c of cells){ if(px>=c.x&&px<c.x+c.w&&py>=c.y&&
 let drag=null;
 canvas.addEventListener('pointerdown',e=>{stopAutoZoom();pauseWarm();drag={x:e.clientX,y:e.clientY,c:cellAt(e.offsetX,e.offsetY)};canvas.setPointerCapture(e.pointerId);});
 canvas.addEventListener('pointermove',e=>{ if(!drag||!drag.c)return;
-  view.cx-=(e.clientX-drag.x)/drag.c.w*view.s; view.cy-=(e.clientY-drag.y)/drag.c.h*view.s;
-  drag.x=e.clientX; drag.y=e.clientY; draw(); });
+  setView(view.cx-(e.clientX-drag.x)/drag.c.w*view.s, view.cy-(e.clientY-drag.y)/drag.c.h*view.s, view.s);
+  drag.x=e.clientX; drag.y=e.clientY; });
 canvas.addEventListener('pointerup',()=>{drag=null;});
 canvas.addEventListener('wheel',e=>{e.preventDefault(); stopAutoZoom(); pauseWarm(); const c=cellAt(e.offsetX,e.offsetY); if(!c)return;
   const fx=(e.offsetX-c.x)/c.w, fy=(e.offsetY-c.y)/c.h;       // cursor frac within the cell
@@ -2275,10 +2281,10 @@ canvas.addEventListener('wheel',e=>{e.preventDefault(); stopAutoZoom(); pauseWar
   // macOS trackpad PINCH comes through as ctrl+wheel with much smaller deltaY
   // than scroll → amplify it so a pinch zooms at the same rate as a scroll.
   const zk = e.ctrlKey ? 0.01 : 0.0015;
-  view.s=Math.min(1, view.s*Math.exp(e.deltaY*zk));
-  const nvp={w:Math.min(1,view.s)};
-  view.cx=ax-(fx-0.5)*nvp.w; view.cy=ay-(fy-0.5)*nvp.w; draw();
+  const s=Math.min(1, view.s*Math.exp(e.deltaY*zk));
+  setView(ax-(fx-0.5)*s, ay-(fy-0.5)*s, s);
 },{passive:false});
+canvas.addEventListener('dblclick',()=>setView(0.5, 0.5, 1));
 init();
 </script></body></html>"""
 
