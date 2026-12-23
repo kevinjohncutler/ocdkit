@@ -409,3 +409,27 @@ def test_volume_raw_none_for_2d(tmp_path):
     state = SESSION_MANAGER.get_or_create(None)
     SESSION_MANAGER.set_image(state, p)
     assert SESSION_MANAGER.encode_volume_raw(state) is None
+
+
+def test_axes_too_long_for_a_texture_keep_every_kth_voxel(tmp_path):
+    """A graphics device holds only so many voxels per axis. An axis with more keeps every
+    k-th one, the same ones in the intensity and the labels; a volume that fits is sent
+    whole."""
+    from ocdkit.viewer.routers.session_routes import api_ncolor_volume, api_volume_raw
+    shape = (6, 32, 2304)
+    path = _write_volume(tmp_path, shape)
+    labels = np.random.default_rng(1).integers(0, 900, shape).astype(np.uint16)
+    tifffile.imwrite(str(tmp_path / "vol_masks.tif"), labels)
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, path)
+    whole, _ = _decode_raw(*SESSION_MANAGER.encode_volume_raw(state))
+    assert whole.shape == shape
+    for limit, sent, (kx, ky, kz) in ((2048, (6, 32, 1152), (2, 1, 1)),
+                                      (4, (3, 4, 4), (576, 8, 2)),
+                                      (2304, shape, (1, 1, 1)), (0, shape, (1, 1, 1))):
+        reply = api_volume_raw(state.session_id, kind="instance", limit=limit)
+        image, cells = _decode_raw(reply.body, reply.headers)
+        assert image.shape == sent and reply.headers["X-Step"] == f"{kx},{ky},{kz}"
+        np.testing.assert_array_equal(image, whole[::kz, ::ky, ::kx])
+        np.testing.assert_array_equal(cells, labels[::kz, ::ky, ::kx])
+        assert api_ncolor_volume(state.session_id, kind="instance", limit=limit).body == cells.tobytes()

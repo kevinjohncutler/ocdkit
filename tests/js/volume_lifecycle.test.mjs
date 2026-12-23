@@ -13,7 +13,7 @@ const test = async (name, fn) => { await fn(); n++; console.log("ok -", name); }
 let tool = "none";
 window.__viewerActiveTool = () => tool;
 const click = (canvas) => { send(canvas, "pointerdown"); send(canvas, "pointerup"); };
-const create = (canvas, opts) => VolumeGPU.create(canvas, volume([16, 16, 16], () => 1), { renderMode: "compute", ...opts });
+const create = (canvas, opts, vol = volume([16, 16, 16], () => 1)) => VolumeGPU.create(canvas, vol, { renderMode: "compute", ...opts });
 
 await test("one click is one request and one stroke, however many views the canvas has had", async () => {
   const canvas = makeCanvas();
@@ -75,13 +75,14 @@ await test("a lost device is reported once, and destroy() is not a loss", async 
 await test("a view that cannot be built leaves nothing running", async () => {
   const canvas = makeCanvas(), realFetch = globalThis.fetch;
   let lost = 0;
-  const failed = async (cause) => {
-    const p = create(canvas, { onLost: () => { lost++; } });
+  const failed = async (cause, vol) => {
+    const p = create(canvas, { onLost: () => { lost++; } }, vol);
     await cause(p); await settle();
     assert.ok(devices.at(-1).destroyed);
     assert.deepEqual([frames.size, intervals.size, lost], [0, 0, 0]);
   };
   await failed(async (p) => { await null; await null; await null; devices.at(-1).lose(); await assert.rejects(p, /lost/); });
+  await failed((p) => assert.rejects(p, /cannot hold.*3000/), volume([1, 1, 3000]));
   const initCamera = VolumeGPU.prototype._initCamera;
   VolumeGPU.prototype._initCamera = () => { throw new Error("no camera"); };
   try { await failed((p) => assert.rejects(p, /no camera/)); } finally { VolumeGPU.prototype._initCamera = initCamera; }

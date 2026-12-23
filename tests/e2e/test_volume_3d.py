@@ -198,6 +198,32 @@ def test_failed_autosave_is_reported(gpu_browser, viewer_server, tmp_path):
         assert (tmp_path / "cells_masks_edited.tif").exists()
 
 
+def test_volume_wider_than_a_texture(gpu_browser, viewer_server, tmp_path):
+    """A graphics device holds 2048 voxels per axis: the view of a wider volume draws every
+    2nd voxel along x, says so, and acts on the cells it shows. A volume the device refuses
+    is reported."""
+    with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path, (12, 64, 2304))[0]) as pg:
+        x, y = _center(pg)
+        pg.route("**/api/volume_raw/**", lambda route: route.continue_(url=route.request.url.split("&limit")[0]))
+        pg.evaluate("window.__volumeMode.setMode('3d')")
+        assert "cannot hold the volume" in _status(pg)
+        assert pg.evaluate("window.__volumeMode.getMode()") == "2d"
+        pg.unroute("**/api/volume_raw/**")
+        _show(pg, "3d")
+        assert "1152 of 2304 voxels along X" in _status(pg)
+        pg.evaluate("window.__volumeMode.gpu().setCamera({ radius: 120 })")
+        pg.wait_for_timeout(300)
+        colored = _colored(pg)
+        assert colored > 0.2
+        before = pg.volume.current_mask_volume.copy()
+        i, j, k = pg.evaluate("([x, y]) => window.__volumeMode.gpu().pickBrush(x, y).voxel", [x, y])
+        _delete_at(pg, x, y)
+        changed = before != pg.volume.current_mask_volume
+        assert before[k, j, i] > 0 and np.unique(before[changed]).tolist() == [before[k, j, i]]
+        assert _cells(pg) == np.unique(before).size - 2
+        assert _colored(pg) < colored                       # (gone from the view as well)
+
+
 def test_c_key_leaves_the_3d_view_alone(gpu_browser, viewer_server, tmp_path):
     with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
         _show(pg, "3d")

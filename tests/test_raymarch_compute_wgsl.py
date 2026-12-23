@@ -87,7 +87,7 @@ def _ortho(yaw, pitch, half):
 def _uniform(inv, dims, mode, density=1.0, opacity=1.0, show_img=1, show_lab=1, window=(0.0, 1.0),
              exposure=1.0, faces_mix=0.0):
     NX, NY, NZ = dims
-    u = np.zeros(60, np.float32)                   # (48..55: depth cue box + strength, off; 56..59: brush preview, off)
+    u = np.zeros(64, np.float32)                   # (48..55: depth cue box + strength, off; 56..59: brush preview, off)
     u[0:16] = inv
     u[20:24] = [-NX / 2, -NY / 2, -NZ / 2, 0]
     u[24:28] = [NX / 2, NY / 2, NZ / 2, 0]
@@ -96,6 +96,7 @@ def _uniform(inv, dims, mode, density=1.0, opacity=1.0, show_img=1, show_lab=1, 
     u[36:40] = [1.0, show_img, 1.0, 1.0]
     u[40:44] = [0.4, 0.0, 24.0, 1.0]
     u[44:48] = [window[0], 1.0 / (window[1] - window[0]), exposure, faces_mix]
+    u[60:64] = [1, 1, 1, 0]                        # the textures hold every voxel
     return u
 
 
@@ -957,6 +958,27 @@ def test_brush_preview_snapped_vs_smooth_center(dev):
     a = sc.compute(snapped, 1, 1, 0, 96, 96)[49, :, 3]
     b = sc.compute(between, 1, 1, 0, 96, 96)[49, :, 3]
     assert not np.array_equal(a, b)
+
+
+@pytest.mark.parametrize("mode,setting", [(0, 0.0), (1, 0.0), (3, 0.0), (4, 2.0)])
+def test_thinned_volume_draws_like_its_blocks(dev, mode, setting):
+    """An axis too long for a texture keeps every k-th voxel (u.step), and each is drawn as
+    large as the k voxels it stands for: the picture is the one of a whole volume made of
+    such blocks, with the AMIP depth and the brush still measured in the volume's voxels."""
+    rng = np.random.default_rng(3)
+    few = (rng.random((16, 32, 8)) * (rng.random((16, 32, 8)) > 0.7)).astype(np.float16)
+    lab = (rng.random(few.shape) > 0.995).astype(np.uint8)
+    out = []
+    for step in ((4, 1, 2), (1, 1, 1)):                                  # x, y, z
+        vol, cells = (a if step[0] > 1 else a.repeat(2, 0).repeat(4, 2) for a in (few, lab))
+        u = _uniform(_ortho(0.5, 0.4, 28.0)[0], (32, 32, 32), mode, density=0.2, exposure=8.0)
+        u[28:31], u[60:63] = vol.shape[::-1], step
+        u[55] = 1.0                                                      # (AMIP: no self-dimming, which is per voxel drawn)
+        u[56:60] = [21.5, 20.5, 12.5, 6.0]
+        out.append(Scene(dev, vol, cells).compute(u, mode, 1, 1, 128, 128, faces=setting))
+    off = np.abs(out[0] - out[1]).max(-1) > 4e-3
+    assert off.mean() < 2e-3                                             # (rays that graze an edge)
+    assert out[0][..., 3].std() > 0.1
 
 
 @pytest.mark.parametrize("path", ["compute", "fragment"])

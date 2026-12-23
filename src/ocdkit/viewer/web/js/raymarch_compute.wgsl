@@ -54,6 +54,7 @@ struct U {
   cueLo       : vec4<f32>,   // depth cue: the visible data's bounding box min (world), strength s
   cueHi       : vec4<f32>,   // depth cue: the visible data's bounding box max (world); w: 1 = AMIP without self-dimming
   brush       : vec4<f32>,   // 3D brush preview: center (voxel-index coords) and radius (voxels); radius 0 = off
+  step        : vec4<f32>,   // the textures hold every step-th voxel of the volume (x, y, z); 1 unless an axis is too long
 };
 @group(0) @binding(0) var<uniform> u : U;
 @group(0) @binding(1) var volTex : texture_3d<f32>;
@@ -364,7 +365,7 @@ fn shade(uv : vec2<f32>) -> vec4<f32> {
     let attQ = clamp(u.win.w, 0.0, 1e4);
     let selfDim = select(0.5, 0.0, u.cueHi.w > 0.5);   // the share of a voxel's own path that dims its own light
     let attK = 3.0 / max(u.win.z, 0.05);
-    let dvLenB = length(dv0);
+    let dvLenB = length(dv0 * u.step.xyz);
     var curB = vec3<f32>(-1.0);
     // voxel shading: the average world length of one voxel crossing along this ray, and t
     let faceLen = 1.0 / max(abs(dv0.x) + abs(dv0.y) + abs(dv0.z), 1e-6);
@@ -490,7 +491,7 @@ fn brushOverlay(base : vec4<f32>, ro : vec3<f32>, rd : vec3<f32>, tnear : f32, t
   let R = u.brush.w;
   if (R <= 0.0) { return base; }
   let span = u.boxMax.xyz - u.boxMin.xyz;
-  let res = vec3<f32>(u.dims.xyz);
+  let res = u.dims.xyz * u.step.xyz;                   // (the volume's voxels, not the textures')
   let dv0 = rd / span * res;
   let dv = select(dv0, vec3<f32>(1e-8), abs(dv0) < vec3<f32>(1e-8));
   let p0 = (ro + rd * tnear - u.boxMin.xyz) / span * res;

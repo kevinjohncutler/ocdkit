@@ -497,11 +497,12 @@
       mask3dStale = true;
       const seq = ++labelSeq;           // a reply older than the latest change is dropped
       if (mode !== "3d" || !vgpu) return;
+      const limit = vgpu.device.limits.maxTextureDimension3D;
       try {
         let kind, r, buf;
         do {                            // (again if the coloring mode switched mid-fetch)
           kind = maskKind();
-          r = await request("/api/ncolor_volume/" + encodeURIComponent(cfg.sessionId) + "?kind=" + kind);
+          r = await request(volumeUrl("ncolor_volume", kind, limit));
           buf = await r.arrayBuffer();
         } while (kind !== maskKind());
         if (!vgpu || seq !== labelSeq) return;
@@ -659,11 +660,16 @@
       if (n == null) n = (buf.byteLength - offset) / C.BYTES_PER_ELEMENT;
       return offset % C.BYTES_PER_ELEMENT ? new C(buf.slice(offset), 0, n) : new C(buf, offset, n);
     }
-    async function fetchVolumeRaw(sid, kind) {
-      const r = await request("/api/volume_raw/" + encodeURIComponent(sid) + "?kind=" + (kind || "group"));
+    // `limit`: the most voxels per axis the view's device holds. The server keeps every
+    // k-th voxel of a longer axis.
+    const volumeUrl = (path, kind, limit) =>
+      "/api/" + path + "/" + encodeURIComponent(cfg.sessionId) + "?kind=" + kind + "&limit=" + limit;
+    async function fetchVolumeRaw(kind, limit) {
+      const r = await request(volumeUrl("volume_raw", kind, limit));
       const buf = await r.arrayBuffer();
       const [W, H, D] = r.headers.get("X-Shape").split(",").map(Number), N = W * H * D;
-      const decoded = { meta: { dim: 3, axes: ["t", "y", "x"], depth: D, height: H, width: W },
+      const decoded = { meta: { dim: 3, axes: ["t", "y", "x"], depth: vshape[0], height: vshape[1], width: vshape[2] },
+                        step: r.headers.get("X-Step").split(",").map(Number),
                         steps: [], trajectories: null, image: null, mask: null,
                         imageF16: { data: new Uint16Array(buf, 0, N), shape: [D, H, W] } };
       const vr = r.headers.get("X-Value-Range");
@@ -684,9 +690,9 @@
         const t0 = performance.now();
         const kind = maskKind();
         mask3dStale = false;                     // (an edit during the load sets it again)
-        const decoded = await fetchVolumeRaw(cfg.sessionId, kind);
-        const tData = performance.now();
-        vgpu = await window.VolumeGPU.create(vcanvas, decoded, {
+        let tData = t0;
+        const load = (limit) => fetchVolumeRaw(kind, limit).finally(() => { tData = performance.now(); });
+        vgpu = await window.VolumeGPU.create(vcanvas, load, {
           shaderUrl: "/static/js/raymarch.wgsl",
           computeUrl: "/static/js/raymarch_compute.wgsl",
           blitUrl: "/static/js/blit.wgsl",
@@ -720,7 +726,7 @@
           labelPalette: window.__viewerLabelPalette ? window.__viewerLabelPalette() : null,
         });
         if (!vgpu) throw new Error("no graphics device");
-        gpuKind = decoded.mask ? kind : null;
+        gpuKind = vgpu.decoded.mask ? kind : null;
         vgpu.setOverlay("axes", false);
         attach3DBrush(vgpu);                                       // draw / erase paint on the render
         if (camState && vgpu.setCamera) vgpu.setCamera(camState);   // restore saved rotation/zoom
@@ -731,11 +737,15 @@
         // the theme's backdrop: on a light one the image is drawn dark on light
         if (window.__viewerIsLightTheme && vgpu.setOnLight) vgpu.setOnLight(window.__viewerIsLightTheme());
         window.__volumeGPU = vgpu;
-        // how long 3D took to appear, shown briefly in the status readout
+        // how long 3D took to appear, shown briefly in the status readout, and longer what
+        // it leaves out of a volume too long for the device's textures
+        const { size, NX, NY, NZ } = vgpu;
+        const less = [NX, NY, NZ].flatMap((n, a) => (n < size[a] ? [`${n} of ${size[a]} voxels along ${"XYZ"[a]}`] : []));
         vgpu.device.queue.onSubmittedWorkDone().then(() => {
           const t = performance.now();
           window.__volume3dLoadMs = { total: t - t0, data: tData - t0, gpu: t - tData };
-          showStatus(`3D ready in ${Math.round(t - t0)} ms  (data ${Math.round(tData - t0)}, GPU ${Math.round(t - tData)})`, 2500);
+          showStatus(`3D ready in ${Math.round(t - t0)} ms  (data ${Math.round(tData - t0)}, GPU ${Math.round(t - tData)})`
+            + (less.length ? `, at reduced resolution: ${less.join(", ")}` : ""), less.length ? ERROR_MS : 2500);
         });
         applyLabelVisibilityToGpu();   // respect the current label style (e.g. hidden) on creation
         if (spinToggle && spinToggle.checked) { vgpu.setSpinAxis(curSpinAxis); vgpu.setSpin(true); }   // (after a lost device)

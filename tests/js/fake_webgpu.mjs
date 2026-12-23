@@ -33,11 +33,18 @@ export const settle = () => new Promise((r) => setTimeout(r, 5));
 export const devices = [];
 function fakeDevice() {
   const pass = { setPipeline: noop, setBindGroup: noop, setVertexBuffer: noop, dispatchWorkgroups: noop, draw: noop, end: noop };
+  const scopes = [];
   const device = {
     limits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 2048 },
     submits: 0, textures: [], writes: [], destroyed: false,
     destroy() { this.destroyed = true; this.lose("destroyed"); },
-    createTexture(d) { const t = { ...d, createView: () => ({}), destroy: noop }; this.textures.push(t); return t; },
+    pushErrorScope(filter) { scopes.push({ filter, error: null }); },
+    popErrorScope: async () => scopes.pop().error,
+    createTexture(d) {
+      if (d.dimension === "3d" && Math.max(...d.size) > this.limits.maxTextureDimension3D)
+        scopes.findLast((s) => s.filter === "validation").error = { message: "texture size " + d.size };
+      const t = { ...d, createView: () => ({}), destroy: noop }; this.textures.push(t); return t;
+    },
     createCommandEncoder: () => ({ beginComputePass: () => pass, beginRenderPass: () => pass, finish: () => ({}) }),
     queue: {
       writeTexture(dst, data, layout, size) { device.writes.push({ texture: dst.texture, origin: dst.origin, data, size }); },
@@ -75,10 +82,12 @@ export function send(canvas, type, props = {}) {
     { button: 0, shiftKey: false, clientX: canvas.clientWidth / 2, clientY: canvas.clientHeight / 2, pointerId: 1, deltaY: 0 }, props));
 }
 
-/** A decoded volume as volume-mode.js hands it over (GET /api/volume_raw). */
-export function volume([NZ, NY, NX], label = () => 0) {
-  const mask = new Uint8Array(NZ * NY * NX);
-  for (let i = 0; i < mask.length; i++) mask[i] = label(i % NX, Math.floor(i / NX) % NY, Math.floor(i / (NX * NY)));
-  return { meta: { depth: NZ, height: NY, width: NX }, image: null, mask: { data: mask },
+/** A decoded volume as volume-mode.js hands it over (GET /api/volume_raw): every
+ *  step-th voxel (x, y, z) of a volume with labels label(x, y, z). */
+export function volume([NZ, NY, NX], label = () => 0, step = [1, 1, 1]) {
+  const [nx, ny, nz] = [NX, NY, NZ].map((n, a) => Math.ceil(n / step[a])), mask = new Uint8Array(nx * ny * nz);
+  for (let i = 0; i < mask.length; i++)
+    mask[i] = label((i % nx) * step[0], (Math.floor(i / nx) % ny) * step[1], Math.floor(i / (nx * ny)) * step[2]);
+  return { meta: { depth: NZ, height: NY, width: NX }, step, image: null, mask: { data: mask },
            imageF16: { data: new Uint16Array(mask.length).fill(0x3800) } };   // (0.5 everywhere)
 }

@@ -103,6 +103,17 @@ def _narrow_labels(arr: np.ndarray) -> np.ndarray:
     return arr.astype(dt, copy=False)
 
 
+def _texture_step(shape, limit: int) -> tuple[int, ...]:
+    """Per axis, the smallest k for which every k-th voxel is at most ``limit`` voxels
+    (all of them for ``limit`` 0). The 3D view draws from textures, and a graphics
+    device holds only so many voxels per axis of one."""
+    return tuple(-(-n // limit) if limit > 0 else 1 for n in shape)
+
+
+def _every(arr: np.ndarray, step) -> np.ndarray:
+    return arr[tuple(slice(None, None, k) for k in step)]
+
+
 @dataclass
 class SessionState:
     session_id: str
@@ -1271,8 +1282,8 @@ class SessionManager:
             headers["X-Value-Range"] = f"{state.value_range[0]!r},{state.value_range[1]!r}"
         return body, headers
 
-    def encode_volume_raw(self, state: SessionState,
-                          kind: str = "group") -> Optional[tuple[bytes, dict[str, str]]]:
+    def encode_volume_raw(self, state: SessionState, kind: str = "group",
+                          limit: int = 0) -> Optional[tuple[bytes, dict[str, str]]]:
         """The 3D view's volume as one binary body, or None if not a volume.
 
         Body = intensity normalized to [0, 1] as float16 (exactly the bytes the
@@ -1281,42 +1292,49 @@ class SessionManager:
         the cell labels (``kind='instance'``, for the shuffled and sequential
         coloring). Headers describe the layout. Replaces the JSON bundle's gzip + base64 of the source dtype,
         which cost ~20x more to encode, transfer and decode.
+
+        An axis of more than ``limit`` voxels (0: no limit) keeps every k-th one, in
+        both parts: X-Step holds the k of each axis, X-Shape what is sent.
         """
         vol = state.current_volume
         if vol is None:
             return None
-        D, H, W = vol.shape
+        step = _texture_step(vol.shape, limit)
         src = state.source_u16
         if src is not None and src.shape == vol.shape:
             # the full-precision copy (normalized to the data's min..max)
-            f16 = (src.astype(np.float32) * (1.0 / 65535.0)).astype(np.float16)
+            f16 = (_every(src, step).astype(np.float32) * (1.0 / 65535.0)).astype(np.float16)
             lo, hi = state.value_range
         else:
-            a = np.asarray(vol, dtype=np.float64)
-            lo, hi = float(a.min()), float(a.max())
+            lo, hi = float(vol.min()), float(vol.max())
             sc = 1.0 / (hi - lo) if hi > lo else 0.0
             # same arithmetic as the viewer's JS path: (a - lo) * sc in float64,
             # rounded to float32, then to float16
-            f16 = ((a - lo) * sc).astype(np.float32).astype(np.float16)
+            f16 = ((_every(vol, step).astype(np.float64) - lo) * sc).astype(np.float32).astype(np.float16)
         parts = [f16.tobytes()]
-        headers = {"X-Shape": f"{W},{H},{D}", "X-Image": "float16", "X-Mask-Dtype": "none",
+        D, H, W = f16.shape
+        headers = {"X-Shape": f"{W},{H},{D}", "X-Step": "{2},{1},{0}".format(*step),
+                   "X-Image": "float16", "X-Mask-Dtype": "none",
                    # data range the float16 was normalized from, so the client can map
                    # the 2D histogram window (data units) onto the texture
                    "X-Value-Range": f"{lo!r},{hi!r}", "Cache-Control": "no-store"}
         if state.current_mask_volume is not None:
-            m = self.label_volume(state, kind)
+            m = self.label_volume(state, kind, limit)
             parts.append(m.tobytes())
             headers["X-Mask-Dtype"] = str(m.dtype)
         return b"".join(parts), headers
 
-    def label_volume(self, state: SessionState, kind: str = "group") -> Optional[np.ndarray]:
+    def label_volume(self, state: SessionState, kind: str = "group",
+                     limit: int = 0) -> Optional[np.ndarray]:
         """The label volume the 3D view draws, C-contiguous and in the smallest
         uint that holds it: ncolor groups (``kind='group'``) or the cell labels
-        (``kind='instance'``). None without a mask."""
+        (``kind='instance'``), at the voxels :meth:`encode_volume_raw` sends for the
+        same ``limit``. None without a mask."""
         if state.current_mask_volume is None:
             return None
         g = self.ensure_ncolor(state) if kind != "instance" else None
-        return np.ascontiguousarray(_narrow_labels(g if g is not None else state.current_mask_volume))
+        labels = g if g is not None else state.current_mask_volume
+        return np.ascontiguousarray(_narrow_labels(_every(labels, _texture_step(labels.shape, limit))))
 
     def _encode_image(self, array: np.ndarray, *, is_rgb: bool) -> str:
         raw_bytes = self._encode_image_bytes(array, is_rgb=is_rgb)

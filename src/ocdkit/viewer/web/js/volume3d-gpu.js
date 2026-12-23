@@ -194,11 +194,14 @@
       this._frames = new Set();                    // animation frames still to come
     }
 
-    /** A view of a decoded volume on `canvas`, or null where the browser offers no
-     *  graphics device. Throws when the view cannot be built. `opts.onLost` is called
-     *  if the browser takes the device away later on (the GPU process restarted, the
-     *  computer slept): the view is dead then, and a new one has to take its place. */
-    static async create(canvas, decoded, opts = {}) {
+    /** A view of a volume on `canvas`, or null where the browser offers no graphics
+     *  device. `volume` is the decoded volume, or a function that loads it, given the
+     *  most voxels per axis the device holds in a texture: a longer axis has to come as
+     *  every k-th voxel, with the k of each axis in the volume's `step`. Throws when the
+     *  view cannot be built. `opts.onLost` is called if the browser takes the device away
+     *  later on (the GPU process restarted, the computer slept): the view is dead then,
+     *  and a new one has to take its place. */
+    static async create(canvas, volume, opts = {}) {
       if (typeof navigator === "undefined" || !navigator.gpu) return null;
       let adapter, device;
       try {
@@ -212,13 +215,14 @@
       const self = new VolumeGPU();
       self.canvas = canvas; self.device = device; self.ctx = ctx;
       const lost = device.lost.then(() => { throw new Error("the graphics device was lost"); });
-      try { await Promise.race([self._start(decoded, opts), lost]); }
+      const load = async () => (typeof volume === "function" ? volume(device.limits.maxTextureDimension3D) : volume);
+      try { await Promise.race([self._start(load(), opts), lost]); }
       catch (e) { self.destroy(); throw e; }
       device.lost.then(() => { if (!self._destroyed && opts.onLost) opts.onLost(); });
       return self;
     }
 
-    async _start(decoded, opts) {
+    async _start(volume, opts) {
       const self = this, { device, ctx } = this;
       // Whine experiment: opts.sdrCanvas configures a plain 8-bit sRGB surface
       // (exactly what a WebGL mesh viewer uses) instead of our 16-bit-float
@@ -239,12 +243,12 @@
       }
 
       const _v = (typeof window !== "undefined" && window.__AV__) ? ("?v=" + window.__AV__) : "";
-      // Fetch every shader source in parallel. Only the compute march (the default
-      // path) and its blit are compiled now; the fragment march is the A/B
-      // alternative, compiled on first use (setRenderMode).
+      // Fetch the volume and every shader source in parallel. Only the compute march
+      // (the default path) and its blit are compiled now; the fragment march is the
+      // A/B alternative, compiled on first use (setRenderMode).
       const _get = (u) => fetch(u + _v).then((r) => r.text());
-      const [fragCode, ccode, bcode] = await Promise.all([
-        _get(opts.shaderUrl || "js/raymarch.wgsl"),
+      const [decoded, fragCode, ccode, bcode] = await Promise.all([
+        volume, _get(opts.shaderUrl || "js/raymarch.wgsl"),
         _get(opts.computeUrl || "js/raymarch_compute.wgsl"), _get(opts.blitUrl || "js/blit.wgsl")]);
       if (self._destroyed) return;                     // (the device was lost meanwhile)
       self._fragCode = fragCode;
@@ -295,7 +299,9 @@
       } catch (e) { self.computePipeline = null; console.warn("[compute] pipeline init failed", e); }
 
       self._initState(decoded, opts);
+      device.pushErrorScope("out-of-memory"); device.pushErrorScope("validation");
       self._uploadTextures(decoded);
+      const errors = Promise.all([device.popErrorScope(), device.popErrorScope()]);
       if (self._winData) self._applyWindow(self._winData[0], self._winData[1]);
       self._makeBindGroup();
       self._prewarmComputePipelines();
@@ -303,13 +309,21 @@
         try { self.overlays = await window.OverlayLayer.create(device, self.format, decoded, opts); }
         catch (e) { self.overlays = null; }
       }
+      // a texture the device refused would leave the view blank, with no other sign of it
+      const error = (await errors).find((e) => e);
+      if (error) throw new Error("the graphics device cannot hold the volume (" + error.message + ")");
+      if (self._destroyed) return;
       self._initCamera(opts);
       self.render();
     }
 
     _initState(decoded, opts) {
       const m = decoded.meta;
-      this.NX = m.width; this.NY = m.height; this.NZ = m.depth;
+      // The volume's size in voxels, and what the textures hold of it: every step-th
+      // voxel of each axis (all of them unless an axis is too long for a texture)
+      this.size = [m.width, m.height, m.depth];
+      this.step = decoded.step || [1, 1, 1];
+      [this.NX, this.NY, this.NZ] = this.size.map((n, a) => Math.ceil(n / this.step[a]));
       this.decoded = decoded;
       this.mode = opts.mode != null ? opts.mode : 1;   // MIP
       this._invert = !!opts.invert;                    // inverted display (setInvert)
@@ -388,7 +402,7 @@
       // frame rate. The settled frame uses the full step count for a clean still.
       this.nstepsInteract = Math.max(96, Math.round(this.nsteps * 0.5));
       // Camera = quaternion arcball (free rotation, no three.js); see _initCamera.
-      this.uniform = device_buf(this.device, 60 * 4);
+      this.uniform = device_buf(this.device, 64 * 4);
       // Display window (the 2D histogram bounds), in the volume's data units.
       // valueRange maps those units to the normalized texture; see setWindow.
       this.valueRange = decoded.valueRange || null;
@@ -666,10 +680,13 @@
 
     _box() {
       // Centred, right-handed (no axis reflection -> orbit rotation stays correct).
-      const sx = this.NX, sy = this.NY, sz = this.NZ * this.zScale;
+      const [sx, sy] = this.size, sz = this.size[2] * this.zScale;
       return { min: [-sx / 2, -sy / 2, -sz / 2], max: [sx / 2, sy / 2, sz / 2],
                diag: Math.hypot(sx, sy, sz) };
     }
+
+    /** The world size of one of the textures' voxels. */
+    _voxelSize() { return [this.step[0], this.step[1], this.step[2] * this.zScale]; }
 
     // Quaternion arcball: free rotation in any orientation — no gimbal lock /
     // pole limit, no three.js. orient = camera orientation; eye = target +
@@ -684,7 +701,7 @@
         Mat4.quatFromAxisAngle([0, 0, 1], 0.6),
         Mat4.quatFromAxisAngle([1, 0, 0], Math.PI / 2 - 0.5)));
       this.fovy = ((opts.fovy != null ? opts.fovy : 45)) * Math.PI / 180;
-      this.radius = Math.hypot(this.NX, this.NY, this.NZ * this.zScale) * 1.5;
+      this.radius = this._box().diag * 1.5;
       this._home = { orient: this.orient.slice(), radius: this.radius, target: this.target.slice() };
       this._attachInput();
     }
@@ -714,7 +731,7 @@
     }
 
     _camera() {
-      const diag = Math.hypot(this.NX, this.NY, this.NZ * this.zScale);
+      const { diag } = this._box();
       const eye = this._eye();
       const up = Mat4.quatRotate(this.orient, [0, 1, 0]);
       const view = Mat4.lookAt(eye, this.target, up);
@@ -790,7 +807,7 @@
     pickBrush(px, py, opts) {
       opts = opts || {};
       const ray = this.pickRayWorld(px, py), box = this._box();
-      const NX = this.NX, NY = this.NY, NZ = this.NZ, res = [NX, NY, NZ];
+      const { NX, NY, NZ, size, step } = this, res = [NX, NY, NZ];
       const span = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
       const len = Math.hypot(ray.rd[0], ray.rd[1], ray.rd[2]) || 1;
       const rd = ray.rd.map((v) => v / len), ro = ray.ro;
@@ -803,29 +820,30 @@
       }
       tn = Math.max(tn, 0);
       if (!(tn < tf)) return null;
-      const dv = rd.map((v, a) => { const d = v / span[a] * res[a]; return Math.abs(d) < 1e-9 ? 1e-9 : d; });
+      const dv = rd.map((v, a) => { const d = v / span[a] * size[a]; return Math.abs(d) < 1e-9 ? 1e-9 : d; });
       const dvLen = Math.hypot(dv[0], dv[1], dv[2]);
-      const p0 = ro.map((v, a) => (v + rd[a] * tn - box.min[a]) / span[a] * res[a]);
+      const p0 = ro.map((v, a) => (v + rd[a] * tn - box.min[a]) / span[a] * size[a]);
       const at = (t) => p0.map((v, a) => v + dv[a] * t);
-      const hitAt = (t) => { const p = at(t); return { point: p, voxel: p.map((v, a) => Math.min(res[a] - 1, Math.max(0, Math.floor(v)))) }; };
-      // the samples along the ray: every voxel it crosses, with its parameter range
-      const vox = p0.map((v, a) => Math.min(res[a] - 1, Math.max(0, Math.floor(v))));
-      const stp = dv.map(Math.sign), tDelta = dv.map((d) => Math.abs(1 / d));
-      const tMax = vox.map((v, a) => (v + Math.max(stp[a], 0) - p0[a]) / dv[a]);
+      const hitAt = (t) => { const p = at(t); return { point: p, voxel: p.map((v, a) => Math.min(size[a] - 1, Math.max(0, Math.floor(v)))) }; };
+      // the samples along the ray: every texture voxel it crosses, with its parameter range
+      const vox = p0.map((v, a) => Math.min(res[a] - 1, Math.max(0, Math.floor(v / step[a]))));
+      const stp = dv.map(Math.sign), tDelta = dv.map((d, a) => Math.abs(step[a] / d));
+      const tMax = vox.map((v, a) => ((v + Math.max(stp[a], 0)) * step[a] - p0[a]) / dv[a]);
       const H = this._halfTable || (this._halfTable = halfTable());
       const vol = this._volF16, lab = this._labHost;
       const lo = this._win[0], sc = this._win[1];
       const S = [];                                    // { t0, t1, s (raw), sw (windowed), lab }
       let tPrev = 0;
+      const tEnd = tf - tn;                            // (where a texture's last voxel can be cut off)
       for (let n = 0; n < NX + NY + NZ + 3; n++) {
         const idx = (vox[2] * NY + vox[1]) * NX + vox[0];
-        const tExit = Math.min(tMax[0], tMax[1], tMax[2]);
+        const tExit = Math.min(tMax[0], tMax[1], tMax[2], tEnd);
         const sRaw = H[vol[idx]];
         S.push({ t0: tPrev, t1: tExit, s: sRaw, sw: Math.min(1, Math.max(0, (sRaw - lo) * sc)), lab: lab ? lab[idx] : 0 });
         tPrev = tExit;
         const a = (tMax[0] < tMax[1] && tMax[0] < tMax[2]) ? 0 : (tMax[1] < tMax[2] ? 1 : 2);
         vox[a] += stp[a]; tMax[a] += tDelta[a];
-        if (vox[a] < 0 || vox[a] >= res[a]) break;
+        if (vox[a] < 0 || vox[a] >= res[a] || tExit >= tEnd) break;
       }
       if (!S.length) return null;
       // stroke continuity: the depth window around the previous point
@@ -887,22 +905,21 @@
 
     /** Paint a brush ball into the 3D label texture right away (the server's
      *  result replaces it when the stroke is committed): voxels whose centers are
-     *  within `radius` of `center` get `value` (what the label texture holds: an
-     *  ncolor group or a cell label; 0 erases). */
+     *  within `radius` of `center` (voxel-index coordinates) get `value` (what the
+     *  label texture holds: an ncolor group or a cell label; 0 erases). */
     stampLabels(center, radius, value) {
       if (!this._labHost || !this.labTex) return;
       this._makeLabelTexture(Math.max(value, this._labFmt === "r32uint" ? 0x10000 : this._labFmt === "r16uint" ? 0x100 : 0));
       const lab = this._labHost;
-      const NX = this.NX, NY = this.NY, NZ = this.NZ, R = Math.max(0.5, radius), r2 = R * R;
-      const x0 = Math.max(0, Math.floor(center[0] - R)), x1 = Math.min(NX, Math.ceil(center[0] + R) + 1);
-      const y0 = Math.max(0, Math.floor(center[1] - R)), y1 = Math.min(NY, Math.ceil(center[1] + R) + 1);
-      const z0 = Math.max(0, Math.floor(center[2] - R)), z1 = Math.min(NZ, Math.ceil(center[2] + R) + 1);
+      const { NX, NY, NZ, step } = this, R = Math.max(0.5, radius), r2 = R * R;
+      const [x0, y0, z0] = center.map((c, a) => Math.max(0, Math.floor((c - R) / step[a])));
+      const [x1, y1, z1] = [NX, NY, NZ].map((n, a) => Math.min(n, Math.ceil((center[a] + R) / step[a]) + 1));
       if (x1 <= x0 || y1 <= y0 || z1 <= z0) return;
       const w = x1 - x0, h = y1 - y0, d = z1 - z0, C = this._labCtor || Uint8Array;
       const sub = new C(w * h * d);
       for (let z = z0; z < z1; z++) for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) {
         const i = (z * NY + y) * NX + x;
-        const dx = x + 0.5 - center[0], dy = y + 0.5 - center[1], dz = z + 0.5 - center[2];
+        const dx = x * step[0] + 0.5 - center[0], dy = y * step[1] + 0.5 - center[1], dz = z * step[2] + 0.5 - center[2];
         if (dx * dx + dy * dy + dz * dz <= r2) lab[i] = value;
         sub[((z - z0) * h + (y - y0)) * w + (x - x0)] = lab[i];
       }
@@ -1093,7 +1110,7 @@
                          self.target[2] - right[2] * px + up[2] * py];
         }
         if (pz !== 0) {                                 // dolly (radius *= exp(k * wheel delta))
-          const diag = Math.hypot(self.NX, self.NY, self.NZ * self.zScale);
+          const { diag } = self._box();
           self.radius = Math.max(diag * 0.2, Math.min(diag * 10, self.radius * Math.exp(pz * 0.0015)));
         }
         pdx = 0; pdy = 0; ppx = 0; ppy = 0; pz = 0;
@@ -1207,13 +1224,14 @@
     }
 
     _writeUniform(cam) {
-      const box = this._box();
-      const u = new Float32Array(60);
+      const box = this._box(), vox = this._voxelSize(), dims = [this.NX, this.NY, this.NZ];
+      const u = new Float32Array(64);
       u.set(cam.invViewProj, 0);
       u.set([cam.eye[0], cam.eye[1], cam.eye[2], 1], 16);
       u.set([box.min[0], box.min[1], box.min[2], this._onLight ? 1 : 0], 20);   // w: a light backdrop (imagePixel)
-      u.set([box.max[0], box.max[1], box.max[2], 0], 24);
-      u.set([this.NX, this.NY, this.NZ, this.mode], 28);
+      // to the end of the textures' last voxels (past the volume where step does not divide it)
+      u.set(dims.map((n, a) => box.min[a] + n * vox[a]), 24);
+      u.set([...dims, this.mode], 28);
       const steps = this._interacting ? (this.nstepsInteract || this.nsteps) : this.nsteps;
       u.set([steps, this.density, this.labelOpacity, this.showLabels], 32);
       u.set([1.0, this.showImage, this.shadeLabels, this.gamma], 36);   // iscale, showImage, shadeLabels, gamma
@@ -1226,6 +1244,7 @@
       u.set([cb.min[0], cb.min[1], cb.min[2], this._depthCue || 0], 48);
       u.set([cb.max[0], cb.max[1], cb.max[2], blk && !this._amipSelf ? 1 : 0], 52);   // w: AMIP without self-dimming
       u.set(this._brush || [0, 0, 0, 0], 56);                           // 3D brush preview (radius 0 = off)
+      u.set(this.step, 60);
       this.device.queue.writeBuffer(this.uniform, 0, u);
     }
 
@@ -1291,7 +1310,7 @@
       }
       if (this.overlays) {
         const box = this._box();
-        this.overlays.draw(rp, cam.viewProj, box.min, box.max, [this.NX, this.NY, this.NZ]);
+        this.overlays.draw(rp, cam.viewProj, box.min, box.max, this.size);
       }
       rp.end();
       this.device.queue.submit([enc.finish()]);
@@ -1374,7 +1393,7 @@
         if (q > 1) q = 1;
         emit[h] = q * q;
       }
-      const dims = [NX, NY, NZ], strides = [1, NX, NX * NY];
+      const dims = [NX, NY, NZ], strides = [1, NX, NX * NY], vox = this._voxelSize();
       let top = 0;
       for (let m = 0; m < 3; m += 1) {                    // sums do not depend on direction
         const p = (m + 1) % 3, q = (m + 2) % 3;
@@ -1387,7 +1406,7 @@
             for (let iq = 0; iq < dims[q]; iq += 2, k += 1) sums[k] += emit[v[rowBase + iq * strides[q]]];
           }
         }
-        for (let k = 0; k < n; k += 1) if (sums[k] > top) top = sums[k];
+        for (let k = 0; k < n; k += 1) if (sums[k] * vox[m] > top) top = sums[k] * vox[m];
       }
       this._eaExposure = top > 0 ? -Math.log(0.05) / top : 1.0;          // the brightest ray reads 0.95
     }
@@ -1415,8 +1434,8 @@
     _updateCueBox() {
       const bm = this._brickMaxHost;
       if (!bm || !this._win) { this._cueBox = null; return; }
-      const box = this._box();
-      const { NX, NY, NZ } = this, [bx, by, bz] = brickDims(NX, NY, NZ, BRICK), lo = this._win[0];
+      const box = this._box(), vox = this._voxelSize();
+      const [bx, by, bz] = brickDims(this.NX, this.NY, this.NZ, BRICK), lo = this._win[0];
       let x0 = bx, y0 = by, z0 = bz, x1 = -1, y1 = -1, z1 = -1;
       for (let z = 0, i = 0; z < bz; z++) for (let y = 0; y < by; y++) for (let x = 0; x < bx; x++, i++) {
         if (bm[i] > lo) {
@@ -1425,11 +1444,9 @@
         }
       }
       if (x1 < 0) { this._cueBox = null; return; }
-      const zs = this.zScale || 1;
       this._cueBox = {
-        min: [box.min[0] + x0 * BRICK, box.min[1] + y0 * BRICK, box.min[2] + z0 * BRICK * zs],
-        max: [box.min[0] + Math.min(NX, (x1 + 1) * BRICK), box.min[1] + Math.min(NY, (y1 + 1) * BRICK),
-              box.min[2] + Math.min(NZ, (z1 + 1) * BRICK) * zs],
+        min: [x0, y0, z0].map((b, a) => box.min[a] + b * BRICK * vox[a]),
+        max: [x1, y1, z1].map((b, a) => Math.min(box.max[a], box.min[a] + (b + 1) * BRICK * vox[a])),
       };
     }
     /** Depth cue strength, 0 (off) .. 0.99: fades each voxel by 1 / (1 + d / L)^2

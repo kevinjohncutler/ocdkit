@@ -14,8 +14,8 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const { VolumeGPU } = require(path.join(here, "../../src/ocdkit/viewer/web/js/volume3d-gpu.js"));
 
 const HALF = { 0.5: 0x3800, 1.0: 0x3c00 };
-const fake = (extra) => Object.assign({
-  NX: 8, NY: 6, NZ: 10, gamma: 1, _win: [0, 1],
+const fake = (extra) => Object.assign(Object.create(VolumeGPU.prototype), {
+  NX: 8, NY: 6, NZ: 10, step: [1, 1, 1], zScale: 1, gamma: 1, _win: [0, 1],
   _volF16: new Uint16Array(8 * 6 * 10).fill(HALF[0.5]),
 }, extra || {});
 const expOf = (f) => { VolumeGPU.prototype._updateExposure.call(f); return f._eaExposure; };
