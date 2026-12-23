@@ -171,6 +171,10 @@ def _build_segment_payload(
     return payload
 
 
+# The highest label of a volume is read before the cells above it are written.
+_store_lock = threading.Lock()
+
+
 def _store_slice(state: "SessionState", mask: np.ndarray, slice_of: tuple) -> np.ndarray:
     """Write the cells of one slice into the labels of its volume, and return them.
 
@@ -180,18 +184,19 @@ def _store_slice(state: "SessionState", mask: np.ndarray, slice_of: tuple) -> np
     from .session import SESSION_MANAGER
 
     volume, axis, index = slice_of
-    if state.current_volume is not volume:
-        raise ImageNotOpen(detail="Another image was opened during the segmentation.")
     labels = np.ascontiguousarray(mask.astype(np.uint32))
-    known = state.current_mask_volume
-    if known is not None:
-        labels[labels > 0] += np.uint32(known.max())
-        if state.label_group:
-            first = max(0, index - 1)       # a cell can touch only the slices next to its own
-            near = np.moveaxis(known, axis, 0)[first:index + 2].astype(np.uint32)
-            near[index - first] = labels
-            state.label_group = color_new_cells(near, np.unique(labels), state.label_group)
-    SESSION_MANAGER.set_mask_slice(state, index, labels.tobytes(), "uint32", axis)
+    with _store_lock:
+        if state.current_volume is not volume:
+            raise ImageNotOpen(detail="Another image was opened during the segmentation.")
+        known = state.current_mask_volume
+        if known is not None:
+            labels[labels > 0] += np.uint32(known.max())
+            if state.label_group:
+                first = max(0, index - 1)       # a cell can touch only the slices next to its own
+                near = np.moveaxis(known, axis, 0)[first:index + 2].astype(np.uint32)
+                near[index - first] = labels
+                state.label_group = color_new_cells(near, np.unique(labels), state.label_group)
+        SESSION_MANAGER.set_mask_slice(state, index, labels.tobytes(), "uint32", axis)
     return labels
 
 

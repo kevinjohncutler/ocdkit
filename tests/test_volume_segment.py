@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import base64
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -19,7 +21,7 @@ from ocdkit.viewer.masks import color_new_cells  # noqa: E402
 from ocdkit.viewer.plugins.base import SegmentationPlugin  # noqa: E402
 from ocdkit.viewer.plugins.registry import REGISTRY  # noqa: E402
 from ocdkit.viewer.plugins.threshold import plugin as threshold  # noqa: E402
-from ocdkit.viewer.segmentation import ACTIVE_PLUGIN  # noqa: E402
+from ocdkit.viewer.segmentation import ACTIVE_PLUGIN, run_segmentation  # noqa: E402
 from ocdkit.viewer.session import SESSION_MANAGER  # noqa: E402
 
 SHAPE = (11, 64, 80)
@@ -99,6 +101,27 @@ def test_segmenting_a_slice_again_replaces_its_cells(page):
     page.segment(1)
     assert np.array_equal(page.labels[1] > 0, np.pad(np.ones((6, 20), bool), ((8, 50), (10, 50))))
     assert len(np.unique(page.labels)) == 3
+
+
+def test_slices_segmented_at_the_same_time_all_keep_their_cells(page):
+    """Two tabs of one browser share a session. A big stack makes the overlap likely."""
+    REGISTRY.register(SegmentationPlugin(
+        name="all", version="1", description="", widgets=[],
+        run=lambda image, params: np.ones(image.shape, np.int32)))
+    ACTIVE_PLUGIN.select("all")
+    n = 6
+    for _ in range(4):
+        page.state.current_volume = np.ones((40, 512, 512), np.uint8)
+        page.state.current_mask_volume = None
+        start = threading.Barrier(n)
+
+        def segment(z):
+            start.wait(10)
+            run_segmentation({"volumeSlice": z, "volumeAxis": 0}, state=page.state)
+
+        with ThreadPoolExecutor(n) as pool:
+            list(pool.map(segment, range(n)))
+        assert sorted(page.labels[:n, 0, 0].tolist()) == list(range(1, n + 1))
 
 
 def test_without_a_slice_the_one_last_shown_is_used(page):
