@@ -4094,6 +4094,7 @@ function undo() {
     if (typeof window.__viewerVolumeUndo === 'function') window.__viewerVolumeUndo();
     return;
   }
+  if (isPainting) return;   // the stroke becomes a step only when it ends
   const step = ViewerHistory.undo();
   if (step) showStep(step, 'before');
 }
@@ -4104,6 +4105,7 @@ function redo() {
     if (typeof window.__viewerVolumeRedo === 'function') window.__viewerVolumeRedo();
     return;
   }
+  if (isPainting) return;
   const step = ViewerHistory.redo();
   if (step) showStep(step, 'after');
 }
@@ -7292,11 +7294,12 @@ async function showNColorGroups() {
   let found;
   try {
     do {
+      while (isPainting) await new Promise((later) => { setTimeout(later, 50); });
       labels = new Uint32Array(maskValues);
       found = await ViewerNColor.color(labels, imgWidth, imgHeight);
       if (nColorActive) return true;  // an earlier call finished first
       // color again if the mask was edited or replaced in the meantime
-    } while (labels.length !== maskValues.length || labels.some((label, i) => label !== maskValues[i]));
+    } while (isPainting || labels.length !== maskValues.length || labels.some((label, i) => label !== maskValues[i]));
   } catch (err) {
     console.warn('[ncolor] coloring failed:', err);
     if (autoNColorToggle) autoNColorToggle.checked = nColorActive;
@@ -9158,6 +9161,7 @@ function toggleColorMode() {
     toggleVolumeColorMode();
     return;
   }
+  if (isPainting) return;   // the stroke has the labels of this mode
   const last = ViewerHistory.last();
   if (last && last.kind === COLOR_MODE) {
     // Straight back: the labels, or the groups, are again exactly what they were.

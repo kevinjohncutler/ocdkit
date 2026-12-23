@@ -189,6 +189,58 @@ def test_a_segmentation_that_comes_late_does_not_change_the_next_image(page, tmp
     assert page.evaluate("() => ViewerState.isStateDirty()") is False
 
 
+@pytest.mark.parametrize("key", ["n", "ControlOrMeta+z"])
+def test_a_key_during_a_stroke_does_not_mix_up_the_steps(labeled, key):
+    page = labeled
+    _switch(page)
+    _paint(77, 0)(page)
+    before = _state(page)
+    box = page.locator("#viewer").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2 + 20
+    page.mouse.move(x - 60, y)
+    page.mouse.down()
+    page.mouse.move(x, y, steps=4)
+    page.keyboard.press(key)
+    page.wait_for_timeout(500)
+    page.mouse.move(x + 60, y, steps=4)
+    page.mouse.up()
+    assert _steps(page) == [3, 0]
+    page.keyboard.press("ControlOrMeta+z")
+    assert _state(page) == before
+
+
+def test_a_stroke_during_the_coloring_comes_before_it(labeled):
+    page = labeled
+    _switch(page)
+    page.evaluate("""() => {
+      ViewerHistory.clear();   // or the switch would only be taken back
+      window.color = ViewerNColor.color;
+      ViewerNColor.color = async (...args) => {
+        const found = await color(...args);
+        await new Promise((answer) => { window.answer = answer; });
+        return found;
+      };
+    }""")
+    page.evaluate("() => applyCurrentLabel(77)")
+    page.keyboard.press("n")
+    box = page.locator("#viewer").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    page.mouse.move(x - 60, y)
+    page.mouse.down()
+    page.mouse.move(x, y, steps=4)
+    page.wait_for_function("() => window.answer")
+    page.evaluate("() => { ViewerNColor.color = color; answer(); }")
+    page.wait_for_timeout(300)
+    assert page.evaluate("() => nColorActive") is False
+    page.mouse.move(x + 60, y, steps=4)
+    page.mouse.up()
+    page.wait_for_function("() => nColorActive", timeout=10000)
+    page.keyboard.press("ControlOrMeta+z")
+    assert 77 in _shown(page)
+    page.keyboard.press("ControlOrMeta+z")
+    assert np.array_equal(_shown(page), _cells())
+
+
 def test_the_steps_need_little_memory(labeled):
     page = labeled
     _switch(page)
