@@ -28,20 +28,18 @@ _REDUCTIONS = {
 }
 
 
-def _pick_split_axis(arr_shape: tuple, reduce_axis: int) -> int:
-    """Choose which axis to split work across.
+def _pick_split_axis(arr_shape: tuple, reduce_axis: int) -> Optional[int]:
+    """Choose which axis to split work across, or None if there is none (1D input).
 
     Avoid the reduction axis (workers must each see all values along it)
     and the innermost axis (splitting it produces non-contiguous strips
-    that thrash the cache). Among the remaining axes pick the largest
-    so each worker gets roughly equal work.
+    that thrash the cache), unless the innermost one is all that is left,
+    as in a 2D array reduced along axis 0. Among the remaining axes pick
+    the largest so each worker gets roughly equal work.
     """
-    ndim = len(arr_shape)
-    candidates = [i for i in range(ndim - 1) if i != reduce_axis]
-    if not candidates:
-        # 1D or all axes excluded — just use axis 0
-        return 0
-    return max(candidates, key=lambda i: arr_shape[i])
+    axes = [i for i in range(len(arr_shape)) if i != reduce_axis]
+    outer = [i for i in axes if i < len(arr_shape) - 1]
+    return max(outer or axes, key=lambda i: arr_shape[i], default=None)
 
 
 # Cap default n_threads at this value.  NumPy reductions on uint16/float
@@ -118,23 +116,22 @@ def parallel_reduce(
     if axis < 0:
         axis += ndim
 
-    # Single-call fast path for tiny arrays — threading overhead would dominate.
-    if arr.size < 1 << 20:  # < 1M elements
-        kwargs = {"axis": axis}
-        if dtype is not None:
-            kwargs["dtype"] = dtype
+    kwargs = {"axis": axis}
+    if dtype is not None:
+        kwargs["dtype"] = dtype
+
+    # A single call when there is nothing to split, and for tiny arrays, where threading
+    # overhead would dominate.
+    split_axis = _pick_split_axis(arr.shape, axis)
+    if split_axis is None or arr.size < 1 << 20:  # < 1M elements
         return op_fn(arr, **kwargs)
 
-    split_axis = _pick_split_axis(arr.shape, axis)
     n = _resolve_n_threads(n_threads, arr.shape[split_axis])
     splits = np.array_split(np.arange(arr.shape[split_axis]), n)
 
     def _reduce_strip(idxs):
         slc = [slice(None)] * ndim
         slc[split_axis] = slice(int(idxs[0]), int(idxs[-1]) + 1)
-        kwargs = {"axis": axis}
-        if dtype is not None:
-            kwargs["dtype"] = dtype
         return op_fn(arr[tuple(slc)], **kwargs)
 
     with ThreadPoolExecutor(max_workers=n) as ex:

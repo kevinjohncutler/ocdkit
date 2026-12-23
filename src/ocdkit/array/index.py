@@ -61,13 +61,13 @@ def split_array(array, parts, axes=None):
         Nested sub-arrays after splitting. The nesting depth equals
         ``len(axes)``.
     """
-    if isinstance(parts, int):
-        parts = (parts,) * array.ndim
-
     if axes is None:
         axes = tuple(range(array.ndim))
     elif isinstance(axes, int):
         axes = (axes,)
+
+    if isinstance(parts, int):
+        parts = (parts,) * len(axes)
 
     if len(parts) != len(axes):
         raise ValueError("Length of 'parts' must match the number of axes specified.")
@@ -110,14 +110,14 @@ def reconstruct_array(nested_list, axes=None):
     nested_list : list of ndarray
         Nested sub-arrays to concatenate back together.
     axes : int, tuple of int, or None
-        The axes used for splitting. If None, infers from the outer list's
-        nesting depth.
+        The axes used for splitting. If None, the nesting levels are taken as
+        axes 0, 1, 2, and so on, which is right when all axes were split.
     """
     if axes is None:
-        axes = tuple(range(
-            len(nested_list[0].shape) if isinstance(nested_list[0], np.ndarray)
-            else len(nested_list)
-        ))
+        depth, node = 0, nested_list
+        while isinstance(node, (list, tuple)):
+            depth, node = depth + 1, node[0]
+        axes = tuple(range(depth))
     elif isinstance(axes, int):
         axes = (axes,)
 
