@@ -257,6 +257,7 @@ const SNAP0=(new URLSearchParams(_LOC.search).get('snap'))==='1';
 //   paint(entry, vp, rect, lo, hi) draw one tile into rect=[x,y,wpx,hpx] (GL px, y-up)
 //   paintOutline(vp, rect, hwpx, rgba) draw the seg outline into rect
 //   frameEnd()                     present (no-op on GL; submits on WebGPU)
+//   maxTex                         largest texture side in px (known after init)
 // `vp` is the shared viewport rect {x,y,w,h} in FOV-norm [0,1]; `rect` is in
 // device px with y measured from the canvas bottom (GL convention) so backends
 // can flip as needed.
@@ -277,6 +278,7 @@ function GL2Backend(){
   init(canvas){
     gl=canvas.getContext('webgl2',{antialias:false});
     if(!gl){ return false; }
+    this.maxTex=gl.getParameter(gl.MAX_TEXTURE_SIZE);
     const VS=`#version 300 es
 in vec2 p; out vec2 uv; void main(){ uv=vec2(p.x*0.5+0.5,p.y*0.5+0.5); gl_Position=vec4(p,0,1); }`;
     // u_tr = the FOV-norm rect (x,y,w,h) this texture COVERS — (0,0,1,1) for a
@@ -481,7 +483,10 @@ function WebGPUBackend(){
     const adapter=await navigator.gpu.requestAdapter();
     if(!adapter) return false;
     FLOAT_FILT=adapter.features.has('float32-filterable');
-    device=await adapter.requestDevice(FLOAT_FILT?{requiredFeatures:['float32-filterable']}:{});
+    // A device allows textures of 8192 px unless more is asked for.
+    this.maxTex=adapter.limits.maxTextureDimension2D;
+    device=await adapter.requestDevice({requiredFeatures:FLOAT_FILT?['float32-filterable']:[],
+      requiredLimits:{maxTextureDimension2D:this.maxTex}});
     const _tDev=performance.now();
     ctx=canvas.getContext('webgpu'); if(!ctx) return false;
     format=navigator.gpu.getPreferredCanvasFormat();
@@ -1212,10 +1217,17 @@ function vpFor(){                            // shared viewport rect in FOV-norm
   const vw=Math.min(1, view.s), vh=Math.min(1, view.s);
   return {x:view.cx-vw/2, y:view.cy-vh/2, w:vw, h:vh};
 }
-function pickLevel(label, cellWpx){
+// Finest level of which the graphics card can hold the part (w,h), a fraction of the image.
+function finestLevel(label, w=1, h=1){
+  const dims=info.layers[label]; let l=dims.length-1;
+  while(l>0 && Math.max(dims[l][0]*h, dims[l][1]*w)>backend.maxTex) l--;
+  return l;
+}
+// Coarsest level that is sharp in a cell at the current zoom, or the finest one that fits.
+function pickLevel(label, cellWpx, w, h){
   if(window.PANEL_ONLY||!info.layers||!info.layers[label]) return 0;
-  const dims=info.layers[label]; const need=cellWpx/Math.max(view.s,1e-6);
-  for(let i=0;i<dims.length;i++){ if(dims[i][1]>=need) return i; } return dims.length-1;
+  const dims=info.layers[label]; const need=cellWpx/Math.max(view.s,1e-6), top=finestLevel(label,w,h);
+  for(let i=0;i<top;i++){ if(dims[i][1]>=need) return i; } return top;
 }
 function setCmap(name){
   // SDR mode + hdr_cmap → upload the non-lifted float LUT so the colormapped
@@ -1346,6 +1358,7 @@ async function getTex(label, level){
 // full tile in the background and supersedes it. Zoomed out, or once the full
 // target level is cached, requestDetail does NOTHING → zero extra work, so the
 // common grid view and small (prefetched) images are completely unaffected.
+// A level too large for one texture is only ever shown this way.
 let _detail=new Map();              // label -> {reqKey, level, e}  (e.rect/e.cover set)
 let _detailReq=new Set();           // in-flight request keys (dedup concurrent fetches)
 const CROP_S=0.6;                   // only crop when showing <60% of the FOV across a cell
@@ -1371,7 +1384,7 @@ function requestDetail(){
     if(cell.label==='RGB' && excState && backend.hasExc && backend.hasExc()) continue;  // live-compose: no pyramid crop
     const L=_texOf(cell.label);
     if(!info.layers[L]) continue;
-    const target=pickLevel(L, cell.w*dpr);
+    const target=kk ? pickLevel(L, cell.w*dpr, kk.x1-kk.x0, kk.y1-kk.y0) : 0;
     if(!kk || texCache.has(L+'/'+target)){ if(_detail.has(L)) _detail.delete(L); continue; }
     const reqKey=L+'/'+target+'/'+kk.x0+','+kk.y0+','+kk.x1+','+kk.y1;
     const cur=_detail.get(L);
@@ -1907,7 +1920,7 @@ async function loadExc(){
   if(!labels.length) return;
   const layers=[]; let W=0,H=0;
   for(const l of labels){
-    const dims=info.layers[l]; const lvl=dims.length-1;     // finest
+    const lvl=finestLevel(l);
     const r=await fetch(tileUrl(l, lvl));
     if(r.status===204 || !r.ok){ setTimeout(loadExc, 300); return; }   // not projected yet
     W=+r.headers.get('X-Level-Width'); H=+r.headers.get('X-Level-Height');
@@ -2173,15 +2186,15 @@ async function warmPyramid(){
     // demand. (Cheap: re-visited tiles are browser-cached now, so no refetch.)
     const BUDGET=32<<20;
     let finestBytes=0;
-    for(const c of cells){ const d=info.layers[c.label]; if(d){ const f=d[d.length-1];
+    for(const c of cells){ const d=info.layers[c.label]; if(d){ const f=d[finestLevel(c.label)];
       const mt=info.meta&&info.meta[c.label]; const bpp=(mt&&mt.mode==='intensity')?2:4;
       finestBytes+=f[0]*f[1]*bpp; } }
     const prefetchFinest=finestBytes<=BUDGET;
     const buildWork=()=>{ const w=[], seen=new Set();
       const push=(lbl,l)=>{ const k=lbl+'/'+l; if(!seen.has(k)&&!texCache.has(k)){ seen.add(k); w.push([lbl,l]); } };
-      if(prefetchFinest) for(const c of cells){ const d=info.layers[c.label]; if(d) push(c.label, d.length-1); }
+      if(prefetchFinest) for(const c of cells){ const d=info.layers[c.label]; if(d) push(c.label, finestLevel(c.label)); }
       for(const c of cells){ const d=info.layers[c.label]; if(!d) continue;
-        const top=prefetchFinest?d.length:Math.max(1,d.length-1);   // skip finest when over budget
+        const top=Math.max(1, finestLevel(c.label)+(prefetchFinest?1:0));   // skip finest when over budget
         for(let l=0;l<top;l++) push(c.label,l); }
       return w; };
     for(let pass=0; pass<80 && !_warmDone; pass++){
