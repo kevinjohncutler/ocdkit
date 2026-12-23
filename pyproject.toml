@@ -30,7 +30,9 @@ dependencies = [
     "dask[array]",
     "natsort",
     "numba",
-    "aicspylibczi",
+    # Zeiss .czi reader: no wheels for Python 3.14 and later, where pip would have to
+    # compile it. ocdkit.io.image._czi_file explains that when a .czi file is opened.
+    "aicspylibczi; python_version < '3.14'",
     "ncolor>=1.5.1",
     "cmap",
     "tqdm",

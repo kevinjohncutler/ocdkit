@@ -10,6 +10,19 @@ import imagecodecs
 io_logger = logging.getLogger(__name__)
 
 
+def _czi_file(path):
+    """Open a Zeiss ``.czi`` file. The reader has no wheels for some new Python versions."""
+    try:
+        from aicspylibczi import CziFile
+    except ModuleNotFoundError as exc:
+        raise ImportError(
+            "Reading .czi files needs the aicspylibczi package. Install it with "
+            "'pip install aicspylibczi'. On a Python version without a prebuilt package "
+            "(3.14 and later for now), that needs CMake and a C++ compiler."
+        ) from exc
+    return CziFile(path)
+
+
 def imread(filename):
     """Read an image from *filename*.
 
@@ -31,8 +44,7 @@ def imread(filename):
         # aicspylibczi is ~5x faster than bioio for raw pixel reads (146 MB
         # CZI: 19 ms vs 108 ms). bioio's value is its uniform multi-format
         # API and xarray output; for ndarray reads we can skip that overhead.
-        from aicspylibczi import CziFile
-        return CziFile(filename).read_image()[0]
+        return _czi_file(filename).read_image()[0]
     else:
         try:
             with open(filename, 'rb') as f:

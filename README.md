@@ -21,6 +21,9 @@ pip install "ocdkit[gpu]"              # + WebGPU rendering from Python (ocdkit.
 PyTorch is a core dependency. For a CUDA build that matches your driver, install `torch` from
 [pytorch.org](https://pytorch.org/get-started/locally/) first.
 
+On Python 3.14 and later, reading Zeiss `.czi` files needs one more package, `aicspylibczi`. It has no
+prebuilt files for those versions yet, so `pip install aicspylibczi` compiles it.
+
 ## Viewer
 
 `ocdkit-viewer` opens images in the browser, segments them with a plugin, and lets you edit the cell
