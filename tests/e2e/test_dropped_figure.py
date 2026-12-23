@@ -14,11 +14,11 @@ def tile_server():
     server.reset_server()
 
 
-def make_figure(**kwargs):
+def make_figure(hdr=False, **kwargs):
     """The HTML of a figure of two images, and the id of its source."""
     y, x = np.indices((600, 600))
     image = np.stack([np.hypot(y - 300, x - c) < 150 for c in (200, 300, 400)], -1)
-    if kwargs.get("hdr"):
+    if hdr:
         image = (image * (y / 700)[..., None]).astype(np.float32)
     else:
         image = image.astype(np.uint8) * 255
