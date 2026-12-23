@@ -16,6 +16,9 @@ from ocdkit.tileserve import vscode as V
 
 LOCAL = "http://127.0.0.1:18008"
 
+# public_url never forwards on Windows: VS Code's remote server runs the kernel on Linux or macOS
+forwards = pytest.mark.skipif(os.name == "nt", reason="VS Code forwarding is off on Windows")
+
 
 @pytest.fixture
 def hdir(tmp_path, monkeypatch):
@@ -56,6 +59,14 @@ def test_no_extension_returns_local_immediately(hdir, monkeypatch):
     assert not list(hdir.iterdir())
 
 
+@pytest.mark.skipif(os.name != "nt", reason="Windows only")
+def test_windows_returns_local_without_a_request(hdir):
+    _beat(hdir, os.getppid())
+    assert V.public_url(18008, LOCAL, timeout=0.3) == LOCAL
+    assert not list(hdir.glob("req-*"))
+
+
+@forwards
 def test_forwarded_to_another_local_port(hdir):
     _beat(hdir, os.getppid())                      # our parent plays the extension host
     _respond(hdir, url="http://127.0.0.1:18009/")
@@ -63,6 +74,7 @@ def test_forwarded_to_another_local_port(hdir):
     assert not list(hdir.glob("req-*")) and not list(hdir.glob("resp-*"))   # cleaned up
 
 
+@forwards
 def test_request_names_the_extension_host(hdir):
     _beat(hdir, os.getppid())
     seen = {}
@@ -102,6 +114,7 @@ def test_other_host_and_dead_pid_are_ignored(hdir):
     assert V.find_extension() is None
 
 
+@forwards
 def test_error_and_timeout_fall_back(hdir, capsys):
     _beat(hdir, os.getppid())
     _respond(hdir, error="no tunnel")
@@ -151,6 +164,7 @@ def _fake_code(tmp_path, agent, hdir, start=True):
     return script, log
 
 
+@forwards
 def test_autoinstall_once_then_forwards(hdir, tmp_path, monkeypatch, capsys):
     agent = tmp_path / "agent"
     (agent / "extensions").mkdir(parents=True)
@@ -182,6 +196,7 @@ def test_autoinstall_skipped_outside_vscode_or_when_disabled(hdir, tmp_path, mon
     assert not log.exists()
 
 
+@forwards
 def test_autoinstall_does_not_reinstall_a_disabled_extension(hdir, tmp_path, monkeypatch, capsys):
     agent = tmp_path / "agent"
     (agent / "extensions" / "kevinjohncutler.ocdkit-tiles-0.2.0").mkdir(parents=True)
