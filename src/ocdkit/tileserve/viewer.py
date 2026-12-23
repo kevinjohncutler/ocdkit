@@ -862,6 +862,7 @@ async function init(){ try{
   const useGpu = await gpuP;
   if(!useGpu){ backend=GL2Backend(); if(!backend.init(canvas)){ hud.textContent='no WebGL2 context'; return; } }
   console.log('BACKEND '+backend.name+(backend.HDR?' (HDR)':''));
+  sizeCanvas();                  // again, now that the largest texture is known
   // Probe whatever HDR signals this context exposes — useful because notebook
   // iframes and older Chrome builds often hide the numeric headroom.
   try{ console.log('HDR probe', JSON.stringify({
@@ -930,6 +931,13 @@ async function refreshLayoutGeom(){
     _G = r.ok ? await r.json() : null;
   }catch(e){ _G=null; }
 }
+// Pixels of the canvas for its CSS size. A canvas larger than the largest texture stays
+// empty (WebGPU) or loses its shape (WebGL2), so a very tall figure gets fewer pixels.
+function sizeCanvas(){
+  const w=parseFloat(canvas.style.width)||0, h=parseFloat(canvas.style.height)||0;
+  dpr=Math.min(window.devicePixelRatio||1, (backend?backend.maxTex:8192)/Math.max(w,h,1));
+  canvas.width=Math.round(w*dpr); canvas.height=Math.round(h*dpr);
+}
 function layout(){
   const W0=window.innerWidth;
   // ── SCALE-TO-FIT (matches the SVG figure, which scales the whole grid+spectra
@@ -965,7 +973,7 @@ function layout(){
   // Canvas spans the FULL container width (dpr maps cleanly); the grid sits in
   // [contentLeft, contentLeft+contentW].
   canvas.style.width=W0+'px'; canvas.style.height=totH+'px';
-  canvas.width=Math.round(W0*dpr); canvas.height=Math.round(totH*dpr);
+  sizeCanvas();
   const _wrap=canvas.parentNode; if(_wrap&&_wrap.style) _wrap.style.height=fullH+'px';
   _kNow=k; _sizeBars();   // ctl strip above + hud strip below scale with the figure
   // The frame around an embedded figure was sized before its images were known.
@@ -1171,7 +1179,7 @@ function layout(){
   } else { _specRect=null; }
   positionExcChips();
 }
-window.addEventListener('resize',()=>{dpr=window.devicePixelRatio||1; refreshLayoutGeom().then(()=>{layout(); draw();});});
+window.addEventListener('resize',()=>{refreshLayoutGeom().then(()=>{layout(); draw();});});
 
 function vpFor(){                            // shared viewport rect in FOV-norm [0,1]
   const vw=Math.min(1, view.s), vh=Math.min(1, view.s);

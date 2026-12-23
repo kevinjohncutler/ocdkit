@@ -96,6 +96,26 @@ def test_wide_image_is_drawn_with_webgpu(playwright_instance, tile_server):
         chrome.close()
 
 
+def test_figure_taller_than_the_largest_canvas_is_drawn(browser, tile_server):
+    """Two images of 8 to 1 below each other are about 30000 device pixels high here."""
+    context = browser.new_context(viewport={"width": 1000, "height": 1100}, device_scale_factor=2)
+    try:
+        page = context.new_page()
+        ramp = np.linspace(0, 1, 2048, dtype=np.float32)[:, None].repeat(256, 1)
+        color = np.dstack([ramp] * 3)
+        sid = server.register_pending(256, 2048, ["a", "b"], grid=[["a"], ["b"]])
+        for label in "ab":
+            server.fill(sid, label, (color * 255).round().astype(np.uint8), {"mode": "rgb"})
+        page.goto(f"{tile_server}/grid/{sid}")
+        page.wait_for_function("_warmDone && cells.length", timeout=20000)
+        top, cell = page.evaluate("[canvas.getBoundingClientRect().top, cells[0]]")
+        ys = np.arange(200, 1000, 50)
+        shown = screenshot(page)[2 * ys, int(2 * (cell["x"] + cell["w"] / 4))]
+        assert np.abs(shown - 255 * (ys - top - cell["y"]) / cell["h"]).max() <= 2
+    finally:
+        context.close()
+
+
 FULL_VIEW = {"cx": 0.5, "cy": 0.5, "s": 1}
 
 
