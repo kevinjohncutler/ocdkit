@@ -52,7 +52,7 @@ class TestCrossReg:
         assert shifts_fwd.shape == shifts_rev.shape
         assert np.allclose(shifts_fwd.mean(axis=0), 0.0, atol=1e-6)
         assert np.allclose(shifts_rev.mean(axis=0), 0.0, atol=1e-6)
-        assert not np.allclose(shifts_fwd, shifts_rev)
+        assert np.allclose(shifts_fwd, shifts_rev)
 
     def test_moving_reference_max_shift_clips(self):
         shape = (48, 48)

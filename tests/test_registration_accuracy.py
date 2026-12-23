@@ -59,6 +59,12 @@ class TestKnownDrift:
             cpu = cross_reg(stack, normalization=normalization, localnorm=localnorm)
             np.testing.assert_allclose(cpu, expected, atol=1e-5)
 
+    @pytest.mark.parametrize("moving_reference", [False, True])
+    def test_reverse_order(self, moving_reference, background):
+        stack, expected = _drifting((3, -2), background)
+        shifts = cross_reg(stack, reverse=True, moving_reference=moving_reference)
+        np.testing.assert_allclose(shifts, expected, atol=0.02)
+
     @pytest.mark.parametrize("step", [(0.4, -1.3), (-2.25, 0.7), (6.5, 3.1)])
     @pytest.mark.parametrize("device", DEVICES)
     def test_fractions(self, step, device, background):

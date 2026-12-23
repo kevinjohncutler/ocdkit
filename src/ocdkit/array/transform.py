@@ -128,12 +128,12 @@ def cross_reg(imstack, upsample_factor=100, normalization=None, reverse=False,
 
     shift_vectors = np.stack(shift_vectors)
 
-    if reverse:
-        shift_vectors = shift_vectors[::-1] * (-1 if not moving_reference else 1)
-
     if not moving_reference:
         shift_vectors = np.where(np.linalg.norm(shift_vectors, axis=1, keepdims=1) > max_shift, 0, shift_vectors)
         shift_vectors = np.cumsum(shift_vectors, axis=0)
+
+    if reverse:
+        shift_vectors = shift_vectors[::-1].copy()
 
     shift_vectors -= np.mean(shift_vectors, axis=0)
 
