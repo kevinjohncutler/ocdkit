@@ -2458,7 +2458,6 @@ function _resolveOverlayToggles() {
   if (!vectorOverlayRow) vectorOverlayRow = document.getElementById('vectorOverlayRow');
 }
 const imageHideToggle = document.getElementById('imageHideToggle');   // (the eye: on = image hidden)
-const maskVisibilityToggle = document.getElementById('maskVisibilityToggle');
 const intensityPanel = document.getElementById('intensityPanel');
 const labelStylePanel = document.getElementById('labelStylePanel');
 const autoNColorToggle = document.getElementById('autoNColorToggle');
@@ -4560,9 +4559,6 @@ function restoreViewerState(saved) {
   setTool('brush');
   if (typeof saved.maskVisible === 'boolean') {
     maskVisible = saved.maskVisible;
-    if (maskVisibilityToggle) {
-      maskVisibilityToggle.checked = maskVisible;
-    }
     updateMaskVisibilityLabel();
   }
   if (CONFIG.isVolume) {
@@ -10830,13 +10826,6 @@ window.addEventListener('keydown', (evt) => {
       setMaskDisplayMode(MASK_DISPLAY_MODES.HIDDEN, { silent: true });
     }
     updateMaskVisibilityLabel();
-    if (typeof saved.segMode === "string") {
-      segMode = saved.segMode;
-    }
-    setSegMode(segMode, { silent: true });
-    if (maskVisibilityToggle) {
-      maskVisibilityToggle.checked = maskVisible;
-    }
     draw();
     evt.preventDefault();
     scheduleSettingsSave();
@@ -11409,23 +11398,6 @@ if (imageHideToggle) {
       return;
     }
     setImageVisible(visible);
-  });
-}
-if (maskVisibilityToggle) {
-  maskVisibilityToggle.addEventListener('change', (evt) => {
-    const visible = Boolean(evt.target.checked);
-    if (visible === maskVisible) {
-      return;
-    }
-    maskVisible = visible;
-    updateMaskVisibilityLabel();
-    setPanelCollapsed(labelStylePanel, !maskVisible);
-    if (typeof saved.segMode === "string") {
-      segMode = saved.segMode;
-    }
-    setSegMode(segMode, { silent: true });
-    draw();
-    scheduleSettingsSave();
   });
 }
 
@@ -12008,9 +11980,6 @@ syncFlowThresholdControls();
 syncNiterControls();
 setClusterEnabled(clusterEnabled, { silent: true });
 setAffinitySegEnabled(affinitySegEnabled, { silent: true });
-if (maskVisibilityToggle) {
-  maskVisibilityToggle.checked = maskVisible;
-}
 setImageVisible(imageVisible, { silent: true });
 if (imageHideToggle) {
   imageHideToggle.checked = !imageVisible;
