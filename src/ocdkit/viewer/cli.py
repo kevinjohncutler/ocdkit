@@ -51,7 +51,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     # serve
     serve = sub.add_parser("serve", help="Run the viewer HTTP/HTTPS server.")
-    serve.add_argument("--host", default="0.0.0.0")
+    serve.add_argument(
+        "--host",
+        default=None,
+        help="Address to listen on. The default is 127.0.0.1, which only this computer "
+             "can open (0.0.0.0 with --https-auto). Use 0.0.0.0 to open the viewer from "
+             "other devices. It has no login, so everyone on your network can then open it.",
+    )
     serve.add_argument("--port", type=int, default=8765)
     serve.add_argument("--ssl-cert", default=None)
     serve.add_argument("--ssl-key", default=None)
@@ -104,7 +110,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     desc = sub.add_parser("describe", help="Print a plugin's manifest JSON and exit.")
     desc.add_argument("name")
 
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.command == "serve" and args.host is None:
+        # --https-auto makes a certificate that other devices can trust
+        args.host = "0.0.0.0" if args.https_auto else "127.0.0.1"
+    return args
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -120,7 +130,7 @@ def main(argv: list[str] | None = None) -> None:
         if isinstance(https_auto, str):
             https_auto = [h.strip() for h in https_auto.split(",") if h.strip()]
         run_server(
-            host=getattr(args, "host", "0.0.0.0"),
+            host=getattr(args, "host", "127.0.0.1"),
             port=getattr(args, "port", 8765),
             ssl_cert=getattr(args, "ssl_cert", None),
             ssl_key=getattr(args, "ssl_key", None),

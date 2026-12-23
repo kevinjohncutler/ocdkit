@@ -496,6 +496,12 @@ def run_server(
     _active = ACTIVE_PLUGIN.current()
     print(f"[viewer] active plugin: {_active.name if _active else '(none)'}", flush=True)
     print(f"[viewer] registered: {REGISTRY.names() or '(none)'}", flush=True)
+    if host.startswith("127.") or host in ("localhost", "::1"):
+        print("[viewer] Only this computer can open the viewer, which has no login. "
+              "Use --host 0.0.0.0 to open it from other devices.", flush=True)
+    else:
+        print("[viewer] Anyone on your network can open the viewer, and the images on this "
+              "computer with it: it has no login.", flush=True)
 
     # When TLS is on, listen on a single public port that demuxes HTTPS vs HTTP:
     #   https:// hits the viewer; http:// hits the trust install page.
