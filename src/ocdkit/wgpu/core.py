@@ -154,7 +154,10 @@ def _axis_range(values, given) -> tuple[float, float]:
         lo, hi = float(values.min()), float(values.max())
     else:
         return 0.0, 1.0
-    return (lo - 0.5, hi + 0.5) if lo == hi else (lo, hi)
+    if lo == hi:
+        half = max(0.5, float(np.spacing(abs(lo))))     # 0.5 is lost next to a huge number
+        return lo - half, hi + half
+    return lo, hi
 
 
 def data_ranges(x, y, x_range=None, y_range=None):

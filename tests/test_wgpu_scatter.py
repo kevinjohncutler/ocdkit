@@ -129,6 +129,12 @@ def test_constant_coordinate_lands_in_the_middle():
     assert counts.sum() == 5
 
 
+def test_constant_huge_coordinate_is_drawn():
+    # Nanosecond timestamps: 0.5 is less than the distance between two float64 numbers here.
+    counts = rasterize_points(np.full(4, 1.7e18), np.arange(4.0), plot_width=11, plot_height=4)
+    assert counts.sum() == 4
+
+
 def test_wgpu_scatter_extent_ignores_nan():
     import matplotlib
     matplotlib.use("Agg")
