@@ -11,8 +11,6 @@ const state = {
     pendingMaskFlush: false,
     componentTracker: null,
     originalOptions: null,
-    maskPipeline: null,
-    maskPipelineEnabled: false,
     debugGridApplied: false,
     debugGridPending: false,
   finalizeCallCount: 0,
@@ -145,13 +143,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
         console.warn('[painting] onMaskBufferReplaced notify threw:', err);
       }
     }
-    if (state.maskPipeline && typeof state.maskPipeline.onMaskBufferReplaced === 'function') {
-      try {
-        state.maskPipeline.onMaskBufferReplaced();
-      } catch (err) {
-        console.warn('[painting] maskPipeline.onMaskBufferReplaced threw:', err);
-      }
-    }
     if (ENABLE_DEBUG_GRID_MASK && (bufferChanged || forceNotify)) {
       applyDebugGridIfNeeded(false);
     }
@@ -214,9 +205,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
     fillWasmState.heapLimit = fillWasmState.memory.buffer.byteLength;
     fillWasmState.componentPool = [];
     updateMaskReference(fillWasmState.maskArray, true);
-    if (state.maskPipeline && typeof state.maskPipeline.onMaskBufferReplaced === 'function') {
-      state.maskPipeline.onMaskBufferReplaced();
-    }
     return fillWasmState.maskArray;
   }
 
@@ -501,58 +489,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
       }
     };
     setTimeout(check, 500);
-  }
-
-  function maskPipelineActive() {
-    return Boolean(state.maskPipelineEnabled && state.maskPipeline);
-  }
-
-  function ensureMaskPipeline(ctx) {
-    if (!state.maskPipelineEnabled) {
-      return;
-    }
-    if (!state.maskPipeline) {
-      const factory = global.ViewerMaskPipeline && typeof global.ViewerMaskPipeline.createMaskPipeline === 'function'
-        ? global.ViewerMaskPipeline.createMaskPipeline
-        : null;
-      if (factory) {
-        state.maskPipeline = factory({
-          logger: ctx && typeof ctx.log === 'function' ? ctx.log : null,
-          onAnomaly: ctx && typeof ctx.log === 'function'
-            ? (detail) => ctx.log('mask pipeline divergence', detail)
-            : null,
-        });
-      }
-    }
-    if (state.maskPipeline && ctx) {
-      state.maskPipeline.attachCtx(ctx);
-    }
-  }
-
-  function recordMaskPipelineMutation(kind, indices, beforeLabels, afterLabels, meta) {
-    if (!maskPipelineActive()) {
-      return;
-    }
-    try {
-      state.maskPipeline.applyDiff(kind, indices, beforeLabels, afterLabels, meta || null);
-    } catch (err) {
-      if (state.ctx && typeof state.ctx.log === 'function') {
-        state.ctx.log('mask pipeline mutation error', err);
-      }
-    }
-  }
-
-  function recordMaskPipelineNoop(meta) {
-    if (!maskPipelineActive()) {
-      return;
-    }
-    try {
-      state.maskPipeline.recordNoopFill(meta || null);
-    } catch (err) {
-      if (state.ctx && typeof state.ctx.log === 'function') {
-        state.ctx.log('mask pipeline noop error', err);
-      }
-    }
   }
 
   function ensureComponentArrayView(array) {
@@ -1311,10 +1247,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
       onMaskBufferReplaced: null,
       floodRebuildThreshold: 0.35,
     }, options || {});
-    const globalFlag = (typeof globalThis !== 'undefined' && Object.prototype.hasOwnProperty.call(globalThis, '__VIEWER_MASK_PIPELINE_V2__'))
-      ? Boolean(globalThis.__VIEWER_MASK_PIPELINE_V2__)
-      : false;
-    state.maskPipelineEnabled = Boolean(originalOptions.enableMaskPipelineV2 || globalFlag);
     state.strokeChanges = null;
     state.paintQueue.length = 0;
     state.pendingAffinitySet = null;
@@ -1344,7 +1276,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
     }
     state.componentTracker.rebuild(state.ctx);
     state.componentTrackerDirty = false;
-    ensureMaskPipeline(state.ctx);
   }
 
   function beginStroke(point) {
@@ -1572,11 +1503,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
     if (typeof ctx.pushHistory === 'function') {
       ctx.pushHistory(idxArr, before, after);
     }
-    recordMaskPipelineMutation('fill', idxArr, before, after, {
-      paintLabel: paintLabel | 0,
-      count,
-      totalPixels,
-    });
     if (typeof ctx.log === 'function') {
       const sampleIdx = idxArr.length ? idxArr[0] : -1;
       const beforeSample = sampleIdx >= 0 ? before[0] : null;
@@ -1786,9 +1712,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
     if (typeof ctx.pushHistory === 'function') {
       ctx.pushHistory(indices, before, after);
     }
-    recordMaskPipelineMutation('brush-finalize', indices, before, after, {
-      count: indices.length,
-    });
     try {
       global.__pendingRelabelSelection = indices;
     } catch (err) {
@@ -1943,14 +1866,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
           state.componentTrackerDirty = true;
         }
       }
-      if (maskPipelineActive()) {
-        ensureLabelArrays();
-        recordMaskPipelineMutation('brush', changedIndices, beforeLabels, afterLabels, {
-          tool: typeof ctx.getTool === 'function' ? ctx.getTool() : 'brush',
-          paintLabel: paintLabel | 0,
-          strokeActive: state.isPainting,
-        });
-      }
       if (state.isPainting) {
         if (!state.pendingAffinitySet) {
           state.pendingAffinitySet = new Set();
@@ -2027,10 +1942,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
       fillResult.abortReason = 'same-label';
       fillResult.status = 'noop';
       state.lastFillResult = fillResult;
-      recordMaskPipelineNoop({
-        reason: 'same-label',
-        label: paintLabel | 0,
-      });
       return;
     }
     const tracker = state.componentTracker;
