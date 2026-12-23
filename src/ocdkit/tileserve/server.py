@@ -258,7 +258,8 @@ def register_array(arr: np.ndarray, *, meta: dict | None = None,
     """Register a single ready array as a tile source, deduplicated by content.
 
     Returns ``(sid, label)``. Build the raw-tile URL as
-    ``f"{ensure_server()}/tile/{sid}/{label}/99?fmt=raw"``. Repeated calls with
+    ``f"{ensure_server()}/tile/{sid}/{label}/99?fmt=raw"``, with a label that is
+    not a plain word quoted by :func:`urllib.parse.quote`. Repeated calls with
     identical ``arr`` reuse the same source (no re-fill, stable URL = browser-cache
     friendly); changed content registers a fresh source automatically.
     """
@@ -439,7 +440,7 @@ def make_app():
         return JSONResponse(compute_layout(src.grid, layers, panel_axes, w,
                                            label_pos=label_pos))
 
-    @app.get("/tile/{sid}/{label}/{level}")
+    @app.get("/tile/{sid}/{label:path}/{level}")
     async def tile(sid: str, label: str, level: int, fmt: str = "raw", f32: int = 0,
                    crop: str = "", rgbf16: int = 0):
         src = get_source(sid)
@@ -529,7 +530,7 @@ def make_app():
             "Cache-Control": "private, max-age=86400, immutable",
         })
 
-    @app.get("/attach/{sid}/{name}")
+    @app.get("/attach/{sid}/{name:path}")
     async def attach_get(sid: str, name: str, accept_encoding: str = Header(None)):
         src = get_source(sid)
         a = src.attachments.get(name) if src else None

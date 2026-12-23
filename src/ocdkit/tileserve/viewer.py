@@ -1304,9 +1304,13 @@ function buildControls(){
 // it uploads them straight to rgba16float (no per-pixel float->half CPU loop, the
 // ~30ms zoom-level hitch). WebGL2/SDR omit it → float32 wire (unchanged path).
 function _rgbf16Q(){ return (backend && backend.HDR) ? '&rgbf16=1' : ''; }
+// The address of one level of a layer. A layer name can hold any character.
+function tileUrl(label, level, query){
+  return VBASE+'tile/'+SID+'/'+encodeURIComponent(label)+'/'+level+'?fmt=raw'+(query||'');
+}
 async function fetchTile(label, level){
   const key=label+'/'+level; if(texCache.has(key)) return null;
-  const r=await fetch(VBASE+'tile/'+SID+'/'+label+'/'+level+'?fmt=raw'+_rgbf16Q());
+  const r=await fetch(tileUrl(label, level, _rgbf16Q()));
   if(r.status===204 || !r.ok) return null;     // not projected yet — retry later
   const w=+r.headers.get('X-Level-Width'), h=+r.headers.get('X-Level-Height');
   const ch=+r.headers.get('X-Channels'), dt=r.headers.get('X-Dtype');
@@ -1375,7 +1379,7 @@ function requestDetail(){
     _detailReq.add(reqKey);
     (async()=>{
       try{
-        const r=await fetch(VBASE+'tile/'+SID+'/'+L+'/'+target+'?fmt=raw&crop='+kk.x0+','+kk.y0+','+kk.x1+','+kk.y1+_rgbf16Q());
+        const r=await fetch(tileUrl(L, target, '&crop='+kk.x0+','+kk.y0+','+kk.x1+','+kk.y1+_rgbf16Q()));
         if(r.status===204 || !r.ok) return;
         const w=+r.headers.get('X-Level-Width'), h=+r.headers.get('X-Level-Height');
         const ch=+r.headers.get('X-Channels'), dt=r.headers.get('X-Dtype');
@@ -1904,7 +1908,7 @@ async function loadExc(){
   const layers=[]; let W=0,H=0;
   for(const l of labels){
     const dims=info.layers[l]; const lvl=dims.length-1;     // finest
-    const r=await fetch(VBASE+'tile/'+SID+'/'+l+'/'+lvl+'?fmt=raw');
+    const r=await fetch(tileUrl(l, lvl));
     if(r.status===204 || !r.ok){ setTimeout(loadExc, 300); return; }   // not projected yet
     W=+r.headers.get('X-Level-Width'); H=+r.headers.get('X-Level-Height');
     layers.push(new Uint8Array(await r.arrayBuffer()));
@@ -2001,7 +2005,7 @@ async function fetchOutlineGroups(){
   if(r.status===204 || !r.ok){ setTimeout(fetchOutlineGroups, 500); return; }
   const spec=await r.json();
   for(const g of (spec.groups||[])){
-    try{ const rb=await fetch(VBASE+'attach/'+SID+'/'+g.attach);
+    try{ const rb=await fetch(VBASE+'attach/'+SID+'/'+encodeURIComponent(g.attach));
          if(rb.ok && rb.status!==204) backend.setOutline(await rb.arrayBuffer(), g.attach); }
     catch(e){ console.warn('outline group', g.attach, e); }
   }

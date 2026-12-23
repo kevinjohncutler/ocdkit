@@ -38,3 +38,14 @@ def test_figure_gets_sharp_without_interaction(open_grid, size):
     shown = page.screenshot()
     page.evaluate("render()")
     assert page.screenshot() == shown
+
+
+def test_layers_with_any_name_are_drawn(open_grid):
+    labels = ["DAPI", "R1 488", "µm", "R1#2", "a?b", "CD3/CD4", "50%"]
+    sid = server.register_pending(64, 64, labels)
+    for label in labels:
+        server.fill(sid, label, np.zeros((64, 64), np.float32), {"mode": "intensity", "lo": 0.0, "hi": 1.0})
+    page = open_grid(sid)
+    page.wait_for_function("_warmDone", timeout=10000)      # stays false while a tile is missing
+    assert sorted(page.evaluate("[...texCache.keys()].filter(k=>k.endsWith('/0'))")) == sorted(
+        f"{label}/0" for label in labels)

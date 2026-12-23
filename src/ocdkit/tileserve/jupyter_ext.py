@@ -57,6 +57,9 @@ class TileProxyHandler(JupyterHandler):
     async def get(self, port: str, path: str):
         if port not in _ALLOWED_PORTS:
             raise tornado.web.HTTPError(403, f"port {port} is not a tileserve port")
+        # Send on the path as the browser wrote it. The ``path`` argument is decoded,
+        # and a decoded space, accent, "#", or "?" does not fit into an address.
+        path = self.request.path.partition(f"ocdkit-tiles/{port}/")[2]
         url = f"http://127.0.0.1:{port}/{path}"
         if self.request.query:
             url += "?" + self.request.query
