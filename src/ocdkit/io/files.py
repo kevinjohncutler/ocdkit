@@ -88,10 +88,7 @@ def get_image_files(folder, mask_filter='_masks', img_filter='',
     filtered = []
     for im in image_names:
         stem = os.path.splitext(im)[0]
-        good = all(
-            (len(stem) > len(mf) and stem[-len(mf):] != mf) or len(stem) < len(mf)
-            for mf in mask_filters
-        )
+        good = not any(mf and stem.endswith(mf) for mf in mask_filters)
         if img_filter and stem[-len(img_filter):] != img_filter:
             good = False
         if pattern is not None:

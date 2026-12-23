@@ -294,6 +294,15 @@ class TestGetImageFiles:
         assert "deep.tif" in names
         assert "top.tif" in names
 
+    def test_short_paths_are_found(self, tmp_path, monkeypatch):
+        """A path as long as a mask suffix (tr/im0 and _flows) is still an image."""
+        monkeypatch.chdir(tmp_path)
+        os.mkdir("tr")
+        for name in ("im0", "im01", "im0_flows", "im0_masks", "im0_cp_masks", "im0_cp_output"):
+            imwrite(f"tr/{name}.tif", np.zeros((4, 4), dtype=np.uint8))
+        assert [os.path.basename(f) for f in get_image_files("tr")] == ["im0.tif", "im01.tif"]
+        assert len(get_image_files("tr", mask_filter="")) == 3          # no mask suffix of its own: im0_masks counts too
+
     def test_no_images_raises(self, tmp_path):
         with pytest.raises(ValueError, match="no images"):
             get_image_files(str(tmp_path))
