@@ -26,6 +26,7 @@ from functools import cache, cached_property
 
 import numpy as np
 
+from ._layers import as_layer, plain_values
 from ._pyramid import image_pyramid, pyramid_dims
 
 
@@ -76,6 +77,8 @@ class TileSource:
         # layer in via ``single_level=`` at register time or ``meta['pyramid']``.
         self._single: set[str] = set()
         self._pyr: dict[str, list] = {}
+        # Whether float16 is too coarse for an intensity layer (see _layers.as_layer).
+        self.exact: dict[str, bool] = {}
         # Per-layer display meta the client uses to colormap/normalize on the
         # GPU: {"mode": "intensity"|"rgb", "lo": float, "hi": float, ...}.
         self.meta: dict[str, dict] = {}
@@ -104,21 +107,25 @@ class TileSource:
             self._single.add(label)
 
     def add_layer(self, label: str, arr: np.ndarray, meta: dict | None = None):
+        """Add a layer from any numeric array. ``meta`` holds its display settings, and
+        what is missing comes from the array (see :func:`._layers.as_layer`)."""
+        try:
+            arr, meta, exact = as_layer(arr, meta, self.width, self.height)
+        except ValueError as e:
+            raise ValueError(f"layer {label!r}: {e}") from None
         self.declare(label)
-        m = meta or {}
         # A layer may opt OUT of the pyramid (build only the full-res level).
         # ``meta['pyramid'] is False`` triggers it too, for hosts that decide at
         # fill time — though ``single_level=`` at register time is preferred so
         # /info reports a single level from the start.
-        if m.get("pyramid") is False:
+        if meta.get("pyramid") is False:
             self._single.add(label)
         # label-like layers set meta['downsample']='nearest' so coarse levels
         # keep exact values instead of blending across edges.
-        _ds = m.get("downsample", "mean")
+        _ds = meta.get("downsample", "mean")
         _nl = 1 if label in self._single else self.n_levels
-        self._pyr[label] = image_pyramid(np.asarray(arr), _nl, mode=_ds)
-        if meta is not None:
-            self.meta[label] = meta
+        self.meta[label], self.exact[label] = meta, exact
+        self._pyr[label] = image_pyramid(arr, _nl, mode=_ds)
 
     def attach(self, name: str, blob: bytes, headers: dict | None = None,
                media: str = "application/octet-stream"):
@@ -181,6 +188,8 @@ def _add_source(src: TileSource) -> str:
     sid = uuid.uuid4().hex[:12]
     with _LOCK:
         _SOURCES[sid] = src
+        if src.content_key is not None:
+            _CONTENT_SIDS[src.content_key] = sid
     return sid
 
 
@@ -276,6 +285,8 @@ def register(width: int, height: int, layers: dict[str, np.ndarray],
              n_levels: int = 5, single_level=None) -> str:
     """Register a source's full-res layers (handed in as ready arrays).
 
+    An array of any numeric type works: (H, W) is drawn as intensity over the range of
+    its values, and (H, W, 3|4) as color. Use :func:`fill` to set the limits instead.
     ``single_level`` is an optional collection of labels stored WITHOUT a
     pyramid (one full-res level) — e.g. label masks that need no coarse levels.
     """
@@ -320,7 +331,8 @@ def register_pending(width: int, height: int, labels, n_levels: int = 5,
 
 
 def fill(sid: str, label: str, arr: np.ndarray, meta: dict | None = None):
-    """Attach a projected layer to a pending source (background thread)."""
+    """Attach a projected layer to a pending source (background thread). ``meta`` holds
+    the display settings, such as ``mode`` ("intensity" or "rgb"), ``lo``, and ``hi``."""
     if _OOP_CLIENT is not None:
         return _OOP_CLIENT.call('fill', (sid, label, arr), {'meta': meta})
     src = _SOURCES.get(sid)
@@ -340,9 +352,9 @@ def register_lazy(sid: str, label: str, producer):
         src.lazy[label] = producer
 
 
-# Content-addressed registration: identical array bytes map to ONE source, so
-# callers never need their own per-object cache and can't serve a stale tile
-# (different content → different hash → different sid).
+# Content-addressed registration: identical arrays with identical settings map to
+# ONE source, so callers never need their own per-object cache and can't serve a
+# stale tile (different content → different hash → different sid).
 _CONTENT_SIDS: dict[str, str] = {}
 
 
@@ -353,9 +365,11 @@ def register_array(arr: np.ndarray, *, meta: dict | None = None,
 
     Returns ``(sid, label)``. Build the raw-tile URL as
     ``f"{ensure_server()}/tile/{sid}/{label}/99?fmt=raw"``, with a label that is
-    not a plain word quoted by :func:`urllib.parse.quote`. Repeated calls with
-    identical ``arr`` reuse the same source (no re-fill, stable URL = browser-cache
-    friendly); changed content registers a fresh source automatically.
+    not a plain word quoted by :func:`urllib.parse.quote`. The values of a 2D array
+    come as float16, or as float32 where that is too coarse: see the ``X-Dtype``
+    header. Repeated calls with identical arguments reuse the same source (no
+    re-fill, stable URL = browser-cache friendly); changed content or settings
+    register a fresh source automatically.
     """
     if _OOP_CLIENT is not None:         # the child keeps the content keys
         sid, label = _OOP_CLIENT.call('register_array', (arr,), {
@@ -363,21 +377,25 @@ def register_array(arr: np.ndarray, *, meta: dict | None = None,
         _OOP_KNOWN.add(sid)
         return sid, label
     import hashlib
-    a = np.ascontiguousarray(arr)
-    key = hashlib.blake2b(a.tobytes(), digest_size=16).hexdigest()
+    a, meta = np.ascontiguousarray(arr), plain_values(meta)
+    digest = hashlib.blake2b(a, digest_size=16)
+    # Equal bytes can be another picture: zeros of another shape, or the same array
+    # between other limits.
+    digest.update(repr((a.shape, a.dtype.str, sorted(meta.items()), label,
+                        single_level, n_levels)).encode())
+    key = digest.hexdigest()
     with _LOCK:
         sid = _CONTENT_SIDS.get(key)
         if sid is not None:
             _SOURCES[sid].used = next(_USES)
             return sid, label
-    h, w = a.shape[:2]
-    sid = register_pending(w, h, [label], n_levels=n_levels,
-                           single_level=[label] if single_level else None, evictable=True)
-    fill(sid, label, a, meta)
-    with _LOCK:
-        if sid in _SOURCES:
-            _SOURCES[sid].content_key = key
-            _CONTENT_SIDS[key] = sid
+    h, w = (*a.shape, 1)[:2]
+    src = TileSource(w, h, n_levels=n_levels)
+    src.declare(label, single_level=single_level)
+    src.add_layer(label, a, meta)
+    src.evictable, src.content_key = True, key
+    sid = _add_source(src)
+    _make_room(sid)
     return sid, label
 
 
@@ -593,7 +611,7 @@ def make_app():
         # ~0.01% of the value range and lo/hi ride exact in the headers, so the
         # global-pool normalization is unaffected. raw fmt only; ?f32=1 opts out.
         if (fmt == "raw" and m.get("mode") == "intensity" and arr.ndim == 2
-                and arr.dtype == np.float32 and not f32):
+                and arr.dtype == np.float32 and not f32 and not src.exact.get(label)):
             # clip to the float16 range first — raw 16-bit intensity reaches 65535
             # but float16 maxes at 65504, so the top ~31 codes would overflow to
             # inf. Clamping costs ≤0.05% only at the absolute peak (lo/hi exact).
