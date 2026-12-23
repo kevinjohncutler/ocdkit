@@ -82,7 +82,7 @@ def my_segmentation_function(image: np.ndarray, params: dict) -> np.ndarray:
 | `text`        | str     | —                          | Free-form text input                            |
 | `file`        | str     | —                          | File path picker                                |
 | `color`       | str     | —                          | Hex color string (`"#ff0000"`)                  |
-| `colormap`    | str     | —                          | Colormap name from ocdkit.cmap                  |
+| `colormap`    | str     | `choices`                  | Dropdown of the colormap names in `choices`     |
 
 ### Conditional visibility
 
