@@ -23,6 +23,10 @@ Each item is one of:
 * A Scene-like object with ``_rgb_linear_p3`` and/or ``.rgb``
   attributes; ``_rgb_linear_p3`` is preferred for HDR.
 
+``uint8`` images and floats in [0, 1] are shown as they are, and color floats above 1
+are HDR light. Other integer images and 2D floats outside [0, 1] are scaled to their
+own range. An alpha channel lets the page show through (HDR JPEG tiles have none).
+
 ``cmap`` / ``vmin`` / ``vmax`` map plain 2D arrays to display values the way
 ``matplotlib.imshow`` does (gray by default, each array's own range when unset);
 RGB items and Scene-like objects are passed through unchanged.
@@ -61,29 +65,103 @@ def _plain_title(t):
     return re.sub(r'\s*=\s*', ' = ', t)
 
 
-def _display_map(it, cmap, vmin, vmax):
+def _finite_range(a):
+    """``(min, max, clean)`` over the finite pixels; ``clean`` is False if there are others."""
+    lo, hi = float(a.min()), float(a.max())
+    clean = math.isfinite(lo) and math.isfinite(hi)
+    if not clean:
+        ok = a[np.isfinite(a)]
+        lo, hi = (float(ok.min()), float(ok.max())) if ok.size else (0.0, 1.0)
+    return lo, hi, clean
+
+
+def _stretch(a, lo, hi):
+    """``a`` as floats, with ``lo`` at 0 and ``hi`` at 1 and clipped there."""
+    a = a.astype(np.float32)
+    return np.clip((a - lo) / (hi - lo if hi > lo else 1.0), 0.0, 1.0)
+
+
+def _to_uint8(x):
+    """Display values in [0, 1] as 8 bits. A pixel without a value (NaN) is black."""
+    return (np.nan_to_num(x) * 255.0 + 0.5).astype(np.uint8)
+
+
+def _display_map(a, cmap, vmin, vmax):
     """Map a plain 2D array to display RGB the way ``matplotlib.imshow`` does.
 
     Without this, a float array in [0, 1] is taken as linear light and brightened by the sRGB
     OETF, and ``vmin``/``vmax`` are ignored, so a deliberately dark image (raw intensities)
     renders like a normalized one.
     """
-    if not isinstance(it, np.ndarray):
-        return it
-    a = it[..., 0] if (it.ndim == 3 and it.shape[2] == 1) else it
-    if a.ndim != 2 or a.dtype == bool:
-        return it
-    a = a.astype(np.float32)
-    lo = float(np.nanmin(a)) if vmin is None else float(vmin)
-    hi = float(np.nanmax(a)) if vmax is None else float(vmax)
-    a = np.clip((a - lo) / (hi - lo if hi > lo else 1.0), 0.0, 1.0)
+    lo, hi, _ = _finite_range(a)
+    a = _stretch(a, lo if vmin is None else float(vmin), hi if vmax is None else float(vmax))
     if cmap is None or (isinstance(cmap, str) and cmap in ('gray', 'grey', 'Greys_r')):
         rgb = np.repeat(a[..., None], 3, axis=2)
     else:
         import matplotlib
         cm = matplotlib.colormaps[cmap] if isinstance(cmap, str) else cmap
         rgb = cm(a)[..., :3]
-    return (rgb * 255.0 + 0.5).astype(np.uint8)
+    return _to_uint8(rgb)
+
+
+def _tile_array(it, cmap=None, vmin=None, vmax=None):
+    """An array item in one of the two forms the encoders take: ``uint8`` display values, or
+    floats as linear light, where a color float above 1 is HDR.
+
+    ``uint8``, bool, color floats, and anything within [0, 1] keep their values. Other images
+    (camera frames, raw floats) would come out as solid white, so their finite range is scaled
+    to black..white; the colors of an integer color image share one range.
+    """
+    if not isinstance(it, np.ndarray) or not it.size:
+        return it
+    a = it[..., 0] if (it.ndim == 3 and it.shape[2] == 1) else it
+    if a.ndim == 2 and a.dtype != bool and any(v is not None for v in (cmap, vmin, vmax)):
+        return _display_map(a, cmap, vmin, vmax)
+    if a.dtype != np.uint8:
+        color = a if a.ndim == 2 else a[..., :3]
+        lo, hi, clean = _finite_range(color)
+        inside = lo >= -1e-6 and hi <= 1.0 + 1e-6
+        if np.issubdtype(a.dtype, np.floating) and (inside or a.ndim == 3):
+            if not clean:
+                a = np.nan_to_num(a, nan=0.0, posinf=hi, neginf=0.0)
+        else:
+            shown = _to_uint8(_stretch(color, *((0.0, 1.0) if inside else (lo, hi))))
+            if a.ndim == 3 and a.shape[2] == 4:
+                # Alpha has a scale of its own: the smallest usual one that holds it.
+                top = float(a[..., 3].max())
+                top = next((v for v in (1, 255, 65535) if top <= v), top)
+                shown = np.dstack([shown, _to_uint8(_stretch(a[..., 3], 0, top))])
+            a = shown
+    if a.ndim == 3 and a.shape[2] == 4 and a[..., 3].min() >= (255 if a.dtype == np.uint8 else 1):
+        a = a[..., :3]      # opaque everywhere, so the channel says nothing
+    return a
+
+
+def _fit_uint16(labels, palette=None):
+    """``labels`` with ids that fit the page's 16-bit matrices, and the palette for them.
+
+    A larger id would wrap around into another cell or into the background, so a mask that has
+    one is renumbered. The page colors cell ``id`` with palette row ``id % len(palette)``. The
+    palette keeps the rows in use, and each new id lands on the color of the old one. Past
+    65535 cells some ids are used twice, but no cell is lost.
+    """
+    labels = np.asarray(labels)
+    if int(labels.max(initial=0)) <= 65535:
+        return labels, palette
+    import fastremap
+    dense, new = fastremap.renumber(labels, in_place=False)
+    new.pop(0, None)        # the background stays 0
+    explicit = palette is not None and not isinstance(palette, str)
+    n = len(palette) if explicit else 1
+    rows, row = np.unique([int(i) % n for i in new], return_inverse=True)
+    n = len(rows)
+    # The k-th cell of a color gets the k-th multiple of ``n`` plus the row of that color.
+    order = np.argsort(row, kind='stable')
+    k = np.empty_like(row)
+    k[order] = np.arange(len(row)) - np.searchsorted(row[order], row[order])
+    ids = np.zeros(max(new.values()) + 1, np.uint16)
+    ids[list(new.values())] = row + n * (1 + k % max(65536 // n - 1, 1))
+    return ids[dense], (np.asarray(palette)[rows] if explicit else palette)
 
 
 def _srgb_oetf(x):
@@ -100,9 +178,11 @@ class _RawF16Source:
     into an ``rgba16float`` texture; the shader then skips ``eotf`` because the data
     is already linear-light. Zero encode (vs ~280-820ms PNG) and full HDR precision
     (no 8-bit boost-banding). Bytes = an 8-byte header ``struct('<II', w, h)`` then
-    ``w*h*4`` float16 (RGBA, alpha=1). For a Scene it resolves linear-P3 lazily; for
-    an ndarray it uses it directly. ``downsample`` decimates (``arr[::ds,::ds]``,
-    ~free) for the progressive low-res tier that paints before the full-res lands."""
+    ``w*h*4`` float16 (RGBA, premultiplied: the page averages neighboring pixels, and the
+    color stored under a transparent one must not count; alpha=1 for RGB). For a Scene it
+    resolves linear-P3 lazily; for an ndarray it uses it directly. ``downsample`` decimates
+    (``arr[::ds,::ds]``, ~free) for the progressive low-res tier that paints before the
+    full-res lands."""
     content_type = 'application/octet-stream'
 
     def __init__(self, it, downsample=1):
@@ -135,7 +215,11 @@ class _RawF16Source:
                     a = a[::self._ds, ::self._ds]
                 h, w = a.shape[:2]
                 rgb = np.clip(a[..., :3], 0.0, None)
-                rgba = np.dstack([rgb, np.ones((h, w), np.float32)]).astype(np.float16)
+                alpha = np.ones((h, w, 1), np.float32)
+                if a.shape[2] == 4:
+                    alpha = np.clip(a[..., 3:], 0.0, 1.0)
+                    rgb = rgb * alpha
+                rgba = np.dstack([rgb, alpha]).astype(np.float16)
                 self._bytes = (struct.pack('<II', int(w), int(h))
                                + np.ascontiguousarray(rgba).tobytes())
         return self._bytes
@@ -261,8 +345,7 @@ def image_grid(
     if ncol is None:
         ncol = 5
     if backend != 'matplotlib':
-        if _mpl_display_kw:
-            items = [_display_map(it, cmap, vmin, vmax) for it in items]
+        items = [_tile_array(it, cmap, vmin, vmax) for it in items]
         if plot_labels is None and (column_titles is not None or row_titles is not None):
             # SVG has per-cell labels only: column titles label the first row, row titles the
             # first column (joined when a cell gets both).
@@ -335,13 +418,15 @@ def image_grid(
                                        and pal_opt in ('ncolor', 'sinebow')):
                     from .ncolor import ncolor_labels_and_palette
                     _ck = id(it['labels'])   # same array in >1 tile → relabel once
-                    if _ck in _ncolor_cache:
-                        lbl, pal_opt = _ncolor_cache[_ck]
-                    else:
-                        lbl, pal_opt = ncolor_labels_and_palette(inst)
-                        _ncolor_cache[_ck] = (lbl, pal_opt)
-                elif isinstance(pal_opt, str) and pal_opt == 'raw':
-                    pal_opt = 'sinebow'   # shader procedural sinebow on raw ids
+                    if _ck not in _ncolor_cache:
+                        _ncolor_cache[_ck] = (*ncolor_labels_and_palette(inst),
+                                              _fit_uint16(inst)[0])
+                    lbl, pal_opt, inst = _ncolor_cache[_ck]
+                else:
+                    if isinstance(pal_opt, str) and pal_opt == 'raw':
+                        pal_opt = 'sinebow'   # shader procedural sinebow on raw ids
+                    lbl, pal_opt = _fit_uint16(inst, pal_opt)
+                    inst = lbl
                 label_tiles[i] = {
                     'labels': lbl,        # color/group ids (palette lookup)
                     'instances': inst,    # original ids (hover/picking + outlines)
@@ -379,16 +464,14 @@ def image_grid(
                 # (kept for layout; the label tile just won't emit the image).
                 _base = it.get('image')
                 if _base is not None:
-                    _base = np.asarray(_base)
+                    _base = _tile_array(np.asarray(_base))
                     if _base.ndim == 2:
                         _base = np.repeat(_base[..., None], 3, axis=2)
-                    elif _base.ndim == 3 and _base.shape[2] == 1:
-                        _base = np.repeat(_base, 3, axis=2)
                     base_items.append(_base)
                 else:
                     base_items.append(np.zeros(lbl.shape[:2] + (3,), np.uint8))
             elif isinstance(it, dict) and 'base' in it:
-                base = np.asarray(it['base'])
+                base = _tile_array(np.asarray(it['base']))
                 ov = it.get('overlay')
                 if ov is not None:
                     base = _composite_overlay(base, np.asarray(ov))
@@ -742,11 +825,7 @@ def image_grid(
             u = _mat_src_cache.get(key)
             if u is not None:
                 return u
-            a = np.asarray(arr)
-            if int(a.max(initial=0)) > 65535:   # uint16 wire: renumber if overflow
-                import fastremap
-                a = fastremap.renumber(a, in_place=False)[0]
-            raw = np.ascontiguousarray(a.astype('<u2')).tobytes()
+            raw = np.ascontiguousarray(np.asarray(arr).astype('<u2')).tobytes()
             name = f'{tag}{len(_mat_src_cache)}'
             attach(_tsid, name, raw, headers=_IMMUTABLE_HDRS,
                    media='application/octet-stream')
@@ -791,7 +870,10 @@ def image_grid(
         # here; the shader eotf's it back to linear before the headroom boost.
         _enc_arr = arrays[idx]
         if cell_hdr[idx]:
-            _enc_arr = _srgb_oetf(np.clip(_enc_arr, 0.0, 1.0))
+            _lin = np.clip(_enc_arr, 0.0, 1.0)
+            _enc_arr = _srgb_oetf(_lin)
+            if _lin.ndim == 3 and _lin.shape[2] == 4:
+                _enc_arr[..., 3] = _lin[..., 3]   # alpha is coverage, not light
         url = _encode_thumb_url(_enc_arr, fmt, sdr_white_nits)
         if not isinstance(it, np.ndarray):
             try:
@@ -924,9 +1006,11 @@ def image_grid(
         # can always show the cheap thumb first (instant feedback),
         # then chain the hi-res load for a visible upgrade.
         thumb_attr = f' data-thumb-href="{urls[i]}"'
+        # The zoom view puts a backdrop behind an image with transparent pixels.
+        alpha_attr = ' data-see-through="1"' if arr.shape[2:] == (4,) else ''
         svg.add(
             f'<g class="fig-tile" data-bbox="{x:.2f} {y:.2f} {w:.2f} {h:.2f}"'
-            f'{thumb_attr}{hires_attr}{raw_disp_attr}{upgrade_attr}>'
+            f'{thumb_attr}{hires_attr}{raw_disp_attr}{upgrade_attr}{alpha_attr}>'
         )
         if label_tiles[i] is not None:
             # Behind the (transparent) GPU label canvas:
@@ -1157,13 +1241,13 @@ def image_grid(
                         arr, lpos, fontsize_uu, w, h, len(label_str),
                         hdr_white_nits=None,
                     )
-                    sdr_pick = _DARK_TEXT if sdr_lum > 0.5 else _LIGHT_TEXT
+                    sdr_pick = _text_pick(sdr_lum)
                     if is_hdr_cell:
                         hdr_lum = _label_region_luminance(
                             arr, lpos, fontsize_uu, w, h, len(label_str),
                             hdr_white_nits=sdr_white_nits,
                         )
-                        hdr_pick = _DARK_TEXT if hdr_lum > 0.5 else _LIGHT_TEXT
+                        hdr_pick = _text_pick(hdr_lum)
                     else:
                         hdr_pick = sdr_pick
                     style_attr = f'--ocd-tt-hdr:{hdr_pick};--ocd-tt-sdr:{sdr_pick}'
@@ -1196,6 +1280,22 @@ def image_grid(
 # strongest contrast against any background.
 _DARK_TEXT = '#000000'
 _LIGHT_TEXT = '#ffffff'
+# Where the page shows through the image, the page's own text color is the one that reads.
+_PAGE_TEXT = 'currentColor'
+
+
+def _see_through(region):
+    """True where an image region lets more of the page through than it covers."""
+    if region.ndim != 3 or region.shape[2] != 4:
+        return False
+    return region[..., 3].mean() < (127.5 if region.dtype == np.uint8 else 0.5)
+
+
+def _text_pick(luminance):
+    """Text color for a luminance from :func:`_label_region_luminance`."""
+    if luminance is None:
+        return _PAGE_TEXT
+    return _DARK_TEXT if luminance > 0.5 else _LIGHT_TEXT
 
 
 def _label_region_luminance(arr, lpos, fontsize_uu, w_vb, h_vb, label_len,
@@ -1229,7 +1329,8 @@ def _label_region_luminance(arr, lpos, fontsize_uu, w_vb, h_vb, label_len,
 
     Returns ``0.5`` (neutral) when sampling is not possible — placeholder
     arrays from ``Source`` items, empty regions, or label positions that
-    sit outside the image (``'above_middle'``).
+    sit outside the image (``'above_middle'``). Returns ``None`` where the
+    image is mostly transparent, so the label sits on the page.
     """
     if arr is None or arr.size == 0:
         return 0.5
@@ -1269,6 +1370,8 @@ def _label_region_luminance(arr, lpos, fontsize_uu, w_vb, h_vb, label_len,
         return 0.5
 
     region = arr[y0_px:y1_px, x0_px:x1_px]
+    if _see_through(region):
+        return None
     if region.ndim == 3:
         rgb = region[..., :3].astype(np.float32, copy=False)
         if region.dtype == np.uint8:
@@ -1362,6 +1465,9 @@ def _per_letter_picks(arr, lpos, fontsize_uu, w_vb, h_vb, label_text,
             picks.append(fallback)
             continue
         region = arr[y0_px:y1_px, x0_px:x1_px]
+        if _see_through(region):
+            picks.append((_PAGE_TEXT, _PAGE_TEXT))
+            continue
         if region.ndim == 3:
             rgb = region[..., :3].astype(np.float32, copy=False)
             if region.dtype == np.uint8:
@@ -1522,8 +1628,7 @@ def _label_tile_svg(lt, x, y, w, h, title=None, fontsize_uu=0.0, lpos='top_middl
 
     # Instance ids for hover/picking. Only shipped when they differ from the
     # color ids (i.e. ncolor relabel happened); otherwise the color ids
-    # double as instances on the GPU side, saving the extra payload. Clamp
-    # to 16-bit (renumber if a crop somehow exceeds 65535 cells).
+    # double as instances on the GPU side, saving the extra payload.
     inst_attr = ''
     _inst_src = lt.get('instances_src')
     inst = lt.get('instances')
@@ -1533,9 +1638,6 @@ def _label_tile_svg(lt, x, y, w, h, title=None, fontsize_uu=0.0, lpos='top_middl
         # Inline path (streamed labels never carry inline instances).
         inst = np.asarray(inst)
         if not np.array_equal(inst, labels):
-            if int(inst.max(initial=0)) > 65535:
-                import fastremap
-                inst = fastremap.renumber(inst, in_place=False)[0]
             inst_b64 = base64.b64encode(
                 np.ascontiguousarray(inst.astype('<u2')).tobytes()).decode('ascii')
             inst_attr = f' data-instances="{inst_b64}"'
@@ -1646,26 +1748,12 @@ def _encode_thumb_url(arr, raster_format, sdr_white_nits):
         return ("data:image/jpeg;base64,"
                 + base64.b64encode(thumb_bytes).decode('ascii'))
 
-    if raster_format == 'png':
-        # Lossless SDR tile (segmentation / outline overlay) in a mixed
-        # HDR grid. No gain map → no HDR boost → identical brightness to
-        # the matching PNG hi-res (no hover-dim), and bit-exact discrete
-        # colors / thin lines (no JPEG ringing). Tiny on flat content.
-        import base64
-        import imagecodecs
-        a = arr if (hasattr(arr, 'dtype') and arr.dtype == np.uint8) \
-            else (np.clip(arr, 0.0, 1.0) * 255).astype(np.uint8)
-        if a.ndim == 3 and a.shape[2] == 4:
-            a = a[..., :3]
-        png = imagecodecs.png_encode(np.ascontiguousarray(a))
-        return "data:image/png;base64," + base64.b64encode(png).decode('ascii')
-
     from .svg import (jxl_data_url, uhdr_data_url, _p3_linear_to_pq_uint16,
                       _linear_p3_to_uint8_srgb_peaknorm,
                       _srgb_uint8_to_p3_linear)
-    import opencodecs
 
     if raster_format == 'jxl-hdr-pq':
+        import opencodecs
         arr_pq = _p3_linear_to_pq_uint16(arr, sdr_white_nits=sdr_white_nits)
         p3_pq = opencodecs.ColorSpec(
             primaries=11, transfer=16, white_point=1,
@@ -1681,6 +1769,8 @@ def _encode_thumb_url(arr, raster_format, sdr_white_nits):
         # ``uhdr-lossless`` is a baked layered tile: the SDR base is
         # encoded losslessly so the composited outline stays bit-exact
         # while the gain map still lifts it to HDR brightness.
+        if arr.ndim == 2:
+            arr = np.repeat(arr[..., None], 3, axis=2)
         if hasattr(arr, 'dtype') and np.issubdtype(arr.dtype, np.floating):
             hdr = arr
         else:
@@ -1696,15 +1786,16 @@ def _encode_thumb_url(arr, raster_format, sdr_white_nits):
             sdr_u8 = _linear_p3_to_uint8_srgb_peaknorm(hdr)
         return uhdr_data_url(hdr, sdr_u8, sdr_white_nits=sdr_white_nits,
                              lossless=(raster_format == 'uhdr-lossless'))
-    # Fallback (unrecognized format): lossless PNG. Universally decodable
-    # — we don't emit untagged JXL, which Chrome/Electron won't render
-    # without the experimental flag.
+    # Lossless SDR tile (segmentation / outline overlay) in a mixed
+    # HDR grid. No gain map → no HDR boost → identical brightness to
+    # the matching PNG hi-res (no hover-dim), and bit-exact discrete
+    # colors / thin lines (no JPEG ringing). Tiny on flat content.
+    # Also the fallback for an unrecognized format: PNG decodes
+    # everywhere, untagged JXL does not in Chrome/Electron.
     import base64
     import imagecodecs
     a = arr if (hasattr(arr, 'dtype') and arr.dtype == np.uint8) \
         else (np.clip(arr, 0.0, 1.0) * 255).astype(np.uint8)
-    if a.ndim == 3 and a.shape[2] == 4:
-        a = a[..., :3]
     png = imagecodecs.png_encode(np.ascontiguousarray(a))
     return "data:image/png;base64," + base64.b64encode(png).decode('ascii')
 
@@ -1878,7 +1969,8 @@ def _to_array_only(items, *, dx):
     out = []
     for it in items:
         if isinstance(it, np.ndarray):
-            arr = it
+            # (``imshow`` scales a 2D array itself, but only clips a color one)
+            arr = _tile_array(it) if it.ndim == 3 else it
         elif hasattr(it, 'rgb'):
             arr = np.asarray(it.rgb)
         else:
@@ -1933,10 +2025,16 @@ def _resize_nearest(arr, dst_h, dst_w):
         if arr.ndim == 2:
             return arr.reshape(dst_h, fy, dst_w, fx).mean(axis=(1, 3)).astype(arr.dtype, copy=False)
         c = arr.shape[2]
-        return (
-            arr.reshape(dst_h, fy, dst_w, fx, c).mean(axis=(1, 3))
-            .astype(arr.dtype, copy=False)
-        )
+        blocks = arr.reshape(dst_h, fy, dst_w, fx, c)
+        out = blocks.mean(axis=(1, 3))
+        if c == 4:
+            # Weight the colors by alpha: what is stored under a transparent
+            # pixel (usually black) must not darken its visible neighbors.
+            alpha = blocks[..., 3:].astype(np.float32)
+            weight = alpha.sum(axis=(1, 3))
+            out[..., :3] = ((blocks[..., :3] * alpha).sum(axis=(1, 3))
+                            / np.where(weight > 0, weight, 1))
+        return out.astype(arr.dtype, copy=False)
 
     # Centered nearest-neighbor: sample the source pixel whose CENTER
     # is closest to each output pixel's center. ``+ 0.5`` shifts to bin

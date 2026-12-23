@@ -690,6 +690,12 @@ _SHELL_CSS = """
   .ocd-zoom-overlay[data-uid="__UID__"] .ocd-zoom-canvas.dragging {
     cursor: grabbing;
   }
+  /* A transparent image stands on the page color, like a label tile without an
+     image, and not on the blurred figure. */
+  .ocd-zoom-overlay[data-uid="__UID__"] .ocd-zoom-canvas.ocd-zoom-solid {
+    color-scheme: light dark;
+    background-color: Canvas;
+  }
   .ocd-zoom-overlay[data-uid="__UID__"] .ocd-zoom-fit {
     position: absolute;
     inset: 0;
@@ -1921,8 +1927,9 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
 fn eotf(c: f32) -> f32 { if (c <= 0.04045) { return c/12.92; } return pow((c+0.055)/1.055, 2.4); }
 fn oetf(c: f32) -> f32 { let x = max(c,0.0); if (x <= 0.0031308) { return 12.92*x; } return 1.055*pow(x,1.0/2.4)-0.055; }
 @fragment fn fs(in: VO) -> @location(0) vec4f {
-  let lin = textureSample(t, sm, in.uv).rgb * u.headroom;
-  return vec4f(oetf(lin.r), oetf(lin.g), oetf(lin.b), 1.0);
+  let s = textureSample(t, sm, in.uv);      // linear light, premultiplied by alpha
+  let lin = s.rgb / max(s.a, 1e-6) * u.headroom;
+  return vec4f(vec3f(oetf(lin.r), oetf(lin.g), oetf(lin.b)) * s.a, s.a);
 }`;
       let device = null, pipe = null, sampler = null, ubuf = null, tex = null, bg = null;
       let _blitPipe = null, _blitSampler = null;   // mipmap generator (see async init)
@@ -2343,6 +2350,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         }
         attachCanvasGestures(canvasEl);
       }
+      canvasEl.classList.toggle('ocd-zoom-solid', tile.hasAttribute('data-see-through'));
 
       // Title is per-tile — update on every open (lazy-create / remove
       // the element to match this tile's label).
@@ -6283,9 +6291,11 @@ _STATIC_HDR_CONTROLLER_JS = r"""
     + "fn eotf(c: f32) -> f32 { if (c <= 0.04045) { return c/12.92; } return pow((c+0.055)/1.055, 2.4); }\n"
     + "fn oetf(c: f32) -> f32 { let x = max(c,0.0); if (x <= 0.0031308) { return 12.92*x; } return 1.055*pow(x,1.0/2.4)-0.055; }\n"
     + "@fragment fn fs(in: VO) -> @location(0) vec4f {\n"
-    + "  // raw-f16 texture is ALREADY linear-light (no eotf): just boost + oetf.\n"
-    + "  let lin = textureSample(t, sm, in.uv).rgb * u.p.x;\n"
-    + "  return vec4f(oetf(lin.r), oetf(lin.g), oetf(lin.b), 1.0); }\n";
+    + "  // raw-f16 texture is ALREADY linear-light (no eotf), premultiplied by its\n"
+    + "  // alpha: just boost + oetf, and let the page show through as the image does.\n"
+    + "  let s = textureSample(t, sm, in.uv);\n"
+    + "  let lin = s.rgb / max(s.a, 1e-6) * u.p.x;\n"
+    + "  return vec4f(vec3f(oetf(lin.r), oetf(lin.g), oetf(lin.b)) * s.a, s.a); }\n";
 
   function detectHeadroom() {
     try {
@@ -6515,8 +6525,8 @@ _STATIC_HDR_CONTROLLER_JS = r"""
       host.insertBefore(canvas, svgEl || host.firstChild);   // below the <svg>
       var ctx = canvas.getContext('webgpu');
       if (!ctx) return;
-      try { ctx.configure({ device: device, format: 'rgba16float', colorSpace: 'display-p3', alphaMode: 'opaque', toneMapping: { mode: 'extended' } }); }
-      catch (e) { try { ctx.configure({ device: device, format: 'rgba16float', colorSpace: 'display-p3', alphaMode: 'opaque' }); } catch (e2) { return; } }
+      try { ctx.configure({ device: device, format: 'rgba16float', colorSpace: 'display-p3', alphaMode: 'premultiplied', toneMapping: { mode: 'extended' } }); }
+      catch (e) { try { ctx.configure({ device: device, format: 'rgba16float', colorSpace: 'display-p3', alphaMode: 'premultiplied' }); } catch (e2) { return; } }
       var ubuf = device.createBuffer({ size: 16, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
       var c = { im: im, canvas: canvas, ctx: ctx, ubuf: ubuf, bg: null, ready: false, ok: false };
       // Hide the inline sRGB <image> up front. It's the UN-boosted SDR PNG; if it

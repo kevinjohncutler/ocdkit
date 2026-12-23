@@ -383,8 +383,6 @@ class ArraySource(Source):
             import imagecodecs  # type: ignore
             a = arr if arr.dtype == np.uint8 else \
                 (np.clip(arr, 0.0, 1.0) * 255).astype(np.uint8)
-            if a.ndim == 3 and a.shape[2] == 4:
-                a = a[..., :3]
             return imagecodecs.png_encode(np.ascontiguousarray(a))
 
         if self.fmt == "uhdr":
