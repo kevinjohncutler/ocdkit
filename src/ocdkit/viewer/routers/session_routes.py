@@ -515,7 +515,7 @@ def api_fill_label(session_id: str, label: int = 0, group: int = -1,
 
 
 @router.post("/save_mask/{session_id}")
-def api_save_mask(session_id: str) -> dict:
+def api_save_mask(session_id: str, pending: int = 0) -> dict:
     """Force an immediate save of the edited mask to its *_edited sibling (the
     debounced server autosave also does this automatically after edits settle)."""
     try:
@@ -523,6 +523,10 @@ def api_save_mask(session_id: str) -> dict:
     except KeyError as exc:
         raise UnknownSession() from exc
     try:
+        if pending:                    # only what the autosave has not written yet
+            if not SESSION_MANAGER.flush_autosave(state):
+                raise OSError(state.save_error)
+            return {"ok": True}
         path = SESSION_MANAGER.save_edited_mask(state)
     except Exception as exc:
         raise APIError("save_failed", detail=state.save_error) from exc

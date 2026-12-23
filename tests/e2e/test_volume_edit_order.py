@@ -1,5 +1,5 @@
 """Edits of a volume over a slow connection, and with a second image opened in the same
-session: each edit has to reach the stack it was made on, in the order it was made."""
+session: each edit has to reach the stack it was made on, in the order it was made, and a failed save has to be shown."""
 from __future__ import annotations
 
 import time
@@ -78,3 +78,18 @@ def test_a_stroke_does_not_go_into_the_stack_of_another_tab(page, viewer_server,
     other.evaluate(STROKE)
     time.sleep(0.5)
     assert np.count_nonzero(state.current_mask_volume) == 6 * 36 + 3
+
+
+def test_a_failed_save_of_the_last_edit_is_shown(page, viewer_server, tmp_path, monkeypatch):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+
+    def full_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SESSION_MANAGER, "_write_mask_atomic", full_disk)
+        page.evaluate(STROKE)
+        page.wait_for_function(
+            "document.getElementById('volumeStatus').textContent.includes('No space left on device')", timeout=6000)
+    assert page.request.post(f"{viewer_server['url']}/api/save_mask/{state.session_id}?pending=1").ok
+    assert np.count_nonzero(tifffile.imread(tmp_path / "a_masks_edited.tif")) == 6 * 36 + 3

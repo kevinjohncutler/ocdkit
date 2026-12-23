@@ -453,7 +453,20 @@
       if (editsWaiting) return;                         // (once, after the last of them)
       if (labelsOld) { labelsOld = false; await labelsChanged(); }
       else if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();   // (nothing left to undo)
+      clearTimeout(saveCheck);
+      saveCheck = setTimeout(checkSaved, 2000);
     }
+    // The server writes its labels a moment after the last edit, so the reply to that one
+    // cannot say whether it worked. Ask once edits have settled.
+    let saveCheck = 0;
+    async function checkSaved() {
+      try {
+        await request("/api/save_mask/" + encodeURIComponent(cfg.sessionId) + "?pending=1", { method: "POST" });
+        showSaveError(null);
+      } catch (e) { showSaveError(e.message); }
+    }
+    // Edits still on their way over a slow connection would be lost with the page.
+    window.addEventListener("beforeunload", (e) => { if (editsWaiting) e.preventDefault(); });
     // The server could not write its labels to their file (a full disk, a read-only
     // folder). The page's notice, where it has one, stays up until a save works.
     const NOT_ON_DISK = "Edits not saved to disk";
