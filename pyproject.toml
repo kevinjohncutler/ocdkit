@@ -30,7 +30,9 @@ dependencies = [
     "dask[array]",
     "natsort",
     "numba",
-    "aicspylibczi",
+    # Zeiss .czi reader: no wheels for Python 3.14 and later, where pip would have to
+    # compile it. ocdkit.io.image._czi_file explains that when a .czi file is opened.
+    "aicspylibczi; python_version < '3.14'",
     "ncolor>=1.5.1",
     "cmap",
     "tqdm",
@@ -91,18 +93,19 @@ where = ["src"]
 ]
 
 [tool.setuptools.package-data]
+# Whole folders, so that a new file type cannot be forgotten: a build without git data
+# gets only the files that these lists and MANIFEST.in name (tests/test_packaging.py).
+"ocdkit.noise" = ["OPENSIMPLEX_LICENSE.txt"]
+"ocdkit.plot" = ["web/*"]
 # the VS Code extension's sources; ocdkit.tileserve.vscode builds the .vsix
 "ocdkit.tileserve" = ["vscode_ext/*"]
 "ocdkit.viewer" = [
-    "*.html",
-    "web/*.html",
-    "web/*.js",
-    "web/css/*.css",
-    "web/html/*.html",
-    "web/js/*.js",
-    "web/js/*.c",
+    "web/*",
+    "web/css/*",
+    "web/html/*",
+    "web/icons/*",
+    "web/js/*",
     "web/vendor/ncolor/*",
-    "web/icons/*.svg",
 ]
 
 [tool.pytest.ini_options]

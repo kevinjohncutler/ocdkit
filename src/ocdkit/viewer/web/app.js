@@ -127,11 +127,6 @@ const DEBUG_FILL_PERF = Boolean(
   ?? CONFIG.debugFillPerformance
   ?? false,
 );
-const ENABLE_MASK_PIPELINE_V2 = Boolean(
-  CONFIG.enableMaskPipelineV2
-  ?? CONFIG.maskPipelineV2
-  ?? false,
-);
 const DEBUG_STATE_SAVE = Boolean(
   CONFIG.debugStateSave
   ?? CONFIG.debugViewerState
@@ -145,9 +140,6 @@ if (typeof window !== 'undefined') {
     ? Boolean(CONFIG.debugForceGridMask)
     : (hasWindowForceGrid ? Boolean(window.__VIEWER_FORCE_GRID_MASK__) : false);
   window.__VIEWER_FORCE_GRID_MASK__ = forceGridMask;
-  if (ENABLE_MASK_PIPELINE_V2) {
-    window.__VIEWER_MASK_PIPELINE_V2__ = true;
-  }
   if (DEBUG_STATE_SAVE) {
     window.__VIEWER_SAVE_DEBUG__ = true;
   }
@@ -2953,7 +2945,6 @@ const paintingInitOptions = {
     }
   },
   debugFillPerformance: () => DEBUG_FILL_PERF,
-  enableMaskPipelineV2: ENABLE_MASK_PIPELINE_V2,
 };
 let paintingInitApplied = false;
 let debugGridBootstrapped = false;

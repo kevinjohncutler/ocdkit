@@ -2,6 +2,7 @@
 
 import ntpath
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -9,6 +10,7 @@ import pytest
 
 import ocdkit.io as ocdkit_io
 from ocdkit.io import check_dir, getname, imread, imwrite, findbetween, get_image_files, find_files, adjust_file_path
+from ocdkit.io.figure_server import CziSliceSource
 
 
 # ---------------------------------------------------------------------------
@@ -127,6 +129,17 @@ class TestImageRoundtrips:
         data = imread(str(fixture))
         assert data is not None
         assert data.shape[-2:] == (4, 4)
+
+    @pytest.mark.parametrize("read", [
+        imread,
+        lambda path: CziSliceSource(path, 0, lambda plane: b""),
+        lambda path: CziSliceSource(path, 0, lambda plane: b"", shape=(8, 8)).get_bytes(),
+    ], ids=["imread", "slice shape", "slice pixels"])
+    def test_czi_without_reader(self, read, monkeypatch):
+        """aicspylibczi is not installed on Python versions it has no wheels for."""
+        monkeypatch.setitem(sys.modules, "aicspylibczi", None)
+        with pytest.raises(ImportError, match=r"\.czi.*pip install aicspylibczi"):
+            read(str(Path(__file__).parent / "fixtures" / "tiny_8x8.czi"))
 
     def test_jpeg_roundtrip(self, tmp_path):
         arr = (np.random.rand(8, 8, 3) * 255).astype(np.uint8)

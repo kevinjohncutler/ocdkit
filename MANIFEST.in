@@ -2,10 +2,10 @@ include README.md
 include LICENSE
 recursive-include src *.py
 include src/ocdkit/noise/OPENSIMPLEX_LICENSE.txt
-recursive-include src/ocdkit/viewer/web *.html *.css *.js *.svg *.c
-recursive-include src/ocdkit/viewer/web/vendor *
+recursive-include src/ocdkit/plot/web *
+recursive-include src/ocdkit/viewer/web *
 recursive-include src/ocdkit/tileserve/vscode_ext *
-recursive-include tests *.py
+recursive-include tests *.py *.mjs
 recursive-include tests/fixtures *
 prune src/ocdkit/viewer/web/icons/_unused
 # repro scripts, benchmarks, and result pages are development records, not part of a release

@@ -18,6 +18,14 @@ def test_index_loads_without_js_error(page):
     assert "ocdkit" in title.lower() or "viewer" in title.lower()
 
 
+def test_every_requested_file_is_found(page):
+    """A script missing from an installed package is only a console message in the page."""
+    missing = []
+    page.on("response", lambda response: missing.append(response.url) if response.status >= 400 else None)
+    page.reload(wait_until="networkidle")
+    assert not missing
+
+
 def test_canvas_element_present(page):
     """The main canvas exists and has nonzero dimensions after layout."""
     canvas = page.locator("#canvas")

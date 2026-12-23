@@ -884,6 +884,7 @@ def image_grid(
                 lt['instances_src'] = _attach_matrix(inst, 'inst')
     except Exception:
         hires_urls = [None] * len(items)
+        raw_disp_urls = [None] * len(items)
 
     # Build per-tile data URLs in parallel, caching the encoded bytes on
     # each scene-like item so subsequent renders (same scenes, same

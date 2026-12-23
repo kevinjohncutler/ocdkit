@@ -29,7 +29,7 @@ WidgetKind = Literal[
     "text",          # free-form text input
     "file",          # file path picker
     "color",         # hex color picker
-    "colormap",      # colormap name (uses ocdkit.cmap registry)
+    "colormap",      # colormap name, single-select from `choices`
 ]
 
 # Type aliases for clarity

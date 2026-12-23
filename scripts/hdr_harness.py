@@ -28,18 +28,16 @@ import time
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "src")))
 from ocdkit.viewer.edr_bridge import start_edr_pump  # noqa: E402
 
-# Serve the package root so BOTH /viewer/web/ and the shared /plot/web/ modules
-# resolve over HTTP.
-WEB_DIR = os.path.abspath(
-    os.path.join(os.path.dirname(__file__), "..", "src", "ocdkit"))
+# Serve the repository root, so the page next to this script can load the shared
+# modules from src/ocdkit/plot/web/.
+ROOT_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 PORT = 8013
-URL = f"http://127.0.0.1:{PORT}/viewer/web/hdr_cmap_prototype.html"
+URL = f"http://127.0.0.1:{PORT}/scripts/hdr_cmap_prototype.html"
 
 
 def _serve():
-    """Serve the package root so /viewer/web/ and /plot/web/ both resolve
-    (self-contained — no dependency on a separately-running server)."""
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=WEB_DIR)
+    """Serve ``ROOT_DIR`` (self-contained: no separately running server needed)."""
+    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=ROOT_DIR)
     socketserver.TCPServer.allow_reuse_address = True
     with socketserver.TCPServer(("127.0.0.1", PORT), handler) as httpd:
         httpd.serve_forever()
@@ -53,7 +51,7 @@ def main():
 
     threading.Thread(target=_serve, daemon=True).start()
     time.sleep(0.3)
-    print(f"[harness] serving {WEB_DIR}\n[harness] opening {URL}")
+    print(f"[harness] serving {ROOT_DIR}\n[harness] opening {URL}")
     print("[harness] move the window onto your HDR display; change screen "
           "brightness and watch the in-page 'reported headroom' track it.")
     win = webview.create_window(

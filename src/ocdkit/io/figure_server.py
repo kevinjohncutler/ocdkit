@@ -175,8 +175,8 @@ class CziSliceSource(Source):
     def get_bytes(self) -> bytes:
         if self._cached is not None:
             return self._cached
-        import aicspylibczi  # type: ignore
-        czi = aicspylibczi.CziFile(self.path)
+        from .image import _czi_file
+        czi = _czi_file(self.path)
         # Decode just the requested channel plane.
         slc, _ = czi.read_image(C=self.channel_index)
         # czi returns extra leading dims; squeeze to 2D.
@@ -208,8 +208,8 @@ def _peek_npy_shape(path: str, channel_index: int) -> tuple:
 
 def _peek_czi_shape(path: str) -> tuple:
     """Header-only ``(H, W)`` peek for a CZI file via aicspylibczi."""
-    import aicspylibczi  # type: ignore
-    czi = aicspylibczi.CziFile(path)
+    from .image import _czi_file
+    czi = _czi_file(path)
     dims = czi.get_dims_shape()[0]   # dict like {'X': (0, W), 'Y': (0, H), ...}
     h = dims.get('Y', (0, 1))[1]
     w = dims.get('X', (0, 1))[1]

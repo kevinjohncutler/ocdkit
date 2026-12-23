@@ -9,6 +9,12 @@ on:
       - "v*"        # tags still gate deploy + badge publishing (see job `if:`s)
   pull_request:
 
+# A newer push to a branch or pull request cancels the older run. A tag run releases
+# the package, so each one is in a group of its own and is never canceled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_type == 'tag' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
 jobs:
   test:
     name: Test on ${{ matrix.os }} (Python ${{ matrix.python_version }})
@@ -18,6 +24,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]  # macos-latest = Apple Silicon (MPS)
         python_version: ['3.11', '3.12', '3.13']
+        # one macOS job: GitHub has few macOS machines, and more jobs time out waiting
+        exclude:
+          - {os: macos-latest, python_version: '3.12'}
+          - {os: macos-latest, python_version: '3.13'}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,28 +66,65 @@ jobs:
             coverage.xml
             junit.xml
 
-  deploy:
-    name: Deploy to PyPI
+  browser:
+    name: Build, and test the wheel in a browser
     runs-on: ubuntu-latest
-    needs: test
-    if: startsWith(github.ref, 'refs/tags/v')
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 0  # needed for setuptools_scm
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+          cache: pip
+
+      - name: Build distribution
+        run: |
+          python -m pip install --upgrade pip build
+          python -m build --sdist --wheel
+
+      - name: Install the wheel and a browser
+        run: |
+          pip install --extra-index-url https://download.pytorch.org/whl/cpu \
+            "$(ls dist/*.whl)[viewer]" pytest pytest-timeout httpx playwright
+          playwright install --with-deps --only-shell chromium
+
+      - name: Run browser tests on the installed wheel
+        # from a folder without src/, so a file missing in the wheel fails here
+        run: |
+          mkdir "$RUNNER_TEMP/wheel-tests"
+          cp -R tests "$RUNNER_TEMP/wheel-tests/"
+          cd "$RUNNER_TEMP/wheel-tests"
+          python -m pytest tests/e2e --timeout=300 -v
+
+      - name: Upload the tested distribution
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: dist/
+
+  deploy:
+    name: Deploy to PyPI
+    runs-on: ubuntu-latest
+    needs: [test, browser]
+    if: startsWith(github.ref, 'refs/tags/v')
+    steps:
+      - name: Download the tested distribution
+        uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist/
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install build tools
-        run: |
-          python -m pip install --upgrade pip
-          pip install build twine setuptools setuptools_scm wheel
-
-      - name: Build distribution
-        run: python -m build --sdist --wheel
+      - name: Install twine
+        run: python -m pip install --upgrade pip twine
 
       - name: Publish to PyPI
         env:
