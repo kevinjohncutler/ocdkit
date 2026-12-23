@@ -396,6 +396,23 @@ def test_labels_that_an_earlier_version_kept_in_the_browser_load_once(page, tmp_
     assert page.evaluate("() => brushDiameter") == 9
 
 
+def test_an_image_without_edits_in_an_earlier_version_shows_a_new_mask_file(page, tmp_path):
+    _images(tmp_path, 64, names=("a",))
+    page.evaluate("""(path) => {
+      const mask = ViewerState.base64FromUint8(new Uint8Array(4 * 64 * 64));
+      localStorage.setItem('VIEWER_STATE:' + path, JSON.stringify({
+        width: 64, height: 64, mask, maskHasNonZero: false, undoStack: [], redoStack: [], brushDiameter: 9, timestamp: 1,
+      }));
+    }""", str(tmp_path / "a.png"))
+    mask = np.zeros((64, 64), np.uint8)
+    mask[:10] = 3
+    imageio.imwrite(tmp_path / "a_masks.png", mask)
+    _open(page, tmp_path / "a.png")
+    assert _painted(page) == 640
+    assert page.evaluate("() => brushDiameter") == 9
+    assert page.evaluate("() => ViewerState.isStateDirty()") is False
+
+
 def test_the_labels_of_a_mask_file_give_way_to_edits_only(page, tmp_path):
     _images(tmp_path, 64, names=("a", "b"))
     mask = np.zeros((64, 64), np.uint8)

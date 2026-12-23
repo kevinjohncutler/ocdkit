@@ -158,7 +158,7 @@
         image.revision = revision;
         return { ...(local && local.timestamp >= settings.timestamp ? local : settings), ...labels };
       }
-      if (image.key && local && local.mask) {
+      if (image.key && local && local.mask && hasEdits(local)) {
         const labels = decodeLabels(local);
         image.onlyInBrowser = fits(labels, image);
         if (image.onlyInBrowser) return { ...local, ...labels };
@@ -173,6 +173,12 @@
   function fits(labels, image) {
     return labels.width === image.width && labels.height === image.height
       && labels.mask.length === image.width * image.height;
+  }
+
+  // Earlier versions also kept the empty mask of an image that was only looked at. Saved as
+  // edits, it would hide a mask file that was made since.
+  function hasEdits({ maskHasNonZero, undoStack, redoStack }) {
+    return Boolean(maskHasNonZero || (undoStack && undoStack.length) || (redoStack && redoStack.length));
   }
 
   // Earlier versions kept the labels of small images in localStorage as base64, and nowhere else.
