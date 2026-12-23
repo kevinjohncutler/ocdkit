@@ -527,17 +527,6 @@ def test_volume_switching_carries_the_current_label(page3d):
 # these cover the tools that act on the render. They need WebGPU, which the
 # bundled Chromium lacks: they use the installed Google Chrome and skip without it.
 
-@pytest.fixture(scope="module")
-def gpu_browser(playwright_instance):
-    try:
-        b = playwright_instance.chromium.launch(
-            channel="chrome", headless=True, args=["--headless=new", "--enable-unsafe-webgpu"])
-    except Exception as exc:  # Chrome not installed
-        pytest.skip(f"Google Chrome unavailable: {exc}")
-    yield b
-    b.close()
-
-
 _VOLUME_COUNTS = """async () => {
   const sid = window.__VIEWER_CONFIG__.sessionId;
   const depth = ViewerUI.getSliderInputs('sliceSlider')[0].max | 0;

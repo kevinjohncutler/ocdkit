@@ -144,7 +144,7 @@
     let loading = null;
     let curProj = 0;        // projection: 0=emission-absorption (default), 1=MIP, 2=mean, 3=MIDA
     let hasMask = !!cfg.hasVolumeMask;
-    let mask3dStale = false; // 2D edits not yet reflected in the 3D bundle
+    let mask3dStale = false; // the 3D view's labels are older than the server's
     let gpuKind = null;      // what the 3D label texture holds: "group" (N-color) or "instance"
     let saved2dMode = null, saved3dMode = null;   // remembered label style per view
 
@@ -410,11 +410,17 @@
       }).then(async (r) => {
         if (!r.ok) return;
         try { const j = await r.json(); srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo; } catch (e) {}
-        hasMask = true; mask3dStale = true; window.__viewerMaskEdited = false;
-        await fetchNColorMap(); await updateMaskSlice(slice);   // reflect the edit (groups + palette)
-        if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
+        hasMask = true; window.__viewerMaskEdited = false;
+        await labelsChanged();
       }).catch(() => {});
     };
+    // The labels changed on the server (an edit, an undo, or a redo): bring the
+    // colors, the slice, the 3D view, and the undo buttons in line.
+    async function labelsChanged() {
+      await fetchNColorMap();
+      await Promise.all([updateMaskSlice(slice), refresh3DLabels()]);
+      if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
+    }
 
     // ----- server-owned undo / redo (the mask volume is the source of truth) -----
     let srvCanUndo = false, srvCanRedo = false;
@@ -427,12 +433,8 @@
         if (!r.ok) return;
         const j = await r.json();
         srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-        if (j.changed) {
-          await fetchNColorMap();
-          await updateMaskSlice(slice);   // refresh the 2D buffer
-          await refresh3DLabels();        // AND the 3D render in place (was missing → 3D undo looked dead)
-        }
-        if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
+        if (j.changed) await labelsChanged();
+        else if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
       } catch (e) { /* leave display as-is on transient error */ }
     }
     window.__viewerVolumeUndo = () => serverHistory("undo");
@@ -470,30 +472,32 @@
           if (!r.ok) return;
           const j = await r.json();
           srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-          mask3dStale = true;
-          await fetchNColorMap(); await updateMaskSlice(slice);
-          if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
+          await labelsChanged();
         }).catch(() => {});
       return true;
     };
 
-    // Re-upload the 3D label texture in place from the server (no destroy/recreate,
-    // so no flash to a blank 2D frame mid-edit).
+    // Re-upload the 3D view's labels from the server, in place: the same view and
+    // camera, with no blank frame and no second copy of the volume. While slices are
+    // shown the labels are only marked out of date, and show3D brings them up to date.
+    let labelSeq = 0;
     async function refresh3DLabels() {
-      if (mode !== "3d" || !vgpu || typeof vgpu.updateLabels !== "function") { mask3dStale = true; return; }
+      mask3dStale = true;
+      const seq = ++labelSeq;           // a reply older than the latest change is dropped
+      if (mode !== "3d" || !vgpu) return;
       try {
         let kind, r, buf;
         do {                            // (again if the coloring mode switched mid-fetch)
           kind = maskKind();
           r = await fetch("/api/ncolor_volume/" + encodeURIComponent(cfg.sessionId) + "?kind=" + kind);
-          if (!r.ok) { mask3dStale = true; return; }
+          if (!r.ok) return;
           buf = await r.arrayBuffer();
         } while (kind !== maskKind());
-        if (!vgpu) return;
+        if (!vgpu || seq !== labelSeq) return;
         vgpu.updateLabels(labelArray(r.headers.get("X-Mask-Dtype"), buf));
         gpuKind = kind;
-        mask3dStale = false;            // 3D texture now reflects the server volume
-      } catch (e) { mask3dStale = true; }
+        mask3dStale = false;
+      } catch (e) { /* still out of date: tried again when 3D opens */ }
     }
 
     // ----- 3D-view picker / fill: click the cell under the cursor on the render --
@@ -530,10 +534,7 @@
         if (!fr.ok) return;
         const j = await fr.json();
         srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-        await fetchNColorMap();
-        if (mode === "2d") { await updateMaskSlice(slice); mask3dStale = true; }
-        else await refresh3DLabels();                     // in-place texture update, no flash
-        if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
+        await labelsChanged();
       } catch (e) { /* transient */ }
     };
 
@@ -560,10 +561,7 @@
           console.warn(msg);
           fpsEl.textContent = msg;
         }
-        await fetchNColorMap();
-        await refresh3DLabels();                 // the server's result (or a revert, on failure)
-        await updateMaskSlice(slice);            // and the 2D slice behind it
-        if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
+        await labelsChanged();                   // the server's result (or a revert, on failure)
       } catch (e) { refresh3DLabels(); }
     }
     function attach3DBrush(g) {
@@ -699,6 +697,7 @@
       loading = (async () => {
         const t0 = performance.now();
         const kind = maskKind();
+        mask3dStale = false;                     // (an edit during the load sets it again)
         const decoded = await fetchVolumeRaw(cfg.sessionId, kind);
         const tData = performance.now();
         vgpu = await window.VolumeGPU.create(vcanvas, decoded, {
@@ -769,6 +768,16 @@
       }
     }
 
+    // Draw the volume with the server's current labels. False when there is no 3D view.
+    async function show3D() {
+      const g = await ensureVolume();
+      if (!g) return false;
+      applyLabelVisibilityToGpu();
+      g.render();
+      if (mask3dStale) await refresh3DLabels();
+      return true;
+    }
+
     async function setMode(next) {
       await persistIfEdited();
       const is3d = next === "3d";
@@ -796,16 +805,7 @@
         if (window.ViewerUI && ViewerUI.refreshSlider) ViewerUI.refreshSlider("sliceSlider");   // (measured 0 while hidden)
         if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
       }
-      if (is3d) {
-        if (mask3dStale && vgpu) {
-          try { vgpu.destroy(); } catch (e) {}
-          vgpu = null; window.__volumeGPU = null; loading = null;
-        }
-        mask3dStale = false;
-        const g = await ensureVolume();
-        if (g) { g.render(); applyLabelVisibilityToGpu(); }
-        else { mode = "2d"; setMode("2d"); }
-      }
+      if (is3d && !(await show3D())) { mode = "2d"; setMode("2d"); }
       saveVolState();
     }
 
@@ -1225,12 +1225,8 @@
         if (!r.ok) return false;
       }
       hasMask = true;
-      mask3dStale = true;
-      await fetchNColorMap();
-      await updateMaskSlice(slice);
-      if (vgpu) { try { vgpu.destroy(); } catch (e) {} vgpu = null; window.__volumeGPU = null; }
-      loading = null;
-      if (mode === "3d") { const g = await ensureVolume(); if (g) { g.render(); applyLabelVisibilityToGpu(); } }
+      await labelsChanged();
+      applyLabelVisibilityToGpu();               // (a volume opened without labels drew none)
       return true;
     }
     if (loadMasksBtn) {
@@ -1269,10 +1265,7 @@
           syncDensityRow();
           setStyleButtonsFor3D(true);
           if (window.__viewerSetMaskDisplayMode) window.__viewerSetMaskDisplayMode(saved3dMode || "solid");
-          mask3dStale = false;
-          const g = await ensureVolume();
-          if (g) {
-            g.render(); applyLabelVisibilityToGpu();
+          if (await show3D()) {
             await showSlice(slice);     // prep the hidden 2D view so switching back is instant + matched
           } else {                      // WebGPU unavailable → fall back to 2D
             mode = "2d";

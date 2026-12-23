@@ -188,6 +188,12 @@
   }
 
   class VolumeGPU {
+    constructor() {
+      // what a view has running in the page, all of it ended by destroy()
+      this._listeners = new AbortController();     // (its signal is on every listener)
+      this._frames = new Set();                    // animation frames still to come
+    }
+
     static async create(canvas, decoded, opts = {}) {
       if (typeof navigator === "undefined" || !navigator.gpu) return null;
       let adapter, device;
@@ -800,7 +806,7 @@
     /** Back to the stock orientation (the home rotation and pan point), keeping
      *  the zoom. */
     resetOrientation() {
-      if (this._rotRaf) { cancelAnimationFrame(this._rotRaf); this._rotRaf = 0; this._rotEnd = null; }
+      if (this._rotRaf) { this._cancelFrame(this._rotRaf); this._rotRaf = 0; this._rotEnd = null; }
       this.orient = this._home.orient.slice();
       this.target = this._home.target.slice();
       this.render();
@@ -1045,10 +1051,11 @@
     }
 
     _attachInput() {
-      const c = this.canvas, self = this;
+      const c = this.canvas, self = this, { signal } = this._listeners;
+      const on = (type, fn, opts) => c.addEventListener(type, fn, { ...opts, signal });
       let drag = 0, lx = 0, ly = 0;   // 0 none, 1 rotate, 2 pan
       let painting = null;             // a 3D brush stroke: { tool, value, centers }
-      c.addEventListener("contextmenu", (e) => e.preventDefault());
+      on("contextmenu", (e) => e.preventDefault());
       // ── 3D brush: hover preview and painting (draw / erase tools) ──
       const brushTool = () => {
         const h = self._brushHandler;
@@ -1077,8 +1084,8 @@
         self.setBrush(b ? b.center : null, b ? b.radius : 0);
         return b;
       };
-      c.addEventListener("pointerleave", () => { if (!painting && self._brush) self.setBrush(null); });
-      c.addEventListener("pointerdown", (e) => {
+      on("pointerleave", () => { if (!painting && self._brush) self.setBrush(null); });
+      on("pointerdown", (e) => {
         const tool = e.button === 0 && !e.shiftKey && !spaceDown() ? brushTool() : null;
         if (tool) {                                     // paint (space + drag rotates instead)
           const h = self._brushHandler, value = h.value(tool);
@@ -1105,7 +1112,7 @@
         lx = e.clientX; ly = e.clientY; c.setPointerCapture(e.pointerId);
         if (self._brush) self.setBrush(null);
       });
-      c.addEventListener("pointerup", (e) => {
+      on("pointerup", (e) => {
         if (painting) {                                 // commit the stroke (one undo step)
           const p = painting; painting = null;
           try { c.releasePointerCapture(e.pointerId); } catch (_) {}
@@ -1138,10 +1145,10 @@
         const tick = (t) => {
           if (last) best = Math.min(best, t - last);
           last = t;
-          if (++n < 8) requestAnimationFrame(tick);
+          if (++n < 8) self._nextFrame(tick);
           else self._displayPeriod = best;
         };
-        if (typeof requestAnimationFrame === "function") requestAnimationFrame((t) => { last = t; requestAnimationFrame(tick); });
+        self._nextFrame((t) => { last = t; self._nextFrame(tick); });
       })();
       const tuneScale = () => {
         const nowMs = _now();
@@ -1203,11 +1210,11 @@
         const nowT = _now();
         const throttled = capMs > 0 && drag && (nowT - self._lastRenderT) < capMs * 0.98;
         if (!throttled) { self.render(); self._lastRenderT = nowT; if (self._onCam) self._onCam(); }
-        else anim = requestAnimationFrame(step);        // render the held-back frame next vsync
+        else anim = self._nextFrame(step);              // render the held-back frame next vsync
       };
-      const ensureAnim = () => { if (!anim) anim = requestAnimationFrame(step); };
+      const ensureAnim = () => { if (!anim) anim = self._nextFrame(step); };
 
-      c.addEventListener("pointermove", (e) => {
+      on("pointermove", (e) => {
         if (painting) {
           const b = previewAt(e);
           if (b) {
@@ -1228,7 +1235,7 @@
         if (drag === 2) { ppx += dx; ppy += dy; } else { pdx += dx; pdy += dy; }
         ensureAnim();
       });
-      c.addEventListener("wheel", (e) => {
+      on("wheel", (e) => {
         e.preventDefault();
         // the 2D view's wheel zoom (pinch follows the fingers, a mouse notch is
         // 10 %), as a dolly: pz * 0.0015 is the log step, so zoom in = closer
@@ -1260,9 +1267,9 @@
           this.orient = Mat4.quatNormalize(Mat4.quatMul(q, this.orient));
           this.render();
         }
-        this._spinRaf = requestAnimationFrame(tick);
+        this._spinRaf = this._nextFrame(tick);
       };
-      this._spinRaf = requestAnimationFrame(tick);
+      this._spinRaf = this._nextFrame(tick);
     }
     /** Turn the view `deg` degrees about volume axis `a` (0 x, 1 y, 2 z) through the
      *  volume's center, eased over ~250 ms (the same sense as spin). The camera and
@@ -1270,7 +1277,7 @@
     rotateAbout(a, deg) {
       const axis = [a === 0 ? 1 : 0, a === 1 ? 1 : 0, a === 2 ? 1 : 0];
       const total = (deg * Math.PI) / 180;
-      if (this._rotRaf) { cancelAnimationFrame(this._rotRaf); this._rotRaf = 0; if (this._rotEnd) this._rotEnd(); }
+      if (this._rotRaf) { this._cancelFrame(this._rotRaf); this._rotRaf = 0; if (this._rotEnd) this._rotEnd(); }
       const o0 = this.orient.slice(), t0 = this.target.slice();
       const apply = (f) => {
         const q = Mat4.quatFromAxisAngle(axis, total * f);
@@ -1285,9 +1292,9 @@
         const u = Math.min(1, (t - start) / dur);
         if (u >= 1) { this._rotRaf = 0; this._rotEnd(); return; }
         apply(u < 0.5 ? 2 * u * u : 1 - Math.pow(-2 * u + 2, 2) / 2);   // ease in-out
-        this._rotRaf = requestAnimationFrame(tick);
+        this._rotRaf = this._nextFrame(tick);
       };
-      this._rotRaf = requestAnimationFrame(tick);
+      this._rotRaf = this._nextFrame(tick);
     }
     isSpinning() { return !!this._spin; }
     setSpinAxis(a) { this._spinAxis = (a === 0 || a === 1) ? a : 2; }
@@ -1336,13 +1343,22 @@
     _requestRender() {
       if (this._rafPending) return;
       this._rafPending = true;
-      const raf = (typeof requestAnimationFrame === "function")
-        ? requestAnimationFrame : (cb) => setTimeout(cb, 16);
-      raf(() => { this._rafPending = false; this.render(); });
+      this._nextFrame(() => { this._rafPending = false; this.render(); });
     }
 
+    /** requestAnimationFrame for this view: destroy() cancels it. */
+    _nextFrame(cb) {
+      if (this._destroyed) return 0;
+      const id = requestAnimationFrame((t) => { this._frames.delete(id); cb(t); });
+      this._frames.add(id);
+      return id;
+    }
+    _cancelFrame(id) { cancelAnimationFrame(id); this._frames.delete(id); }
+
     render() {
-      if (!this.orient) return;   // a deferred render (exposure update) can land before the camera exists
+      // a deferred render (exposure update) can land before the camera exists, and a
+      // caller can still hold a view that is gone
+      if (!this.orient || this._destroyed) return;
       const dpr = (typeof window !== "undefined" && window.devicePixelRatio) || 1;
       // Render at native device pixels. CRUCIAL: cap the backing to the device's
       // max 2D texture size — on a big Retina display clientWidth*dpr can exceed
@@ -1466,10 +1482,8 @@
      *  depends only on the data (and inversion), never on the window, gamma or
      *  colormap, so moving those never makes the image rescale itself. */
     _scheduleExposure() {
-      if (this._expPending) return;
-      this._expPending = true;
-      const run = () => { this._expPending = false; this._updateExposure(); this._requestRender(); };
-      if (typeof setTimeout === "function") setTimeout(run, 0); else run();
+      if (this._expTimer) return;
+      this._expTimer = setTimeout(() => { this._expTimer = 0; this._updateExposure(); this._requestRender(); }, 0);
     }
     _updateExposure() {
       const v = this._volF16;
@@ -1662,8 +1676,15 @@
     setShowLabels(on) { this.showLabels = on ? 1 : 0; this._requestRender(); }
     setZScale(z) { this.zScale = +z; this._requestRender(); }
 
+    /** End this view: everything it has running in the page (listeners, animation
+     *  frames, timers), then its GPU resources. The canvas is left for the next view. */
     destroy() {
-      this._spin = false;
+      if (this._destroyed) return;                   // (the canvas may belong to the next view by now)
+      this._destroyed = true;
+      this._listeners.abort();
+      for (const id of this._frames) this._cancelFrame(id);
+      clearTimeout(this._expTimer);
+      if (this._hh) this._hh.stop();                 // the display headroom poll
       try { this.ctx.unconfigure(); } catch (_) {}
       try { this.device.destroy(); } catch (_) {}
     }
