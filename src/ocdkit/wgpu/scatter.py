@@ -22,36 +22,27 @@ import numpy as np
 import wgpu
 
 from .core import (
+    POINT_SHADER_HEADER,
     ShadeConfig,
+    data_ranges,
     get_device,
     get_pipeline,
+    prepare_points,
     readback_rgba,
     shade_count_buffer,
+    upload_points,
 )
 
 
 # ─────────────────────────── scatter-specific shaders ────────────────────────
-_POINT_SHADER = """
-struct Uniforms {
-    x_min: f32, x_max: f32, y_min: f32, y_max: f32,
-    width: u32, height: u32, n_points: u32, pad: u32,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var<storage, read> points: array<vec2<f32>>;
+_POINT_SHADER = POINT_SHADER_HEADER + """
 @group(0) @binding(2) var<storage, read_write> bins: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
 fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let i = gid.x;
     if (i >= u.n_points) { return; }
-    let p = points[i];
-    let nx = (p.x - u.x_min) / (u.x_max - u.x_min);
-    let ny = (p.y - u.y_min) / (u.y_max - u.y_min);
-    if (nx < 0.0 || nx >= 1.0 || ny < 0.0 || ny >= 1.0) { return; }
-    let px = u32(nx * f32(u.width));
-    let py = u32(ny * f32(u.height));
-    atomicAdd(&bins[py * u.width + px], 1u);
+    atomicAdd(&bins[pixel_index(i)], 1u);
 }
 """
 
@@ -153,27 +144,14 @@ def _rasterize_to_buffer(
     plot_width, plot_height, x_range, y_range, spread_radius,
 ):
     """Run rasterize (+ optional spread) kernels and return the final
-    GPU bins buffer + n_bins.  ``bins_buf`` is None when ``n_points == 0``."""
-    n = len(x)
-    if n == 0:
-        return None, plot_width * plot_height
-    if x_range is None:
-        x_range = (float(np.min(x)), float(np.max(x)))
-    if y_range is None:
-        y_range = (float(np.min(y)), float(np.max(y)))
+    GPU bins buffer + n_bins.  ``bins_buf`` is None when there is no
+    point to draw."""
+    n_bins = plot_width * plot_height
+    points, _ = prepare_points(x, y, x_range, y_range)
+    if not len(points):
+        return None, n_bins
 
     device = get_device()
-    n_bins = plot_width * plot_height
-
-    pts = np.ascontiguousarray(np.column_stack(
-        [np.asarray(x, np.float32), np.asarray(y, np.float32)]))
-    points_buf = device.create_buffer_with_data(
-        data=pts.tobytes(), usage=wgpu.BufferUsage.STORAGE)
-    raster_uniforms = np.zeros(8, dtype=np.float32)
-    raster_uniforms[:4] = [x_range[0], x_range[1], y_range[0], y_range[1]]
-    raster_uniforms.view(np.uint32)[4:7] = [plot_width, plot_height, n]
-    raster_ubo = device.create_buffer_with_data(
-        data=raster_uniforms.tobytes(), usage=wgpu.BufferUsage.UNIFORM)
     bins_buf = device.create_buffer(
         size=n_bins * 4,
         usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC,
@@ -184,14 +162,13 @@ def _rasterize_to_buffer(
     # Rasterize.
     pipe, bgl = get_pipeline(_POINT_SHADER, "cs_main", _BGL_RASTER)
     bg = device.create_bind_group(layout=bgl, entries=[
-        {"binding": 0, "resource": {"buffer": raster_ubo, "offset": 0, "size": raster_uniforms.nbytes}},
-        {"binding": 1, "resource": {"buffer": points_buf, "offset": 0, "size": pts.nbytes}},
+        *upload_points(points, plot_width, plot_height),
         {"binding": 2, "resource": {"buffer": bins_buf, "offset": 0, "size": n_bins * 4}},
     ])
     p = encoder.begin_compute_pass()
     p.set_pipeline(pipe)
     p.set_bind_group(0, bg)
-    p.dispatch_workgroups((n + 63) // 64)
+    p.dispatch_workgroups((len(points) + 63) // 64)
     p.end()
 
     # Spread (optional, add-pool).
@@ -289,6 +266,7 @@ def wgpu_scatter(
     if ax is None:
         _, ax = plt.subplots()
 
+    x_range, y_range = data_ranges(x, y, x_range, y_range)
     rgba = render_scatter_gpu(
         np.asarray(x), np.asarray(y),
         plot_width=plot_width, plot_height=plot_height,
@@ -298,10 +276,6 @@ def wgpu_scatter(
         vmin=vmin, vmax=vmax,
         alpha_min=alpha_min, alpha_max=alpha_max,
     )
-    if x_range is None:
-        x_range = (float(np.min(x)), float(np.max(x)))
-    if y_range is None:
-        y_range = (float(np.min(y)), float(np.max(y)))
     extent = [x_range[0], x_range[1], y_range[0], y_range[1]]
     im = ax.imshow(rgba, extent=extent, origin="lower", aspect="auto", interpolation="nearest")
     return ax, im

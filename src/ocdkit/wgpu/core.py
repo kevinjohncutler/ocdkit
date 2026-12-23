@@ -13,9 +13,12 @@ implements its own rasterization (point splat vs line rasterize vs ...).
 
 Public surface
 --------------
+- :func:`data_ranges`           axis ranges from the finite points
+- :func:`prepare_points`        drop undrawable points, scale the rest to 0..1
+- :func:`upload_points`         points + uniforms for ``POINT_SHADER_HEADER``
 - :func:`get_device`            cached :class:`wgpu.GPUDevice`
 - :func:`get_pipeline`          cached compute pipeline + bind group layout
-- :func:`get_cmap_lut_buffer`   cached 256-entry packed-u32 LUT buffer
+- :func:`get_cmap_lut_buffer`   256-entry packed-u32 LUT buffer, cached by its colors
 - :class:`ShadeConfig`          per-call shading parameters
 - :func:`shade_count_buffer`    runs post-rasterization shading on a counts buffer
 - :func:`readback_rgba`         copy a packed-RGBA8 storage buffer back to numpy
@@ -95,19 +98,97 @@ def pack_cmap_lut(cmap_name="viridis", n: int = 256) -> np.ndarray:
 
 
 def get_cmap_lut_buffer(cmap_name="viridis"):
-    """Return a cached 256-entry packed-u32 LUT buffer for ``cmap_name`` (a name
-    or a Colormap object; objects are keyed by ``.name`` or identity)."""
-    key = cmap_name if isinstance(cmap_name, str) else (getattr(cmap_name, "name", None) or id(cmap_name))
-    cached = _LUT_CACHE.get(key)
-    if cached is not None:
-        return cached
-    device = get_device()
-    packed = pack_cmap_lut(cmap_name)
-    buf = device.create_buffer_with_data(
-        data=packed.tobytes(), usage=wgpu.BufferUsage.STORAGE
-    )
-    _LUT_CACHE[key] = buf
+    """Return a 256-entry packed-u32 LUT buffer for ``cmap_name`` (a name or a
+    Colormap object). Cached by the colors themselves: different custom
+    colormaps often share one name."""
+    key = pack_cmap_lut(cmap_name).tobytes()
+    buf = _LUT_CACHE.get(key)
+    if buf is None:
+        buf = get_device().create_buffer_with_data(
+            data=key, usage=wgpu.BufferUsage.STORAGE
+        )
+        _LUT_CACHE[key] = buf
     return buf
+
+
+# ─────────────────────────── Point input ───────────────────────────────────
+# Start of every point shader. ``points`` come from ``prepare_points``: 0..1
+# across the plot, both ends included, so the upper edge belongs to the last
+# pixel, as in ``np.histogram2d``.
+POINT_SHADER_HEADER = """
+struct Uniforms { width: u32, height: u32, n_points: u32, n_categories: u32 };
+
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var<storage, read> points: array<vec2<f32>>;
+
+fn pixel_index(i: u32) -> u32 {
+    let size = vec2<u32>(u.width, u.height);
+    let px = min(vec2<u32>(points[i] * vec2<f32>(size)), size - 1u);
+    return px.y * u.width + px.x;
+}
+"""
+
+
+def _axis_range(values, given) -> tuple[float, float]:
+    if given is not None:
+        lo, hi = float(given[0]), float(given[1])
+    elif values.size:
+        lo, hi = float(values.min()), float(values.max())
+    else:
+        return 0.0, 1.0
+    return (lo - 0.5, hi + 0.5) if lo == hi else (lo, hi)
+
+
+def data_ranges(x, y, x_range=None, y_range=None):
+    """``(x_range, y_range)``, with a missing one taken from the finite points.
+
+    A range without extent is widened by 0.5 on both sides, like
+    ``np.histogram2d`` does.
+    """
+    x, y = np.asarray(x), np.asarray(y)
+    if x_range is None or y_range is None:
+        finite = np.isfinite(x) & np.isfinite(y)
+        if not finite.all():
+            x, y = x[finite], y[finite]
+    return _axis_range(x, x_range), _axis_range(y, y_range)
+
+
+def prepare_points(x, y, x_range=None, y_range=None):
+    """Scale points to 0..1 across the plot and drop those that cannot be drawn.
+
+    Returns ``(points, keep)``: an ``(n, 2)`` float32 array, and the boolean
+    mask that selects the same points from any per-point array of the caller.
+    Non-finite points and points outside the range are dropped. The scaling
+    runs in float64, because float32 cannot tell nearby large coordinates
+    (timestamps, for example) apart.
+    """
+    x, y = np.asarray(x, np.float64), np.asarray(y, np.float64)
+    if x.ndim != 1 or x.shape != y.shape:
+        raise ValueError(f"x and y must be 1D and equally long, got {x.shape} and {y.shape}")
+    keep = np.ones(x.shape, dtype=bool)
+    scaled = []
+    for values, (lo, hi) in zip((x, y), data_ranges(x, y, x_range, y_range)):
+        values = values - lo
+        values /= hi - lo
+        keep &= (values >= 0.0) & (values <= 1.0)   # False for NaN as well
+        scaled.append(values)
+    with np.errstate(over="ignore"):   # far outside the range, dropped below
+        points = np.stack(scaled, axis=1, dtype=np.float32, casting="same_kind")
+    return (points if keep.all() else points[keep]), keep
+
+
+def upload_points(points: np.ndarray, plot_width: int, plot_height: int, n_categories: int = 0):
+    """Bind group entries 0 and 1 of ``POINT_SHADER_HEADER``."""
+    device = get_device()
+    uniforms = np.array([plot_width, plot_height, len(points), n_categories], dtype=np.uint32)
+    uniform_buf = device.create_buffer_with_data(
+        data=uniforms.tobytes(), usage=wgpu.BufferUsage.UNIFORM)
+    points_buf = device.create_buffer_with_data(
+        data=points.tobytes(), usage=wgpu.BufferUsage.STORAGE)
+    return [
+        {"binding": 0, "resource": {"buffer": uniform_buf, "offset": 0, "size": uniforms.nbytes}},
+        {"binding": 1, "resource": {"buffer": points_buf, "offset": 0, "size": points.nbytes}},
+    ]
 
 
 # ─────────────────────────── Shaders ───────────────────────────────────────
