@@ -20,14 +20,23 @@ def torch_norm(a, dim=0, keepdim=False):
     return norm_sq.sqrt_() if not norm_sq.requires_grad else norm_sq.sqrt()
 
 
-def _auto_chunked_quantile(tensor, q):
-    """Chunked quantile for large tensors that exceed torch.quantile limits."""
-    import math
-    max_elements = int(16e6 - 1)
-    num_elements = tensor.nelement()
-    chunk_size = max(1, math.ceil(num_elements / max_elements))
-    chunks = torch.chunk(tensor.squeeze(), chunk_size)
-    return torch.stack([torch.quantile(chunk, q) for chunk in chunks]).mean(dim=0)
+def _quantile(Y, q, axis=None):
+    """``quantile`` over all values (or *axis*) for arrays and tensors of any size.
+
+    Above 16 million values many torch versions sort everything and then refuse, which
+    on the CPU wastes most of a minute. NumPy has no limit and does not need a full sort.
+    """
+    if get_module(Y) == np:
+        return np.quantile(Y, q, axis=axis)
+    large = Y.numel() > 16e6 and Y.dtype in (torch.float32, torch.float64)
+    if not large or Y.device.type != "cpu":
+        try:
+            return torch.quantile(Y, q) if axis is None else torch.quantile(Y, q, dim=axis)
+        except RuntimeError:                                # too large, or out of GPU memory
+            if not large:
+                raise
+    values = np.quantile(Y.detach().cpu().numpy(), q.cpu().double().numpy(), axis=axis)
+    return torch.as_tensor(values, dtype=Y.dtype, device=Y.device)
 
 
 def normalize99(Y, lower=0.01, upper=99.99, contrast_limits=None, dim=None, **kwargs):
@@ -57,7 +66,7 @@ def normalize99(Y, lower=0.01, upper=99.99, contrast_limits=None, dim=None, **kw
 
         if dim is not None:
             Y_flattened = Y.reshape(Y.shape[dim], -1)
-            lower_val, upper_val = module.quantile(Y_flattened, quantiles, axis=-1)
+            lower_val, upper_val = _quantile(Y_flattened, quantiles, axis=-1)
             if dim == 0:
                 lower_val = lower_val.reshape(Y.shape[dim], *([1] * (len(Y.shape) - 1)))
                 upper_val = upper_val.reshape(Y.shape[dim], *([1] * (len(Y.shape) - 1)))
@@ -65,10 +74,7 @@ def normalize99(Y, lower=0.01, upper=99.99, contrast_limits=None, dim=None, **kw
                 lower_val = lower_val.reshape(*Y.shape[:dim], *([1] * (len(Y.shape) - dim - 1)))
                 upper_val = upper_val.reshape(*Y.shape[:dim], *([1] * (len(Y.shape) - dim - 1)))
         else:
-            try:
-                lower_val, upper_val = module.quantile(Y, quantiles)
-            except RuntimeError:
-                lower_val, upper_val = _auto_chunked_quantile(Y, quantiles)
+            lower_val, upper_val = _quantile(Y, quantiles)
     else:
         if module == np:
             contrast_limits = np.array(contrast_limits)

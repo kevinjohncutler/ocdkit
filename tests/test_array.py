@@ -211,6 +211,21 @@ class TestNormalize99:
             assert r[i].min() >= 0.0
             assert r[i].max() <= 1.0
 
+    # Over 16 million values, where many torch versions refuse quantile().
+    @pytest.mark.parametrize("device", ["cpu", pytest.param("cuda", marks=pytest.mark.skipif(
+        not torch.cuda.is_available(), reason="no NVIDIA GPU"))])
+    @pytest.mark.parametrize("shape, dim", [((1, 4100, 4100), None), ((2, 1, 2900, 2900), None),
+                                            ((2, 4100, 4100), 0)])
+    def test_large_image(self, shape, dim, device):
+        x = torch.rand(shape, generator=torch.Generator().manual_seed(0))
+        x[0, ..., :300, :] *= 50                            # a bright area in one part only
+        r = normalize99(x.to(device), dim=dim)
+        np.testing.assert_allclose(r.cpu().numpy(), normalize99(x.numpy(), dim=dim), atol=1e-4)
+
+    def test_refuses_integers(self):
+        with pytest.raises(RuntimeError, match="dtype"):
+            normalize99(torch.zeros(20, dtype=torch.int32))
+
     def test_kwargs_ignored(self):
         """Extra kwargs (like omni=True) should not raise."""
         x = np.arange(10, dtype=np.float32)
