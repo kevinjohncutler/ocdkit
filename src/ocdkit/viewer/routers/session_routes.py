@@ -80,6 +80,18 @@ def _edit_reply(state: SessionState, **result) -> dict:
             "canRedo": SESSION_MANAGER.can_redo(state), "saveError": state.save_error}
 
 
+# The routes that work on a volume are plain functions: these run in worker threads, so
+# that other requests do not wait for them. The body is read before that, here.
+
+
+async def _raw_body(request: Request) -> bytes:
+    return await request.body()
+
+
+async def _json_body(request: Request) -> dict:
+    return await request.json()
+
+
 # ----- routes -------------------------------------------------------------
 
 
@@ -329,14 +341,14 @@ def api_mask_slice(session_id: str, z: int = 0, axis: int = 0, kind: str = "grou
 
 
 @router.post("/mask_slice/{session_id}")
-async def api_put_mask_slice(session_id: str, request: Request, z: int = 0, axis: int = 0) -> dict:
+def api_put_mask_slice(session_id: str, request: Request, z: int = 0, axis: int = 0,
+                       data: bytes = Depends(_raw_body)) -> dict:
     """Persist edited label bytes back into mask slice ``z`` along ``axis``."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
     dtype = request.headers.get("X-Mask-Dtype", "uint32")
-    data = await request.body()
     try:
         SESSION_MANAGER.set_mask_slice(state, z, data, dtype, axis)
     except ValueError as exc:
@@ -358,8 +370,8 @@ def api_ncolor_map(session_id: str) -> dict:
 
 
 @router.post("/paint_sphere/{session_id}")
-async def api_paint_sphere(session_id: str, request: Request, z: int = 0, axis: int = 0,
-                           group: int = 1, radius: int = 0, label: int = -1) -> dict:
+def api_paint_sphere(session_id: str, z: int = 0, axis: int = 0, group: int = 1, radius: int = 0,
+                     label: int = -1, data: bytes = Depends(_raw_body)) -> dict:
     """Brush stroke → volume, in ncolor colour space. ``group`` is the selected
     colour; the stroke merges into adjacent same-colour cells (group 0 erases).
     ``label >= 0`` paints that cell label exactly instead (shuffled / sequential
@@ -369,14 +381,12 @@ async def api_paint_sphere(session_id: str, request: Request, z: int = 0, axis: 
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    import numpy as _np
     vol = state.current_volume
     if vol is None:
         raise BadRequest("no_volume")
     sshape = [vol.shape[a] for a in range(3) if a != (int(axis) % 3)]
-    data = await request.body()
     try:
-        footprint = _np.frombuffer(data, dtype=_np.uint8).reshape(sshape).astype(bool)
+        footprint = np.frombuffer(data, dtype=np.uint8).reshape(sshape).astype(bool)
         written = SESSION_MANAGER.paint_sphere(state, z, axis, group, radius, footprint,
                                                label=label if label >= 0 else None)
     except ValueError as exc:
@@ -385,8 +395,8 @@ async def api_paint_sphere(session_id: str, request: Request, z: int = 0, axis: 
 
 
 @router.post("/paint_balls/{session_id}")
-async def api_paint_balls(session_id: str, request: Request, group: int = 1,
-                          radius: float = 1.0, snap: int = 0, label: int = -1) -> dict:
+def api_paint_balls(session_id: str, group: int = 1, radius: float = 1.0, snap: int = 0,
+                    label: int = -1, body: dict = Depends(_json_body)) -> dict:
     """3D-view brush stroke (body: ``{"centers": [[x, y, z], ...]}`` in voxel-index
     coordinates): paint the swept union of balls of ``radius`` voxels with colour
     ``group``, merged into adjacent same-color cells (group 0 erases), or with
@@ -395,7 +405,6 @@ async def api_paint_balls(session_id: str, request: Request, group: int = 1,
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    body = await request.json()
     try:
         written = SESSION_MANAGER.paint_balls(state, body.get("centers") or [], radius, group, bool(snap),
                                               label=label if label >= 0 else None)
@@ -472,29 +481,27 @@ def api_ncolor_volume(session_id: str, kind: str = "group") -> Response:
 
 
 @router.post("/pick_ray/{session_id}")
-async def api_pick_ray(session_id: str, request: Request) -> dict:
+def api_pick_ray(session_id: str, body: dict = Depends(_json_body)) -> dict:
     """3D pick: ray-march the label volume (body: ro, rd, boxMin, boxMax) and
     return the first labelled cell hit under the cursor."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    body = await request.json()
     lab, grp, vc = SESSION_MANAGER.pick_ray(
         state, body.get("ro"), body.get("rd"), body.get("boxMin"), body.get("boxMax"))
     return {"label": lab, "group": grp, "voxel": vc}
 
 
 @router.post("/fill_ray/{session_id}")
-async def api_fill_ray(session_id: str, request: Request, group: int = -1,
-                       target: int = 0, erase: int = 0) -> dict:
+def api_fill_ray(session_id: str, group: int = -1, target: int = 0, erase: int = 0,
+                 body: dict = Depends(_json_body)) -> dict:
     """3D-view fill: ray-pick the cell (body: ro, rd, boxMin, boxMax) and fill its
     connected component (contiguous region only)."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    body = await request.json()
     lab = SESSION_MANAGER.fill_ray(state, body.get("ro"), body.get("rd"),
                                    body.get("boxMin"), body.get("boxMax"),
                                    group=group, target_label=target, erase=bool(erase))

@@ -22,7 +22,7 @@ import secrets
 import threading
 import time
 import weakref
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -105,6 +105,32 @@ class _KeyedLocks:
 
 
 _WRITE_LOCKS = _KeyedLocks()                              # by file: one writer at a time
+
+
+class _InOrder:
+    """A lock that threads get in the order in which they ask for it, which those of
+    ``threading`` do not promise: an undo must not overtake the stroke sent before it.
+    The thread that has it can take it again."""
+
+    def __init__(self) -> None:
+        self._moved = threading.Condition()
+        self._line: "deque[int]" = deque()                # the thread that has it, then those that wait
+        self._depth = 0
+
+    def __enter__(self) -> None:
+        me = threading.get_ident()
+        with self._moved:
+            if not self._line or self._line[0] != me:
+                self._line.append(me)
+                self._moved.wait_for(lambda: self._line[0] == me)
+            self._depth += 1
+
+    def __exit__(self, *exc) -> None:
+        with self._moved:
+            self._depth -= 1
+            if not self._depth:
+                self._line.popleft()
+                self._moved.notify_all()
 
 
 def _session_path_key(path: Optional[Path]) -> str:
@@ -240,7 +266,7 @@ class SessionState:
     # Whoever changes the mask or needs all of it unchanged holds ``lock``. A save
     # holds it only while it copies the labels, and ``save_lock`` (always taken
     # first) until they are written, so an older copy never overwrites a newer one.
-    lock: Any = field(default_factory=threading.RLock, compare=False, repr=False)
+    lock: Any = field(default_factory=_InOrder, compare=False, repr=False)
     save_lock: Any = field(default_factory=threading.RLock, compare=False, repr=False)
     encoded_image: Optional[str] = None
     encoded_image_bytes: Optional[bytes] = None
@@ -269,6 +295,7 @@ class SessionManager:
         # OrderedDict preserves insertion order → cheap LRU bump via move_to_end
         self._sessions: "OrderedDict[str, SessionState]" = OrderedDict()
         self._lock = threading.Lock()
+        self._opening = _KeyedLocks()        # by session id: its first image is read once
         # Edited masks that could not be written when their volume was closed, as
         # ``{file: (labels, mask_source_path)}``. They count as the contents of that file.
         self._unwritten: dict[Path, tuple[np.ndarray, Optional[Path]]] = {}
@@ -363,11 +390,12 @@ class SessionManager:
         self._apply_image(state, image, is_rgb, is_volume, source)
         self._maybe_auto_mask(state)
         state.last_seen = time.time()
-        self._sessions[session_id] = state
         return state
 
     def get_or_create(self, session_id: Optional[str]) -> SessionState:
-        with self._lock:
+        # Every request needs the manager's lock, so it is released while the image of a
+        # new session is read. Only requests with the same cookie wait for that.
+        with self._opening(session_id or object()), self._lock:
             self._evict_unlocked()
             if session_id and session_id in self._sessions:
                 state = self._sessions[session_id]
@@ -376,11 +404,13 @@ class SessionManager:
             # Not in memory — try the on-disk store (survives a restart / --reload)
             # so a returning browser keeps its opened image instead of reverting.
             if session_id:
-                restored = self._restore_from_store_unlocked(session_id)
+                restored = self._without_lock(self._restore_from_store_unlocked, session_id)
                 if restored is not None:
+                    self._sessions[session_id] = restored
                     self._evict_unlocked()
                     return restored
-            state = self._create_session_unlocked()
+            state = self._without_lock(self._create_session_unlocked)
+            self._sessions[state.session_id] = state
             self._evict_unlocked()  # respect cap if creation pushed us over
             return state
 
@@ -427,7 +457,6 @@ class SessionManager:
         self._apply_image(state, image, is_rgb, is_volume, source)
         self._maybe_auto_mask(state)
         state.last_seen = time.time()
-        self._sessions[session_id] = state
         return state
 
     def get(self, session_id: str) -> SessionState:

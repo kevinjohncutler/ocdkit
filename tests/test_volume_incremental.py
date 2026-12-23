@@ -269,7 +269,7 @@ def test_edits_from_several_threads_do_not_mix(monkeypatch):
 
     def draw(label):
         rng = np.random.default_rng(label)
-        for _ in range(60):
+        for _ in range(45):                                        # (the history holds 100 steps)
             y, x = rng.uniform(5, 30, 2)
             M.paint_sphere(state, int(rng.integers(3)), 0, 0, 2, (yy - y) ** 2 + (xx - x) ** 2 < 30, label=label)
 
