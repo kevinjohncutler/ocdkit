@@ -1,7 +1,7 @@
 """Normalization and contrast adjustment functions."""
 
 from .imports import *
-from .convert import get_module, safe_divide, rescale
+from .convert import _as_float, get_module, safe_divide, rescale
 from .ops import searchsorted
 
 from ..utils.gpu import torch_GPU
@@ -116,8 +116,8 @@ def quantile_rescale(Y, lower=0.0001, upper=0.9999, contrast_limits=None, bins=N
     sorted_array = np.sort(Y.flatten(), kind="mergesort")
     lower_idx = int(lower * (len(sorted_array) - 1))
     upper_idx = int(upper * (len(sorted_array) - 1))
-    lower_val, upper_val = sorted_array[lower_idx], sorted_array[upper_idx]
-    r = safe_divide(Y - lower_val, upper_val - lower_val)
+    lower_val, upper_val = _as_float(sorted_array[[lower_idx, upper_idx]])
+    r = safe_divide(_as_float(Y) - lower_val, upper_val - lower_val)
     r[r < 0] = 0
     r[r > 1] = 1
     return r

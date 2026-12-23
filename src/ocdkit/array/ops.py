@@ -3,7 +3,7 @@
 from .imports import *
 from scipy.ndimage import convolve1d, gaussian_filter
 
-from .convert import get_module
+from .convert import _as_float, get_module
 
 
 def divergence(f):
@@ -140,8 +140,8 @@ def random_int(N, M=None, seed=None):
 
 
 def moving_average(x, w):
-    """1-D moving average via convolution along axis 0."""
-    return convolve1d(x, np.ones(w) / w, axis=0)
+    """1-D moving average via convolution along axis 0. Integers give a float result."""
+    return convolve1d(_as_float(np.asarray(x)), np.ones(w) / w, axis=0)
 
 
 def add_poisson_noise(image):
@@ -151,6 +151,7 @@ def add_poisson_noise(image):
 
 
 def correct_illumination(img, sigma=5):
-    """Flatten illumination by subtracting a Gaussian-blurred background."""
+    """Flatten illumination by subtracting a Gaussian-blurred background. The result is float."""
+    img = _as_float(img)
     blurred = gaussian_filter(img, sigma=sigma)
     return (img - blurred) / np.std(blurred)
