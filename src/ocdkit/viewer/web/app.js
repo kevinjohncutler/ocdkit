@@ -9430,6 +9430,8 @@ function getSegmentationSettingsPayload() {
   if (currentImagePath) {
     payload.image_path = currentImagePath;
   }
+  // on a stack: the slice on screen
+  if (window.__viewerVolumeSlice) Object.assign(payload, window.__viewerVolumeSlice());
   return payload;
 }
 
@@ -10018,6 +10020,12 @@ function decodeMaskLabels(encoded) {
 // Show a mask from the server. In N-color mode its cells are colored first, so
 // labels are never drawn in the group palette.
 async function showSegmentation(payload) {
+  if (payload && payload.volumeSlice !== undefined) {
+    // The server put the cells into the labels of the stack, whatever is on screen now.
+    canRebuildMask = Boolean(payload.canRebuild);
+    await window.__viewerVolumeSegmented(payload);
+    return;
+  }
   const generation = imageGeneration;
   if (nColorActive && payload && payload.mask && !payload.nColorGroups) {
     try {
@@ -11315,15 +11323,18 @@ function reinitializeForNewImage(config) {
   clearColorCaches();
   clearAffinityGraphData();
   applyPointsPayload(null);
-  // ... and the segmentation of the image before this one
-  imageGeneration += 1;
-  cancelSegmentation();
-  clearTimeout(segmentationUpdateTimer);
-  segmentationUpdateTimer = null;
-  pendingMaskRebuild = false;
-  pendingSegmentationPayload = null;
-  canRebuildMask = false;
-  setSegmentStatus('');
+  // ... and the segmentation of the image before this one (a stack only comes here
+  // to show another axis, and keeps its own)
+  if (!config.isVolume) {
+    imageGeneration += 1;
+    cancelSegmentation();
+    clearTimeout(segmentationUpdateTimer);
+    segmentationUpdateTimer = null;
+    pendingMaskRebuild = false;
+    pendingSegmentationPayload = null;
+    canRebuildMask = false;
+    setSegmentStatus('');
+  }
 
   // 6. Reset label/palette state
   currentLabel = 1;

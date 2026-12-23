@@ -1,0 +1,195 @@
+"""Segment on a stack works on the slice on screen, and its cells go into the labels
+of the whole stack."""
+
+from __future__ import annotations
+
+import base64
+import re
+
+import numpy as np
+import pytest
+
+pytest.importorskip("fastapi")
+tifffile = pytest.importorskip("tifffile")
+
+from fastapi.testclient import TestClient  # noqa: E402
+
+from ocdkit.viewer.app import create_app  # noqa: E402
+from ocdkit.viewer.masks import color_new_cells  # noqa: E402
+from ocdkit.viewer.plugins.base import SegmentationPlugin  # noqa: E402
+from ocdkit.viewer.plugins.registry import REGISTRY  # noqa: E402
+from ocdkit.viewer.plugins.threshold import plugin as threshold  # noqa: E402
+from ocdkit.viewer.segmentation import ACTIVE_PLUGIN  # noqa: E402
+from ocdkit.viewer.session import SESSION_MANAGER  # noqa: E402
+
+SHAPE = (11, 64, 80)
+BAR = {z: slice(3 + 5 * z, 9 + 5 * z) for z in range(SHAPE[0])}   # its rows on slice z
+
+
+@pytest.fixture(autouse=True)
+def _plugins():
+    REGISTRY.clear()
+    REGISTRY.register(threshold)
+    ACTIVE_PLUGIN.select("threshold")
+    yield
+    ACTIVE_PLUGIN.select(None)
+    REGISTRY.clear()
+
+
+class Page:
+    """A session with a stack that has one bar per slice, lower on each."""
+
+    def __init__(self, folder):
+        stack = np.random.default_rng(0).integers(0, 50, SHAPE).astype(np.uint16)
+        for z, rows in BAR.items():
+            stack[z, rows, 10:30] = 3000
+        self.path = folder / "bars.tif"
+        tifffile.imwrite(self.path, stack)
+        self.client = TestClient(create_app(), raise_server_exceptions=False)
+        html = self.client.get("/").text
+        self.session = re.search(r'"sessionId"\s*:\s*"([^"]+)"', html).group(1)
+        assert self.post("open_image", path=str(self.path)).json()["config"]["isVolume"]
+
+    @property
+    def state(self):
+        return SESSION_MANAGER.get(self.session)
+
+    @property
+    def labels(self):
+        return self.state.current_mask_volume
+
+    def post(self, route, **body):
+        return self.client.post(f"/api/{route}", json={"sessionId": self.session, **body})
+
+    def segment(self, z, axis=0, route="segment", **settings):
+        r = self.post(route, volumeSlice=z, volumeAxis=axis, min_size=1, **settings)
+        assert r.status_code == 200, r.text
+        return r.json()
+
+
+@pytest.fixture
+def page(tmp_path):
+    return Page(tmp_path)
+
+
+def test_each_slice_gets_its_own_cells(page):
+    expected = np.zeros(SHAPE, bool)
+    for z in (1, 9):
+        page.segment(z)
+        expected[z, BAR[z], 10:30] = True
+        assert np.array_equal(page.labels > 0, expected)
+    assert page.labels[1].max() != page.labels[9].max()
+
+    before = page.labels.copy()
+    body = page.segment(10, axis=1)                # row 10 crosses the bar of slice 1 only
+    assert np.array_equal(page.labels[:, 10] > 0, expected[:, 10])
+    others = np.arange(SHAPE[1]) != 10
+    assert np.array_equal(page.labels[:, others], before[:, others])
+    assert page.labels[1, 10, 10] not in before
+    # the answer holds the labels as they were written, and says which slice it is
+    sent = np.frombuffer(base64.b64decode(body["mask"]), np.uint32).reshape(SHAPE[0], SHAPE[2])
+    assert np.array_equal(sent, page.labels[:, 10])
+    assert (body["volumeSlice"], body["volumeAxis"]) == (10, 1)
+    assert {"canUndo", "canRedo"} <= body.keys()
+
+
+def test_segmenting_a_slice_again_replaces_its_cells(page):
+    page.segment(1)
+    page.segment(9)
+    page.segment(1)
+    assert np.array_equal(page.labels[1] > 0, np.pad(np.ones((6, 20), bool), ((8, 50), (10, 50))))
+    assert len(np.unique(page.labels)) == 3
+
+
+def test_without_a_slice_the_one_last_shown_is_used(page):
+    page.client.get(f"/api/volume_slice/{page.session}?z=2&axis=0")
+    assert page.post("segment", min_size=1).status_code == 200
+    assert np.flatnonzero(page.labels.any(axis=(1, 2))).tolist() == [2]
+
+
+def test_rebuild_reuses_the_last_run_only_on_its_slice(page):
+    calls, kept = [], {}
+
+    def rebuild(params):
+        assert not {"volumeSlice", "volumeAxis"} & params.keys()
+        calls.append("resegment")
+        return (kept["image"] > 100).astype(np.int32)
+
+    def run(image, params):
+        kept["image"] = image
+        mask = rebuild(params)
+        calls[-1] = f"run {image.shape}"
+        return mask
+
+    REGISTRY.register(SegmentationPlugin(name="model", version="1", description="", widgets=[],
+                                         run=run, resegment=rebuild))
+    ACTIVE_PLUGIN.select("model")
+    page.segment(1)
+    page.segment(1, route="resegment")
+    page.segment(9, route="resegment")
+    page.segment(9, axis=1, route="resegment")
+    assert calls == ["run (64, 80)", "resegment", "run (64, 80)", "run (11, 80)"]
+    assert np.array_equal(page.labels[9] > 0, np.pad(np.ones((6, 20), bool), ((48, 10), (10, 50))))
+
+
+def test_nothing_is_written_when_another_stack_was_opened_meanwhile(page, tmp_path):
+    other = tmp_path / "other.tif"
+    tifffile.imwrite(other, np.zeros(SHAPE, np.uint8))
+
+    def run(image, params):
+        SESSION_MANAGER.set_image(page.state, other)
+        return (image > 100).astype(np.int32)
+
+    REGISTRY.register(SegmentationPlugin(name="slow", version="1", description="", widgets=[], run=run))
+    ACTIVE_PLUGIN.select("slow")
+    assert page.post("segment", volumeSlice=1, volumeAxis=0).status_code == 409
+    assert page.state.current_path == other
+    assert page.labels is None
+
+
+# -- colors ----------------------------------------------------------------
+
+
+def _blocks(shape, size, first):
+    """Touching blocks with one label each."""
+    ids = [np.arange(n) // size for n in shape]
+    grid = np.ravel_multi_index(np.meshgrid(*ids, indexing="ij"), [i[-1] + 1 for i in ids])
+    return (grid + first).astype(np.uint32)
+
+
+def test_new_cells_get_the_colors_of_the_full_computation():
+    labels = np.concatenate([_blocks((2, 24, 24), 4, 1), _blocks((1, 24, 24), 3, 500)])
+    labels[np.random.default_rng(1).random(labels.shape) < 0.2] = 0
+    old = {int(k): int(k) % 4 + 1 for k in np.unique(labels[:2]) if k}
+    new = [int(k) for k in np.unique(labels[2]) if k]
+
+    class State:
+        current_mask_volume, current_ncolor_volume, label_group = labels, None, dict(old)
+
+    SESSION_MANAGER.ensure_ncolor(State)
+    assert color_new_cells(labels, new, old) == State.label_group
+
+
+def test_colors_of_a_new_slice_cost_no_pass_per_cell(page, monkeypatch):
+    """One pass over the whole stack per new cell took 38 s for 225 cells."""
+    REGISTRY.register(SegmentationPlugin(
+        name="blocks", version="1", description="", widgets=[],
+        run=lambda image, params: _blocks(image.shape, 5, 1)))
+    ACTIVE_PLUGIN.select("blocks")
+    page.segment(1)
+    colors_url = f"/api/ncolor_map/{page.session}"
+    before = page.client.get(colors_url).json()["groups"]
+
+    def no_pass(*args, **kwargs):
+        raise AssertionError("looked at the whole stack for one cell")
+
+    monkeypatch.setattr("scipy.ndimage.binary_dilation", no_pass)
+    for z in (2, 2):                               # the second run replaces the first
+        page.segment(z)
+        groups = np.array(page.client.get(colors_url).json()["groups"])
+        colored = groups[page.labels]
+        for axis in range(3):
+            a, b = (np.moveaxis(v, axis, 0) for v in (page.labels, colored))
+            touching = (a[1:] != a[:-1]) & (a[1:] > 0) & (a[:-1] > 0)
+            assert not (touching & (b[1:] == b[:-1])).any()
+        assert groups[:len(before)].tolist() == before     # other cells keep their color

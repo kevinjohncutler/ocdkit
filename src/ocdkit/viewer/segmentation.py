@@ -16,6 +16,7 @@ import numpy as np
 
 from .assets import append_gui_log
 from .exceptions import ImageNotOpen
+from .masks import color_new_cells
 from .plugins.base import SegmentationPlugin, split_run_result
 from .plugins.registry import REGISTRY
 from .sample_image import load_image_uint8
@@ -35,9 +36,9 @@ class ActivePlugin:
         self._name: Optional[str] = None
         self._lock = threading.Lock()
         self._run_lock = threading.Lock()
-        # Plugin name and image of the last run. The reference is weak, so that an
-        # image can be freed when it is closed.
-        self._last_run: Optional[tuple[str, weakref.ref]] = None
+        # Plugin name and image of the last run, and for a volume the axis and index of
+        # the slice. The reference is weak, so that an image can be freed when it is closed.
+        self._last_run: Optional[tuple[str, weakref.ref, tuple]] = None
 
     def select(self, name: Optional[str]) -> Optional[SegmentationPlugin]:
         """Set the active plugin by name. ``None`` clears it."""
@@ -105,16 +106,21 @@ class ActivePlugin:
         image: np.ndarray,
         params: Mapping[str, Any],
         *,
+        slice_of: Optional[tuple[np.ndarray, int, int]] = None,
         use_gpu: Optional[bool] = None,
         rebuild: bool = False,
     ) -> tuple[np.ndarray, dict[str, Any], float]:
         """Run ``plugin`` on ``image`` and return its mask, extras, and time in ms.
+
+        ``slice_of`` is the volume, axis, and index if ``image`` is one slice of a volume.
 
         A plugin keeps the intermediate results of one run, no matter who asked for
         it. So runs take turns, and ``rebuild`` uses these results only if the last
         run was on this very image. After any other run they hold other cells, and
         the plugin runs in full.
         """
+        source, *where = slice_of or (image,)
+        run = (plugin.name, weakref.ref(source), tuple(where))
         with self._run_lock:
             if use_gpu is not None and plugin.set_use_gpu is not None:
                 try:
@@ -124,7 +130,7 @@ class ActivePlugin:
             with self._lock:
                 last, self._last_run = self._last_run, None   # a failed run leaves nothing
             reuse = (rebuild and plugin.resegment is not None and last is not None
-                     and last[0] == plugin.name and last[1]() is image)
+                     and last[0] == plugin.name and last[1]() is source and last[2] == run[2])
             t0 = time.perf_counter()
             raw = plugin.resegment(params) if reuse else plugin.run(image, params)
             plugin_ms = (time.perf_counter() - t0) * 1000.0
@@ -132,7 +138,7 @@ class ActivePlugin:
             if mask.ndim != 2:
                 raise RuntimeError(f"plugin {plugin.name!r} returned mask with ndim={mask.ndim}")
             with self._lock:
-                self._last_run = (plugin.name, weakref.ref(image))
+                self._last_run = run
         return mask, extras, plugin_ms
 
 
@@ -165,6 +171,30 @@ def _build_segment_payload(
     return payload
 
 
+def _store_slice(state: "SessionState", mask: np.ndarray, slice_of: tuple) -> np.ndarray:
+    """Write the cells of one slice into the labels of its volume, and return them.
+
+    They get labels above the highest one, so that the cells of different slices
+    stay separate.
+    """
+    from .session import SESSION_MANAGER
+
+    volume, axis, index = slice_of
+    if state.current_volume is not volume:
+        raise ImageNotOpen(detail="Another image was opened during the segmentation.")
+    labels = np.ascontiguousarray(mask.astype(np.uint32))
+    known = state.current_mask_volume
+    if known is not None:
+        labels[labels > 0] += np.uint32(known.max())
+        if state.label_group:
+            first = max(0, index - 1)       # a cell can touch only the slices next to its own
+            near = np.moveaxis(known, axis, 0)[first:index + 2].astype(np.uint32)
+            near[index - first] = labels
+            state.label_group = color_new_cells(near, np.unique(labels), state.label_group)
+    SESSION_MANAGER.set_mask_slice(state, index, labels.tobytes(), "uint32", axis)
+    return labels
+
+
 def _segment(
     settings: Mapping[str, Any] | None,
     state: "SessionState | None",
@@ -182,12 +212,28 @@ def _segment(
         # Tabs of one browser share a session, so another tab can change its image.
         raise ImageNotOpen(detail=f"{state.current_path.name} was opened in another tab. "
                                   "Open this image again to segment it.")
-    image = state.current_image if state.current_image is not None else load_image_uint8(as_rgb=True)
+    index, axis = settings.pop("volumeSlice", None), settings.pop("volumeAxis", None)
+    volume, slice_of = state.current_volume, None
+    if volume is not None:
+        axis = int(axis or 0) % volume.ndim
+        index = int(state.volume_slice if index is None else index)
+        index = max(0, min(index, volume.shape[axis] - 1))
+        image, slice_of = volume.take(index, axis), (volume, axis, index)
+    elif state.current_image is not None:
+        image = state.current_image
+    else:
+        image = load_image_uint8(as_rgb=True)
     use_gpu = settings.pop("use_gpu", None)
     params = {**plugin.defaults(), **settings}
     mask, extras, plugin_ms = ACTIVE_PLUGIN.run(
-        plugin, image, params, use_gpu=use_gpu, rebuild=rebuild)
+        plugin, image, params, slice_of=slice_of, use_gpu=use_gpu, rebuild=rebuild)
+    if slice_of is not None:
+        mask = _store_slice(state, mask, slice_of)
     payload = _build_segment_payload(mask, extras, plugin=plugin)
+    if slice_of is not None:
+        payload.update(volumeSlice=index, volumeAxis=axis,
+                       canUndo=SESSION_MANAGER.can_undo(state),
+                       canRedo=SESSION_MANAGER.can_redo(state))
     payload["timing_ms"] = {"plugin": plugin_ms, "total": plugin_ms}
     return payload
 
@@ -197,7 +243,12 @@ def run_segmentation(
     *,
     state: "SessionState | None" = None,
 ) -> dict[str, Any]:
-    """Segment the image of a session with the active plugin."""
+    """Segment the image of a session with the active plugin.
+
+    Of a volume, this is the slice ``volumeSlice`` along ``volumeAxis`` in
+    ``settings``, or else the one last shown. Its cells replace those that the
+    volume's labels hold there.
+    """
     return _segment(settings, state, rebuild=False)
 
 

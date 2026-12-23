@@ -107,6 +107,8 @@ class SegmentPayload(SessionPayload):
 
     mode: Optional[str] = None  # "recompute" routes through resegment hook
     use_gpu: Optional[bool] = None
+    volumeSlice: Optional[int] = None  # the slice of a volume to segment ...
+    volumeAxis: Optional[int] = None   # ... along this axis: 0 = Z, 1 = Y, 2 = X
 
 
 # ----- plugin routes ------------------------------------------------------
