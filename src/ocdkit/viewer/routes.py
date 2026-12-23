@@ -138,13 +138,12 @@ class DebugAPI:
             return {"error": f"{type(exc).__name__}: {exc}"}
 
         new_labels = np.asarray(new_labels, dtype=np.int32)
-        ACTIVE_PLUGIN.store_result(new_labels, ACTIVE_PLUGIN.get_last_extras())
         encoded_mask = base64.b64encode(
             np.ascontiguousarray(new_labels.astype(np.uint32, copy=False)).tobytes()
         ).decode("ascii")
         return {
             "mask": encoded_mask,
-            "affinityGraph": ACTIVE_PLUGIN.get_last_extras().get("affinityGraph"),
+            "affinityGraph": dict(ag),  # the graph that these labels come from
             "width": int(width),
             "height": int(height),
         }

@@ -17,7 +17,7 @@ from ..dependencies import (
     require_plugin_capability,
 )
 from ..exceptions import BadRequest
-from ..plugins.base import SegmentationPlugin, split_run_result
+from ..plugins.base import SegmentationPlugin
 from ..plugins.registry import REGISTRY
 from ..schemas import OkBody, OneShotSegmentPayload, SelectPluginPayload, WarmupPayload
 from ..segmentation import ACTIVE_PLUGIN
@@ -108,9 +108,7 @@ async def api_plugins_segment_oneshot(
         raise BadRequest("failed to decode image", detail=str(exc)) from exc
     params = dict(plugin.defaults())
     params.update(payload.params)
-    mask, extras = split_run_result(
-        await asyncio.to_thread(plugin.run, image, params)
-    )
+    mask, extras, _ = await asyncio.to_thread(ACTIVE_PLUGIN.run, plugin, image, params)
     h, w = mask.shape
     return {
         "ok": True,
