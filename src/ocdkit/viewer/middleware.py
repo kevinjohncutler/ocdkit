@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from typing import Awaitable, Callable, MutableMapping
 
+# These bodies go to a file with a size limit of its own (see state_store.py).
+_TO_DISK = "/api/state/"
+
 
 class _BodyTooLarge(Exception):
     def __init__(self, size: int) -> None:
@@ -24,7 +27,8 @@ class BodySizeLimitMiddleware:
         self.max_bytes = max_bytes
 
     async def __call__(self, scope: MutableMapping, receive: Callable[[], Awaitable[MutableMapping]], send: Callable[[MutableMapping], Awaitable[None]]) -> None:
-        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
+        if (scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH")
+                or scope["path"].removeprefix(scope.get("root_path", "")).startswith(_TO_DISK)):
             await self.app(scope, receive, send)
             return
 

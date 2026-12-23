@@ -1,4 +1,4 @@
-"""Image / session routes: open/navigate, native dialog, save state, raw bytes."""
+"""Image / session routes: open/navigate, native dialog, saved edits, raw bytes."""
 
 from __future__ import annotations
 
@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import Response
 
 from ..dependencies import get_session_state
@@ -19,10 +19,10 @@ from ..schemas import (
     OpenImageFolderPayload,
     OpenImagePayload,
     OpenMaskPayload,
-    SaveStatePayload,
     SessionPayload,
 )
 from ..session import SESSION_MANAGER, SessionState
+from ..state_store import STATE_STORE
 
 router = APIRouter(prefix="/api")
 
@@ -571,11 +571,30 @@ def api_volume_raw(session_id: str, kind: str = "group") -> Response:
     return Response(content=body, media_type="application/octet-stream", headers=headers)
 
 
-@router.post("/save_state")
-def api_save_state(
-    payload: SaveStatePayload,
-    state: SessionState = Depends(get_session_state),
-) -> dict:
-    path_obj = Path(payload.imagePath).expanduser().resolve() if payload.imagePath else None
-    SESSION_MANAGER.save_viewer_state(state, path_obj, payload.viewerState)
+# The edits on a 2D image. ``key`` comes from the page config, so none of these needs a
+# session: a page that was open while the server restarted can still save.
+
+
+@router.get("/state/{key}")
+def api_load_state(key: str) -> Response:
+    """The last save as the page sent it, with its revision in X-Revision."""
+    stored = STATE_STORE.load(key)
+    if stored is None:
+        raise NotFound("nothing is saved")
+    revision, body = stored
+    return Response(content=body, media_type="application/octet-stream",
+                    headers={"X-Revision": str(revision), "Cache-Control": "no-store"})
+
+
+@router.put("/state/{key}")
+async def api_save_state(key: str, request: Request, base: int = Query(ge=0, le=2**53),
+                         page: str = Query(max_length=16)) -> dict:
+    """Store the body. ``base`` is the revision that the page started from and ``page`` tells
+    the pages apart. 409, with the stored revision, if another page has saved since."""
+    return {"ok": True, "revision": await STATE_STORE.save(key, request.stream(), base, page)}
+
+
+@router.delete("/state/{key}")
+def api_delete_state(key: str) -> dict:
+    STATE_STORE.delete(key)
     return {"ok": True}

@@ -88,14 +88,12 @@ const initTooltips = ViewerUI.initTooltips;
 const formatBytes = ViewerUI.formatBytes;
 const generateColormapGradient = ViewerColormap.generateColormapGradient;
 
-
-function loadLocalViewerState() {
-  return ViewerState.loadLocalViewerState(localStateKey);
-}
 let directoryEntries = Array.isArray(CONFIG.directoryEntries) ? CONFIG.directoryEntries : [];
 let directoryIndex = typeof CONFIG.directoryIndex === 'number' ? CONFIG.directoryIndex : null;
 let directoryPath = CONFIG.directoryPath || null;
-let savedViewerState = CONFIG.savedViewerState || loadLocalViewerState();
+let savedState = CONFIG.savedState || null;  // where the labels of the image are saved
+let hasSidecarMask = Boolean(CONFIG.hasSidecarMask);
+let savedViewerState = ViewerState.loadLocalViewerState(localStateKey);
 let hasPendingSavedNiter = false;
 let pendingSavedNiter = null;
 let hasPrevImage = Boolean(CONFIG.hasPrev);
@@ -2414,7 +2412,6 @@ const toolInfo = document.getElementById('toolInfo');
 let segmentButton = document.getElementById('segmentButton');
 let segmentStatus = document.getElementById('segmentStatus');
 const clearMasksButton = document.getElementById('clearMasksButton');
-const clearCacheButton = document.getElementById('clearCacheButton');
 const colorMode = document.getElementById('colorMode');
 const gammaInput = document.getElementById('gammaInput');
 const histogramCanvas = document.getElementById('histogram');
@@ -2664,11 +2661,11 @@ if (typeof ViewerHistory.init === 'function') {
 ViewerState.init({
   debugStateSave: DEBUG_STATE_SAVE,
   log: typeof log === 'function' ? log : null,
-  collectViewerState: function () { return collectViewerState(); },
-  getLocalStateKey: function () { return localStateKey; },
-  getSessionId: function () { return sessionId; },
-  getCurrentImagePath: function () { return currentImagePath; },
-  getImageName: function () { return currentImageName; },
+  collectState: function () { return { settings: collectSettings(), labels: collectLabels() }; },
+  reopenImage: function () {
+    if (currentImagePath) ViewerFileNav.openImageByPath(currentImagePath);
+    else window.location.reload();
+  },
 });
 const undoStack = typeof ViewerHistory.getUndoStack === 'function'
   ? ViewerHistory.getUndoStack()
@@ -4410,7 +4407,8 @@ function restoreHistoryState(serialized) {
   updateHistoryButtons();
 }
 
-function collectViewerState() {
+// What is drawn on the image, and the steps to undo it. Saved on the server.
+function collectLabels() {
   const historyState = serializeHistoryState();
   return {
     width: imgWidth,
@@ -4420,11 +4418,6 @@ function collectViewerState() {
     outline: base64FromUint8Array(outlineState),
     undoStack: historyState.undo,
     redoStack: historyState.redo,
-    currentLabel,
-    maskOpacity,
-    maskThreshold,
-    flowThreshold,
-    niter: niterAuto ? null : niter,
     affinityGraph: (savedAffinityGraphPayload && savedAffinityGraphPayload.encoded)
       ? savedAffinityGraphPayload
       : ((affinityGraphSource !== 'none' && affinityGraphInfo && affinityGraphInfo.values && affinityGraphInfo.values.length)
@@ -4435,6 +4428,21 @@ function collectViewerState() {
           encoded: base64FromUint8(affinityGraphInfo.values),
         }
         : null),
+    nColorActive,
+    nColorInstanceMask: nColorInstanceMask ? base64FromUint32(nColorInstanceMask) : null,
+    currentMaxLabel,
+    pointsPayload: pointsOverlayData || null,
+  };
+}
+
+// How the image is shown, and the state of the tools. Saved in the browser.
+function collectSettings() {
+  return {
+    currentLabel,
+    maskOpacity,
+    maskThreshold,
+    flowThreshold,
+    niter: niterAuto ? null : niter,
     segmentationModel,
     customSegmentationModelPath,
     viewState: {
@@ -4449,8 +4457,6 @@ function collectViewerState() {
     maskVisible,
     maskDisplayMode,
     nColorActive,
-    nColorValues: nColorActive && nColorValues ? base64FromUint32(nColorValues) : null,
-    nColorInstanceMask: nColorInstanceMask ? base64FromUint32(nColorInstanceMask) : null,
     nColorPaletteColors: nColorPaletteColors && nColorPaletteColors.length ? nColorPaletteColors : null,
     nColorHueOffset,
     nColorColormap,
@@ -4458,13 +4464,11 @@ function collectViewerState() {
     imageColormap,
     labelShuffle,
     labelShuffleSeed,
-    currentMaxLabel,
     clusterEnabled,
     affinitySegEnabled,
     showFlowOverlay,
     showDistanceOverlay,
     showPointsOverlay,
-    pointsPayload: pointsOverlayData || null,
     showAffinityGraph: Boolean(showAffinityGraph),
     segMode,
     useGpu: useGpuToggle ? Boolean(useGpuToggle.checked) : undefined,
@@ -4475,19 +4479,19 @@ function collectViewerState() {
 }
 
 // The 2D image's *_masks sidecar (GET /api/sidecar_mask), applied as a
-// segmentation: cell labels, or their N-color groups when N-color is on.
-async function loadSidecarMask() {
+// segmentation: cell labels, or their N-color groups when N-color is on. They are
+// saved with the first edit, not before: until then the file has the last word.
+async function loadSidecarMask(opening) {
   try {
     const res = await fetch('/api/sidecar_mask/' + encodeURIComponent(sessionId));
-    if (!res.ok) return false;
-    await showSegmentation(await res.json());
+    if (!res.ok) return;
+    const payload = await res.json();
+    if (!opening.isCurrent()) return;
+    await showSegmentation(payload);
     if (typeof ViewerHistory.clear === 'function') ViewerHistory.clear();
     updateHistoryButtons();
-    scheduleStateSave();
-    return true;
   } catch (err) {
     console.warn('sidecar mask load failed', err);
-    return false;
   }
 }
 
@@ -4495,277 +4499,272 @@ function restoreViewerState(saved) {
   if (!saved || typeof saved !== 'object') {
     return;
   }
-  ViewerState.setRestoringState(true);
-  try {
-    const expectedLength = maskValues.length;
-    if (saved.mask) {
-      const restoredMask = uint32FromBase64(saved.mask, expectedLength);
-      maskValues.set(restoredMask.subarray(0, expectedLength));
-      maskHasNonZero = Boolean(saved.maskHasNonZero);
-      // Update max label for dynamic palette sizing
-      updateMaxLabelFromMask();
-    } else {
-      maskValues.fill(0);
-      maskHasNonZero = false;
+  const expectedLength = maskValues.length;
+  if (saved.mask) {
+    const restoredMask = uint32FromBase64(saved.mask, expectedLength);
+    maskValues.set(restoredMask.subarray(0, expectedLength));
+    maskHasNonZero = Boolean(saved.maskHasNonZero);
+    // Update max label for dynamic palette sizing
+    updateMaxLabelFromMask();
+  } else {
+    maskValues.fill(0);
+    maskHasNonZero = false;
+  }
+  if (window.ViewerPainting && typeof window.ViewerPainting.__debugApplyGridIfNeeded === 'function') {
+    try {
+      window.ViewerPainting.__debugApplyGridIfNeeded(false);
+    } catch (err) {
+      console.warn('debug grid reapply after restore failed', err);
     }
-    if (window.ViewerPainting && typeof window.ViewerPainting.__debugApplyGridIfNeeded === 'function') {
-      try {
-        window.ViewerPainting.__debugApplyGridIfNeeded(false);
-      } catch (err) {
-        console.warn('debug grid reapply after restore failed', err);
-      }
-    }
-    if (saved.outline) {
-      const outlineBytes = decodeBase64ToUint8(saved.outline);
-      if (outlineBytes.length === outlineState.length) {
-        outlineState.set(outlineBytes);
-      } else {
-        outlineState.fill(0);
-      }
+  }
+  if (saved.outline) {
+    const outlineBytes = decodeBase64ToUint8(saved.outline);
+    if (outlineBytes.length === outlineState.length) {
+      outlineState.set(outlineBytes);
     } else {
       outlineState.fill(0);
     }
-    restoreHistoryState({ undo: saved.undoStack, redo: saved.redoStack });
-    if (typeof saved.currentLabel === 'number') {
-      currentLabel = saved.currentLabel;
+  } else {
+    outlineState.fill(0);
+  }
+  restoreHistoryState({ undo: saved.undoStack, redo: saved.redoStack });
+  if (typeof saved.currentLabel === 'number') {
+    currentLabel = saved.currentLabel;
+  }
+  if (typeof saved.maskOpacity === 'number') {
+    maskOpacity = saved.maskOpacity;
+    syncMaskOpacityControls();
+    updateMaskOpacityLabel();
+  }
+  if (typeof saved.maskThreshold === 'number') {
+    maskThreshold = saved.maskThreshold;
+    syncMaskThresholdControls();
+  }
+  if (typeof saved.flowThreshold === 'number') {
+    flowThreshold = saved.flowThreshold;
+    syncFlowThresholdControls();
+  }
+  if (typeof saved.gamma === 'number') {
+    setGamma(saved.gamma, { emit: false });
+  }
+  if (saved.niter === null) {
+    niterAuto = true;
+    syncNiterControls();
+  } else if (typeof saved.niter === 'number') {
+    niterAuto = false;
+    niter = clamp(saved.niter, 0, NITER_MAX);
+    syncNiterControls();
+  }
+  if (typeof saved.segmentationModel === 'string') {
+    segmentationModel = saved.segmentationModel;
+  }
+  if (typeof saved.customSegmentationModelPath === 'string') {
+    customSegmentationModelPath = saved.customSegmentationModelPath;
+  }
+  if (saved.viewState) {
+    const vs = saved.viewState;
+    if (typeof vs.scale === 'number') viewState.scale = vs.scale;
+    if (typeof vs.offsetX === 'number') viewState.offsetX = vs.offsetX;
+    if (typeof vs.offsetY === 'number') viewState.offsetY = vs.offsetY;
+    if (typeof vs.rotation === 'number') viewState.rotation = vs.rotation;
+    viewState.transposed = vs.transposed === true;
+    // Prevent auto-fit and recenter from overriding restored view
+    userAdjustedScale = true;
+    autoFitPending = false;
+    viewStateRestored = true;
+  }
+  if (typeof saved.brushDiameter === 'number') {
+    setBrushDiameter(saved.brushDiameter, false);
+  }
+  eraseActive = false;
+  erasePreviousLabel = null;
+  setTool('brush');
+  if (typeof saved.maskVisible === 'boolean') {
+    maskVisible = saved.maskVisible;
+    if (maskVisibilityToggle) {
+      maskVisibilityToggle.checked = maskVisible;
     }
-    if (typeof saved.maskOpacity === 'number') {
-      maskOpacity = saved.maskOpacity;
-      syncMaskOpacityControls();
-      updateMaskOpacityLabel();
-    }
-    if (typeof saved.maskThreshold === 'number') {
-      maskThreshold = saved.maskThreshold;
-      syncMaskThresholdControls();
-    }
-    if (typeof saved.flowThreshold === 'number') {
-      flowThreshold = saved.flowThreshold;
-      syncFlowThresholdControls();
-    }
-    if (typeof saved.gamma === 'number') {
-      setGamma(saved.gamma, { emit: false });
-    }
-    if (saved.niter === null) {
-      niterAuto = true;
-      syncNiterControls();
-    } else if (typeof saved.niter === 'number') {
-      niterAuto = false;
-      niter = clamp(saved.niter, 0, NITER_MAX);
-      syncNiterControls();
-    }
-    if (typeof saved.segmentationModel === 'string') {
-      segmentationModel = saved.segmentationModel;
-    }
-    if (typeof saved.customSegmentationModelPath === 'string') {
-      customSegmentationModelPath = saved.customSegmentationModelPath;
-    }
-    if (saved.viewState) {
-      const vs = saved.viewState;
-      if (typeof vs.scale === 'number') viewState.scale = vs.scale;
-      if (typeof vs.offsetX === 'number') viewState.offsetX = vs.offsetX;
-      if (typeof vs.offsetY === 'number') viewState.offsetY = vs.offsetY;
-      if (typeof vs.rotation === 'number') viewState.rotation = vs.rotation;
-      viewState.transposed = vs.transposed === true;
-      // Prevent auto-fit and recenter from overriding restored view
-      userAdjustedScale = true;
-      autoFitPending = false;
-      viewStateRestored = true;
-    }
-    if (typeof saved.brushDiameter === 'number') {
-      setBrushDiameter(saved.brushDiameter, false);
-    }
-    eraseActive = false;
-    erasePreviousLabel = null;
-    setTool('brush');
-    if (typeof saved.maskVisible === 'boolean') {
-      maskVisible = saved.maskVisible;
-      if (maskVisibilityToggle) {
-        maskVisibilityToggle.checked = maskVisible;
-      }
-      updateMaskVisibilityLabel();
-    }
-    if (CONFIG.isVolume) {
-      maskDisplayMode = MASK_DISPLAY_MODES.OUTLINE;   // volumes: clean edges only
-      outlinesVisible = true;
+    updateMaskVisibilityLabel();
+  }
+  if (CONFIG.isVolume) {
+    maskDisplayMode = MASK_DISPLAY_MODES.OUTLINE;   // volumes: clean edges only
+    outlinesVisible = true;
+    maskVisible = true;
+    setPanelCollapsed(labelStylePanel, false);
+  } else if (typeof saved.maskDisplayMode === 'string') {
+    maskDisplayMode = normalizeMaskDisplayMode(saved.maskDisplayMode);
+    outlinesVisible = maskDisplayMode === MASK_DISPLAY_MODES.OUTLINED || maskDisplayMode === MASK_DISPLAY_MODES.OUTLINE;
+    if (maskDisplayMode === MASK_DISPLAY_MODES.HIDDEN) {
+      maskVisible = false;
+      setPanelCollapsed(labelStylePanel, true);
+    } else {
       maskVisible = true;
       setPanelCollapsed(labelStylePanel, false);
-    } else if (typeof saved.maskDisplayMode === 'string') {
-      maskDisplayMode = normalizeMaskDisplayMode(saved.maskDisplayMode);
-      outlinesVisible = maskDisplayMode === MASK_DISPLAY_MODES.OUTLINED || maskDisplayMode === MASK_DISPLAY_MODES.OUTLINE;
-      if (maskDisplayMode === MASK_DISPLAY_MODES.HIDDEN) {
-        maskVisible = false;
-        setPanelCollapsed(labelStylePanel, true);
-      } else {
-        maskVisible = true;
-        setPanelCollapsed(labelStylePanel, false);
-      }
     }
-    if (typeof saved.clusterEnabled === 'boolean') {
-      setClusterEnabled(saved.clusterEnabled, { silent: true });
-    }
-    if (typeof saved.affinitySegEnabled === 'boolean') {
-      setAffinitySegEnabled(saved.affinitySegEnabled, { silent: true });
-    }
-    if (typeof saved.showFlowOverlay === 'boolean') {
-      showFlowOverlay = saved.showFlowOverlay;
-      if (flowOverlayToggle) flowOverlayToggle.checked = showFlowOverlay;
-    }
-    if (typeof saved.showDistanceOverlay === 'boolean') {
-      showDistanceOverlay = saved.showDistanceOverlay;
-      if (distanceOverlayToggle) distanceOverlayToggle.checked = showDistanceOverlay;
-    }
-    if (typeof saved.showPointsOverlay === 'boolean') {
-      showPointsOverlay = saved.showPointsOverlay;
-      if (pointsOverlayToggle) pointsOverlayToggle.checked = showPointsOverlay;
-    }
-    if (saved.affinityGraph && saved.affinityGraph.encoded) {
-      savedAffinityGraphPayload = saved.affinityGraph;
-    }
-    if (typeof saved.showVectorOverlay === 'boolean') {
-      vectorOverlayPreferred = saved.showVectorOverlay;
-      showVectorOverlay = affinitySegEnabled ? vectorOverlayPreferred : false;
-      if (vectorOverlayToggle) vectorOverlayToggle.checked = vectorOverlayPreferred;
-    }
-    if (!affinitySegEnabled) {
-      showVectorOverlay = false;
-      if (vectorOverlayToggle) vectorOverlayToggle.checked = vectorOverlayPreferred;
-    }
-    if (saved.pointsPayload) {
-      applyPointsPayload(saved.pointsPayload);
-    }
-    if (typeof saved.showAffinityGraph === 'boolean') {
-      showAffinityGraph = saved.showAffinityGraph;
-      if (affinityGraphToggle) {
-        affinityGraphToggle.checked = showAffinityGraph;
-      }
-      if (!showAffinityGraph && !showPointsOverlay) {
-        clearWebglOverlaySurface();
-      } else {
-        updateOverlayVisibility();
-      }
-    }
-    if (saved.nColorActive) {
-      nColorActive = true;
-      nColorValues = null;
-    } else if (typeof saved.nColorActive === 'boolean') {
-      nColorActive = false;
-      nColorValues = null;
-    } else {
-      nColorActive = true;
-      nColorValues = null;
-    }
-    if (saved.nColorInstanceMask) {
-      const restored = uint32FromBase64(saved.nColorInstanceMask, expectedLength);
-      if (restored.length === expectedLength) {
-        nColorInstanceMask = new Uint32Array(restored);
-      }
-    }
-    if (Number.isFinite(saved.nColorHueOffset)) {
-      nColorHueOffset = saved.nColorHueOffset;
-    }
-    if (typeof saved.nColorColormap === 'string') {
-      nColorColormap = saved.nColorColormap;
-    }
-    if (Array.isArray(saved.nColorPaletteColors)) {
-      setNColorPaletteColors(saved.nColorPaletteColors, { render: false, schedule: false });
-    }
-    if (typeof saved.labelColormap === 'string') {
-      labelColormap = saved.labelColormap;
-    }
-    if (typeof saved.imageColormap === 'string') {
-      const validCmaps = IMAGE_COLORMAPS.map(c => c.value);
-      if (validCmaps.includes(saved.imageColormap)) {
-        imageColormap = saved.imageColormap;
-        imageCmapLutDirty = true;
-      }
-    }
-    if (typeof saved.labelShuffle === 'boolean') {
-      labelShuffle = saved.labelShuffle;
-    }
-    if (Number.isFinite(saved.labelShuffleSeed)) {
-      labelShuffleSeed = saved.labelShuffleSeed | 0;
-    }
-    if (Number.isFinite(saved.currentMaxLabel) && saved.currentMaxLabel > 0) {
-      currentMaxLabel = saved.currentMaxLabel | 0;
-    }
-    if (segmentationModelSelect) {
-      if (segmentationModel && segmentationModel.startsWith('file:')) {
-        const label = segmentationModel.replace(/^file:/, '') || 'Custom Model';
-        let option = null;
-        for (const opt of segmentationModelSelect.options) {
-          if (opt.value === segmentationModel) {
-            option = opt;
-            break;
-          }
-        }
-        if (!option) {
-          option = document.createElement('option');
-          option.value = segmentationModel;
-          option.textContent = label;
-          segmentationModelSelect.insertBefore(option, segmentationModelSelect.lastElementChild);
-        }
-      }
-      segmentationModelSelect.value = segmentationModel || DEFAULT_SEGMENTATION_MODEL;
-      refreshDropdown('segmentationModel');
-    }
-    if (!Number.isFinite(currentLabel) || currentLabel <= 0) {
-      currentLabel = 1;
-    }
-    updateColorModeLabel();
-    updateMaskLabel();
-    updateMaskVisibilityLabel();
-    if (typeof saved.segMode === "string") {
-      segMode = saved.segMode;
-    }
-    setSegMode(segMode, { silent: true });
-    maybeApplySavedAffinityGraph();
-    updateMaskStyleControls();
-    updateToolInfo();
-    updateBrushControls();
-    if (flowOverlayToggle) flowOverlayToggle.checked = showFlowOverlay;
-    if (distanceOverlayToggle) distanceOverlayToggle.checked = showDistanceOverlay;
-    if (pointsOverlayToggle) pointsOverlayToggle.checked = showPointsOverlay;
-    if (autoNColorToggle) autoNColorToggle.checked = nColorActive;
-    if (labelColormapSelect) {
-      labelColormapSelect.value = labelColormap || 'sinebow';
-      refreshDropdown('labelColormap');
-    }
-    if (imageCmapSelect) {
-      imageCmapSelect.value = imageColormap || 'gray';
-      refreshDropdown('imageCmapSelect');
-    }
-    updateImageCmapPanelUI();
-    updateImageCmapTexture();
-    syncHdrImageLayer();   // (the restored colormap on the image layer too)
-    if (labelShuffleToggle) labelShuffleToggle.checked = labelShuffle;
-    if (labelShuffleSeedInput) labelShuffleSeedInput.value = String(labelShuffleSeed);
-    if (ncolorHueOffsetSlider) {
-      ncolorHueOffsetSlider.value = Math.round(nColorHueOffset * 100);
-      // The cmapHueOffset slider uses a custom CSS fill track driven by
-      // refreshSlider — setting .value alone moves the native thumb but
-      // leaves the filled portion at its old width (default: leftmost).
-      refreshSlider('cmapHueOffset');
-    }
-    updateLabelShuffleControls();
-    // Invalidate shuffle permutation cache since seed may have changed
-    shufflePermutation = null;
-    // Force palette rebuild to match restored shuffle settings
-    markPaletteDirty();
-    clearColorCaches();
-    renderNColorSwatches();
-    updateNColorPanel();
-    updateInstanceColormapPreview();
-    if (isWebglPipelineActive()) {
-      markMaskTextureFullDirty();
-      markOutlineTextureFullDirty();
-    } else {
-      redrawMaskCanvas();
-    }
-    updateToolButtons();
-    markAffinityGeometryDirty();
-  } finally {
-    ViewerState.setRestoringState(false);
   }
+  if (typeof saved.clusterEnabled === 'boolean') {
+    setClusterEnabled(saved.clusterEnabled, { silent: true });
+  }
+  if (typeof saved.affinitySegEnabled === 'boolean') {
+    setAffinitySegEnabled(saved.affinitySegEnabled, { silent: true });
+  }
+  if (typeof saved.showFlowOverlay === 'boolean') {
+    showFlowOverlay = saved.showFlowOverlay;
+    if (flowOverlayToggle) flowOverlayToggle.checked = showFlowOverlay;
+  }
+  if (typeof saved.showDistanceOverlay === 'boolean') {
+    showDistanceOverlay = saved.showDistanceOverlay;
+    if (distanceOverlayToggle) distanceOverlayToggle.checked = showDistanceOverlay;
+  }
+  if (typeof saved.showPointsOverlay === 'boolean') {
+    showPointsOverlay = saved.showPointsOverlay;
+    if (pointsOverlayToggle) pointsOverlayToggle.checked = showPointsOverlay;
+  }
+  if (saved.affinityGraph && saved.affinityGraph.encoded) {
+    savedAffinityGraphPayload = saved.affinityGraph;
+  }
+  if (typeof saved.showVectorOverlay === 'boolean') {
+    vectorOverlayPreferred = saved.showVectorOverlay;
+    showVectorOverlay = affinitySegEnabled ? vectorOverlayPreferred : false;
+    if (vectorOverlayToggle) vectorOverlayToggle.checked = vectorOverlayPreferred;
+  }
+  if (!affinitySegEnabled) {
+    showVectorOverlay = false;
+    if (vectorOverlayToggle) vectorOverlayToggle.checked = vectorOverlayPreferred;
+  }
+  if (saved.pointsPayload) {
+    applyPointsPayload(saved.pointsPayload);
+  }
+  if (typeof saved.showAffinityGraph === 'boolean') {
+    showAffinityGraph = saved.showAffinityGraph;
+    if (affinityGraphToggle) {
+      affinityGraphToggle.checked = showAffinityGraph;
+    }
+    if (!showAffinityGraph && !showPointsOverlay) {
+      clearWebglOverlaySurface();
+    } else {
+      updateOverlayVisibility();
+    }
+  }
+  if (saved.nColorActive) {
+    nColorActive = true;
+    nColorValues = null;
+  } else if (typeof saved.nColorActive === 'boolean') {
+    nColorActive = false;
+    nColorValues = null;
+  } else {
+    nColorActive = true;
+    nColorValues = null;
+  }
+  if (saved.nColorInstanceMask) {
+    const restored = uint32FromBase64(saved.nColorInstanceMask, expectedLength);
+    if (restored.length === expectedLength) {
+      nColorInstanceMask = new Uint32Array(restored);
+    }
+  }
+  if (Number.isFinite(saved.nColorHueOffset)) {
+    nColorHueOffset = saved.nColorHueOffset;
+  }
+  if (typeof saved.nColorColormap === 'string') {
+    nColorColormap = saved.nColorColormap;
+  }
+  if (Array.isArray(saved.nColorPaletteColors)) {
+    setNColorPaletteColors(saved.nColorPaletteColors, { render: false, schedule: false });
+  }
+  if (typeof saved.labelColormap === 'string') {
+    labelColormap = saved.labelColormap;
+  }
+  if (typeof saved.imageColormap === 'string') {
+    const validCmaps = IMAGE_COLORMAPS.map(c => c.value);
+    if (validCmaps.includes(saved.imageColormap)) {
+      imageColormap = saved.imageColormap;
+      imageCmapLutDirty = true;
+    }
+  }
+  if (typeof saved.labelShuffle === 'boolean') {
+    labelShuffle = saved.labelShuffle;
+  }
+  if (Number.isFinite(saved.labelShuffleSeed)) {
+    labelShuffleSeed = saved.labelShuffleSeed | 0;
+  }
+  if (Number.isFinite(saved.currentMaxLabel) && saved.currentMaxLabel > 0) {
+    currentMaxLabel = saved.currentMaxLabel | 0;
+  }
+  if (segmentationModelSelect) {
+    if (segmentationModel && segmentationModel.startsWith('file:')) {
+      const label = segmentationModel.replace(/^file:/, '') || 'Custom Model';
+      let option = null;
+      for (const opt of segmentationModelSelect.options) {
+        if (opt.value === segmentationModel) {
+          option = opt;
+          break;
+        }
+      }
+      if (!option) {
+        option = document.createElement('option');
+        option.value = segmentationModel;
+        option.textContent = label;
+        segmentationModelSelect.insertBefore(option, segmentationModelSelect.lastElementChild);
+      }
+    }
+    segmentationModelSelect.value = segmentationModel || DEFAULT_SEGMENTATION_MODEL;
+    refreshDropdown('segmentationModel');
+  }
+  if (!Number.isFinite(currentLabel) || currentLabel <= 0) {
+    currentLabel = 1;
+  }
+  updateColorModeLabel();
+  updateMaskLabel();
+  updateMaskVisibilityLabel();
+  if (typeof saved.segMode === "string") {
+    segMode = saved.segMode;
+  }
+  setSegMode(segMode, { silent: true });
+  maybeApplySavedAffinityGraph();
+  updateMaskStyleControls();
+  updateToolInfo();
+  updateBrushControls();
+  if (flowOverlayToggle) flowOverlayToggle.checked = showFlowOverlay;
+  if (distanceOverlayToggle) distanceOverlayToggle.checked = showDistanceOverlay;
+  if (pointsOverlayToggle) pointsOverlayToggle.checked = showPointsOverlay;
+  if (autoNColorToggle) autoNColorToggle.checked = nColorActive;
+  if (labelColormapSelect) {
+    labelColormapSelect.value = labelColormap || 'sinebow';
+    refreshDropdown('labelColormap');
+  }
+  if (imageCmapSelect) {
+    imageCmapSelect.value = imageColormap || 'gray';
+    refreshDropdown('imageCmapSelect');
+  }
+  updateImageCmapPanelUI();
+  updateImageCmapTexture();
+  syncHdrImageLayer();   // (the restored colormap on the image layer too)
+  if (labelShuffleToggle) labelShuffleToggle.checked = labelShuffle;
+  if (labelShuffleSeedInput) labelShuffleSeedInput.value = String(labelShuffleSeed);
+  if (ncolorHueOffsetSlider) {
+    ncolorHueOffsetSlider.value = Math.round(nColorHueOffset * 100);
+    // The cmapHueOffset slider uses a custom CSS fill track driven by
+    // refreshSlider — setting .value alone moves the native thumb but
+    // leaves the filled portion at its old width (default: leftmost).
+    refreshSlider('cmapHueOffset');
+  }
+  updateLabelShuffleControls();
+  // Invalidate shuffle permutation cache since seed may have changed
+  shufflePermutation = null;
+  // Force palette rebuild to match restored shuffle settings
+  markPaletteDirty();
+  clearColorCaches();
+  renderNColorSwatches();
+  updateNColorPanel();
+  updateInstanceColormapPreview();
+  if (isWebglPipelineActive()) {
+    markMaskTextureFullDirty();
+    markOutlineTextureFullDirty();
+  } else {
+    redrawMaskCanvas();
+  }
+  updateToolButtons();
+  markAffinityGeometryDirty();
   // Apply saved affinity graph if not already applied (e.g., when not in affinity seg mode)
   if (savedAffinityGraphPayload && savedAffinityGraphPayload.encoded && affinityGraphSource === 'none') {
     applyAffinityGraphPayload(savedAffinityGraphPayload);
@@ -4788,8 +4787,6 @@ function restoreViewerState(saved) {
   applyMaskRedrawImmediate();
   draw();
   scheduleAffinityRebuildIfStale('restore');
-  ViewerState.resetSaveState();
-  stateDebugLog('restore reset sequences');
   updateImageInfo();
 }
 
@@ -11128,7 +11125,11 @@ function initialize() {
   viewStateRestored = false;
   const img = new Image();
   const rawPromise = fetchRawU16(imageDataUrl);     // the same image at 16-bit, in parallel with the PNG
+  const opening = ViewerState.openImage({
+    name: currentImageName, width: imgWidth, height: imgHeight, localKey: localStateKey, ...savedState,
+  });
   img.onload = async () => {
+    if (!opening.isCurrent()) return;               // another image was opened meanwhile
     const _decodeT = typeof performance !== 'undefined' ? performance.now() : 0;
     log('image loaded: ' + imgWidth + 'x' + imgHeight);
     offCtx.drawImage(img, 0, 0);
@@ -11136,7 +11137,11 @@ function initialize() {
       initializeWebglPipelineResources(img);
     }
     originalImageData = offCtx.getImageData(0, 0, imgWidth, imgHeight);
-    setSourceRaw(await rawPromise);
+    const raw = await rawPromise;
+    const saved = await opening.saved;
+    if (!opening.isCurrent()) return;
+    savedViewerState = saved;
+    setSourceRaw(raw);
     hdrSetImage();                                  // HDR image layer
     computeHistogram();
     // The window is set ONCE (from the clip slider's percentiles; of the whole
@@ -11164,6 +11169,7 @@ function initialize() {
         restored = true;
       } catch (err) {
         console.warn('Failed to restore viewer state', err);
+        opening.unreadable(err);
       }
     }
     if (!restored) {
@@ -11181,8 +11187,10 @@ function initialize() {
     }
     // a 2D image with a *_masks file beside it opens with those labels, unless
     // its saved state brought labels of its own (edits made earlier win)
-    if (CONFIG.hasSidecarMask && !CONFIG.isVolume && !maskHasNonZero) {
-      loadSidecarMask();
+    if (hasSidecarMask && !(saved && saved.mask)) {
+      loadSidecarMask(opening).then(opening.ready);
+    } else {
+      opening.ready();
     }
     resizeCanvas();
     updateBrushControls();
@@ -11255,7 +11263,8 @@ function reinitializeForNewImage(config) {
     ?? config.ncolorMask
     ?? false,
   );
-  savedViewerState = config.savedViewerState || ViewerState.loadLocalViewerState(localStateKey);
+  savedState = config.savedState || null;
+  hasSidecarMask = Boolean(config.hasSidecarMask);
 
   // 2. Resize offscreen + mask canvases
   const px = imgWidth * imgHeight;
@@ -11412,38 +11421,6 @@ if (sidebarEl) {
       const skip = Boolean(evt.metaKey || evt.ctrlKey);
       promptClearMasks({ skipConfirm: skip });
     }
-  });
-}
-if (clearCacheButton) {
-  clearCacheButton.addEventListener('click', async () => {
-    if (!confirm('Clear cached viewer state and reload?')) {
-      return;
-    }
-    try {
-      if (typeof window !== 'undefined' && window.localStorage) {
-        const storageKeys = Object.keys(window.localStorage);
-        storageKeys
-          .filter((key) => key.startsWith('VIEWER') || key.startsWith('__viewer') || key.includes('viewer'))
-          .forEach((key) => {
-            try {
-              window.localStorage.removeItem(key);
-            } catch (_) {
-              /* ignore */
-            }
-          });
-      }
-    } catch (_) {
-      // ignore storage access errors
-    }
-    try {
-      const response = await fetch('/api/clear_cache', { method: 'POST', keepalive: true });
-      if (!response.ok) {
-        console.warn('clear_cache request failed', response.status);
-      }
-    } catch (_) {
-      // ignore network errors
-    }
-    window.location.reload();
   });
 }
 if (toolStopButtons.length) {
@@ -12617,39 +12594,24 @@ if (typeof window !== 'undefined') {
 // no incremental rebuild method; geometry rebuilds in ensureWebglGeometry
 
 async function clearCacheAndReload() {
-  const confirmed = await showConfirmDialog('Clear cached viewer state and reload?', { confirmText: 'Clear', cancelText: 'Cancel' });
+  const what = savedState ? 'saved edits and settings' : 'saved settings';
+  const confirmed = await showConfirmDialog(
+    `Delete the ${what} of ${currentImageName}? This cannot be undone.`,
+    { confirmText: 'Delete', cancelText: 'Cancel' },
+  );
   if (!confirmed) {
     return;
   }
   try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      const storageKeys = Object.keys(window.localStorage);
-      storageKeys
-        .filter((key) => key.startsWith('VIEWER') || key.startsWith('__viewer') || key.includes('viewer'))
-        .forEach((key) => {
-          try {
-            window.localStorage.removeItem(key);
-          } catch (_) {
-            /* ignore */
-          }
-        });
-    }
-  } catch (_) {
-    // ignore storage access errors
-  }
-  try {
-    await fetch('/api/clear_state', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ sessionId }),
+    await ViewerState.clearSaved();
+  } catch (err) {
+    ViewerNotice.show('not-cleared', `The ${what} of ${currentImageName} could not be deleted (${err.message}).`, {
+      actions: [{ label: 'Dismiss', onClick: () => ViewerNotice.hide('not-cleared') }],
     });
-  } catch (_) {
-    // ignore errors
+    return;
   }
   window.location.reload();
 }
-
-// Clear cache button removed; now available via context menu
 
 // Build the segmentation panel from the active plugin's WidgetSpec list.
 // If no plugin is registered, no panel is inserted into the DOM.

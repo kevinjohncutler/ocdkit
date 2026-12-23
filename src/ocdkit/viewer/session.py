@@ -1,7 +1,7 @@
 """Per-browser session state for the ocdkit viewer.
 
-Tracks the current image, working directory, file list, and per-file saved
-viewer state across navigations within one session.
+Tracks the current image, working directory, and file list of each browser. The
+edits on 2D images are in :mod:`.state_store`.
 
 Sessions are evicted via a combination of LRU cap and TTL, so a long-running
 server cannot grow memory unboundedly as new browsers connect (issue #2).
@@ -25,17 +25,8 @@ from typing import Any, Optional
 
 # Eviction limits — overridable via env vars in deployment.
 import os as _os
-import tempfile as _tempfile
 SESSION_MAX_COUNT = int(_os.environ.get("OCDKIT_VIEWER_MAX_SESSIONS", "100"))
 SESSION_TTL_SECONDS = float(_os.environ.get("OCDKIT_VIEWER_SESSION_TTL", "3600"))
-# On-disk record of each session's opened image path, so a server restart or dev
-# ``--reload`` (which wipes the in-memory sessions) still restores the image a
-# returning browser — same session cookie — had open, instead of reverting to the
-# preload default. Just maps session_id -> path; the image is re-read on restore.
-_SESSION_STORE_PATH = Path(
-    _os.environ.get("OCDKIT_VIEWER_SESSION_STORE")
-    or (Path(_tempfile.gettempdir()) / "ocdkit_viewer_sessions.json")
-)
 
 import numpy as np
 from imageio import v2 as imageio
@@ -47,6 +38,7 @@ from .sample_image import (
     get_preload_image_path,
     load_image_uint8,
 )
+from .state_store import STATE_STORE, NewFile, state_dir
 
 SUPPORTED_IMAGE_EXTS = {
     ".png",
@@ -75,8 +67,13 @@ def _to_u16(arr) -> tuple:
     return np.clip(np.rint(u), 0, 65535).astype(np.uint16), (lo, hi)
 
 
-def _session_path_key(path: Optional[Path]) -> str:
-    return str(path.resolve()) if path else "__sample__"
+def _session_store_path() -> Path:
+    """On-disk record of each session's opened image path, so a server restart or dev
+    ``--reload`` (which wipes the in-memory sessions) still restores the image a
+    returning browser (same session cookie) had open, instead of reverting to the
+    preload default. Just maps session_id -> path; the image is re-read on restore."""
+    override = os.environ.get("OCDKIT_VIEWER_SESSION_STORE")
+    return Path(override) if override else state_dir() / "sessions.json"
 
 
 def _encode_array(arr: np.ndarray, *, level: int = 1) -> dict[str, Any]:
@@ -109,7 +106,6 @@ class SessionState:
     current_path: Optional[Path]
     directory: Optional[Path]
     files: list[Path] = field(default_factory=list)
-    saved_states: dict[str, Any] = field(default_factory=dict)
     current_image: Optional[np.ndarray] = None
     image_is_rgb: bool = False
     current_volume: Optional[np.ndarray] = None  # (Z, Y, X) uint8 when a 3D stack is loaded
@@ -132,8 +128,11 @@ class SessionState:
     encoded_image_mime: str = "image/png"
     last_seen: float = 0.0  # unix time of most recent access (for TTL eviction)
 
-    def path_key(self, path: Optional[Path] = None) -> str:
-        return _session_path_key(path if path is not None else self.current_path)
+    def edits_key(self) -> str:
+        """Where the edits on the current image are saved. The sample image has no path:
+        every session has its own edits on it."""
+        path = self.current_path
+        return STATE_STORE.key(str(path.resolve()) if path else f"sample image of {self.session_id}")
 
 
 class SessionManager:
@@ -154,6 +153,7 @@ class SessionManager:
         # OrderedDict preserves insertion order → cheap LRU bump via move_to_end
         self._sessions: "OrderedDict[str, SessionState]" = OrderedDict()
         self._lock = threading.Lock()
+        self._store_lock = threading.Lock()
         self._max_count = max_count
         self._ttl_seconds = ttl_seconds
 
@@ -238,42 +238,39 @@ class SessionManager:
 
     def get_or_create(self, session_id: Optional[str]) -> SessionState:
         with self._lock:
-            self._evict_unlocked()
-            if session_id and session_id in self._sessions:
-                state = self._sessions[session_id]
-                self._touch_unlocked(state)
-                return state
-            # Not in memory — try the on-disk store (survives a restart / --reload)
+            state = self._sessions.get(session_id)
+            # Not in memory: try the on-disk store (survives a restart / --reload)
             # so a returning browser keeps its opened image instead of reverting.
-            if session_id:
-                restored = self._restore_from_store_unlocked(session_id)
-                if restored is not None:
-                    self._evict_unlocked()
-                    return restored
-            state = self._create_session_unlocked()
-            self._evict_unlocked()  # respect cap if creation pushed us over
+            if state is None and session_id:
+                state = self._restore_from_store_unlocked(session_id)
+            if state is None:
+                state = self._create_session_unlocked()
+            # Evict last: a browser that returns after a long time keeps its own session.
+            self._touch_unlocked(state)
+            self._evict_unlocked()
             return state
 
     # -- on-disk opened-image store (restart/reload survival) ---------------
 
     def _store_load(self) -> dict:
         try:
-            return json.loads(_SESSION_STORE_PATH.read_text())
+            return json.loads(_session_store_path().read_text(encoding="utf-8"))
         except Exception:
             return {}
 
     def _store_save(self, session_id: str, path: Optional[Path]) -> None:
-        try:
+        with self._store_lock:
             data = self._store_load()
-            if path is None:
-                data.pop(session_id, None)
-            else:
+            data.pop(session_id, None)
+            if path is not None:
                 data[session_id] = {"path": str(path)}
-            if len(data) > 200:                       # keep the store bounded
-                data = dict(list(data.items())[-200:])
-            _SESSION_STORE_PATH.write_text(json.dumps(data))
-        except Exception:
-            pass
+            data = dict(list(data.items())[-200:])    # keep the store bounded
+            try:
+                with NewFile(_session_store_path()) as new:
+                    new.write(json.dumps(data).encode("utf-8"))
+                    new.put_in_place()
+            except OSError:
+                pass
 
     def _restore_from_store_unlocked(self, session_id: str) -> Optional[SessionState]:
         entry = self._store_load().get(session_id)
@@ -305,12 +302,6 @@ class SessionManager:
             state = self._sessions[session_id]
             self._touch_unlocked(state)
             return state
-
-    def clear_saved_states(self, state: SessionState) -> None:
-        with self._lock:
-            existing = self._sessions.get(state.session_id)
-            if existing:
-                existing.saved_states.clear()
 
     def _load_image_from_path(self, path: Path) -> tuple[np.ndarray, bool, bool, Optional[tuple]]:
         """Read an image or volume. Returns ``(array, is_rgb, is_volume, source)``:
@@ -550,18 +541,13 @@ class SessionManager:
             # when the image opens without labels of its own
             config["hasSidecarMask"] = (state.current_path is not None
                                         and self._auto_mask_path(state.current_path) is not None)
+            # the edits made here before: the page fetches them (GET /api/state/{key})
+            key = state.edits_key()
+            config["savedState"] = {"key": key, "exists": STATE_STORE.exists(key)}
         if embed_image:
             config["imageDataUrl"] = state.encoded_image
         else:
             config["imageUrl"] = f"/api/image/{state.session_id}?t={int(time.time() * 1000)}"
-        saved_state = state.saved_states.get(state.path_key())
-        if saved_state:
-            try:
-                sanitized = json.loads(json.dumps(saved_state))
-            except Exception:
-                sanitized = saved_state
-            config["savedViewerState"] = sanitized
-            state.saved_states[state.path_key()] = sanitized
         return config
 
     def encode_slice_png(self, state: SessionState, z: int, axis: int = 0) -> Optional[bytes]:
@@ -1344,18 +1330,6 @@ class SessionManager:
         if target < 0 or target >= len(state.files):
             return None
         return state.files[target]
-
-    def save_viewer_state(
-        self,
-        state: SessionState,
-        image_path: Optional[Path],
-        viewer_state: dict[str, Any],
-    ) -> None:
-        key = _session_path_key(image_path if image_path is not None else state.current_path)
-        try:
-            state.saved_states[key] = json.loads(json.dumps(viewer_state))
-        except Exception:
-            state.saved_states[key] = viewer_state
 
 
 SESSION_MANAGER = SessionManager()

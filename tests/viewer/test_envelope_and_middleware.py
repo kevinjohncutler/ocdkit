@@ -59,8 +59,7 @@ def test_unknown_plugin_uses_standard_envelope(client):
 
 def test_unknown_session_uses_standard_envelope(client):
     """Posting with an unknown sessionId yields the unified 404 envelope."""
-    r = client.post("/api/save_state",
-                    json={"sessionId": "bogus", "viewerState": {}})
+    r = client.post("/api/open_image", json={"sessionId": "bogus", "path": "a.png"})
     assert r.status_code == 404
     body = r.json()
     assert body["ok"] is False

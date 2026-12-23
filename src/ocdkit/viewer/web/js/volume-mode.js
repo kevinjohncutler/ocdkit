@@ -621,7 +621,7 @@
           imageName: (cfg.imageName || "volume") + " [" + AXES[a] + "]",
           isVolume: true, hasVolumeMask: hasMask, volumeDepth: dep,
           volumeShape: vshape, currentSlice: slice, sessionId: cfg.sessionId,
-          savedViewerState: null, directoryEntries: [], directoryIndex: null,
+          directoryEntries: [], directoryIndex: null,
           hasPrev: false, hasNext: false,
         });
         // mask reloads via __onViewerImageReady once the new image is decoded

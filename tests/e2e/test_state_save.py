@@ -1,5 +1,6 @@
-"""Hand edits on a 2D image are kept, in a real browser with real strokes:
-over a switch to another image, and when the server refuses a save."""
+"""Hand edits on a 2D image are kept, in a real browser with real strokes: over a
+switch to another image, a reload, and a restart of the server, when a save is
+refused, and when two windows show the same image."""
 
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ import pytest
 
 from ocdkit.viewer.exceptions import APIError
 from ocdkit.viewer.session import SESSION_MANAGER
+from ocdkit.viewer.state_store import STATE_STORE
 
 NOTICE = "[data-notice='unsaved-edits']"
 
@@ -26,8 +28,8 @@ def _open(page, path):
 
 def _wait_for_image(page, name):
     page.wait_for_function(
-        "(name) => currentImageName === name && !ViewerState.isRestoringState()", arg=name, timeout=20000)
-    page.wait_for_timeout(700)
+        "(name) => currentImageName === name && ViewerState.isReady()", arg=name, timeout=20000)
+    page.wait_for_timeout(300)  # the view fits itself to the image
 
 
 def _stroke(page, dy=0):
@@ -46,6 +48,23 @@ def _painted(page):
 
 def _wait_until_saved(page):
     page.wait_for_function("() => !ViewerState.isStateDirty()", timeout=20000)
+
+
+def _reload(page, name):
+    page.reload()
+    _wait_for_image(page, name)
+
+
+def _checksum(page):
+    """Of the labels on the page, and of the cell labels behind their colors."""
+    return page.evaluate("""async () => {
+      const sums = [];
+      for (const labels of [maskValues, nColorInstanceMask || new Uint32Array(0)]) {
+        const digest = await crypto.subtle.digest('SHA-256', labels);
+        sums.push(new Uint8Array(digest).join());
+      }
+      return sums;
+    }""")
 
 
 def test_a_stroke_made_just_before_the_next_image_is_kept(page, tmp_path):
@@ -67,14 +86,14 @@ def test_a_stroke_made_just_before_the_next_image_is_kept(page, tmp_path):
 def refusing(monkeypatch):
     """A server that takes no save until ``refusing.clear()``."""
     reasons = ["the disk is full"]
-    save = SESSION_MANAGER.save_viewer_state
+    save = STATE_STORE.save
 
-    def save_or_refuse(*args):
+    async def save_or_refuse(*args):
         if reasons:
             raise APIError(reasons[0])
-        return save(*args)
+        return await save(*args)
 
-    monkeypatch.setattr(SESSION_MANAGER, "save_viewer_state", save_or_refuse)
+    monkeypatch.setattr(STATE_STORE, "save", save_or_refuse)
     return reasons
 
 
@@ -111,3 +130,118 @@ def test_the_user_can_leave_unsaved_edits_behind(page, tmp_path, refusing):
     notice.get_by_role("button", name="Leave anyway").click()
     _wait_for_image(page, "b.png")
     assert notice.count() == 0
+
+
+def test_five_strokes_on_a_large_image_survive_a_reload(page, tmp_path):
+    _images(tmp_path, 2048, names=("a",))
+    _open(page, tmp_path / "a.png")
+    for n in range(5):
+        _stroke(page, 50 * n - 100)
+    painted, checksum = _painted(page), _checksum(page)
+    _wait_until_saved(page)
+    _reload(page, "a.png")
+    assert _painted(page) == painted > 0
+    assert _checksum(page) == checksum
+
+
+def test_a_stroke_survives_a_restart_of_the_server(page, tmp_path):
+    _images(tmp_path, 600, names=("a",))
+    _open(page, tmp_path / "a.png")
+    _stroke(page)
+    _wait_until_saved(page)
+    checksum = _checksum(page)
+    SESSION_MANAGER._sessions.clear()   # all that the server has in memory
+    _stroke(page, 120)                  # the open page can still save
+    _wait_until_saved(page)
+    assert _checksum(page) != checksum
+    checksum = _checksum(page)
+    _reload(page, "a.png")
+    assert _checksum(page) == checksum
+
+
+def test_two_windows_on_one_image(page, tmp_path):
+    _images(tmp_path, 600, names=("a",))
+    _open(page, tmp_path / "a.png")
+    other = page.context.new_page()
+    other.goto(page.url)
+    _wait_for_image(other, "a.png")
+    _stroke(page)
+    _wait_until_saved(page)
+
+    _stroke(other, 120)
+    notice = other.locator(NOTICE)
+    notice.wait_for(timeout=10000)
+    assert "Your edits to a.png are not saved (another window has saved other edits)." in notice.inner_text()
+    mine = _checksum(other)
+    notice.get_by_role("button", name="Keep mine").click()
+    notice.wait_for(state="detached", timeout=10000)
+
+    _stroke(page, -120)
+    notice = page.locator(NOTICE)
+    notice.wait_for(timeout=10000)
+    notice.get_by_role("button", name="Reload").click()
+    notice.wait_for(state="detached", timeout=10000)
+    _wait_for_image(page, "a.png")
+    assert _checksum(page) == mine
+    _stroke(page, -120)
+    _wait_until_saved(page)
+
+
+def test_labels_that_an_earlier_version_kept_in_the_browser_load_once(page, tmp_path):
+    _images(tmp_path, 64, names=("a", "b"))
+    path = str(tmp_path / "a.png")
+    page.evaluate("""(path) => {
+      const labels = Uint32Array.from({ length: 64 * 64 }, (_, i) => (i < 640 ? 3 : 0));
+      const mask = ViewerState.base64FromUint8(new Uint8Array(labels.buffer));
+      localStorage.setItem('VIEWER_STATE:' + path, JSON.stringify({
+        width: 64, height: 64, mask, maskHasNonZero: true, undoStack: [], redoStack: [],
+        nColorActive: false, brushDiameter: 9, timestamp: 1,
+      }));
+    }""", path)
+    _open(page, tmp_path / "a.png")
+    assert _painted(page) == 640
+    assert page.evaluate("() => brushDiameter") == 9
+    _wait_until_saved(page)
+    local = page.evaluate("(path) => JSON.parse(localStorage.getItem('VIEWER_STATE:' + path))", path)
+    assert "mask" not in local and local["brushDiameter"] == 9
+    page.evaluate("() => localStorage.clear()")
+    _reload(page, "a.png")
+    assert _painted(page) == 640
+    assert page.evaluate("() => brushDiameter") == 9
+
+
+def test_the_labels_of_a_mask_file_give_way_to_edits_only(page, tmp_path):
+    _images(tmp_path, 64, names=("a", "b"))
+    mask = np.zeros((64, 64), np.uint8)
+    mask[:10] = 3
+    imageio.imwrite(tmp_path / "a_masks.png", mask)
+    _open(page, tmp_path / "a.png")
+    page.wait_for_function("() => maskValues.some((v) => v)", timeout=10000)
+    assert _painted(page) == 640
+    assert page.evaluate("() => ViewerState.isStateDirty()") is False
+
+    mask[:20] = 3    # another program writes the file again
+    imageio.imwrite(tmp_path / "a_masks.png", mask)
+    _reload(page, "a.png")
+    assert _painted(page) == 1280
+    page.evaluate("() => performClearMasks()")
+    _wait_until_saved(page)
+    _reload(page, "a.png")
+    assert _painted(page) == 0
+
+
+def test_clear_cache_deletes_the_edits_of_this_image_only(page, tmp_path):
+    _images(tmp_path, 600)
+    for name in ("b.png", "a.png"):
+        _open(page, tmp_path / name)
+        _stroke(page)
+        _wait_until_saved(page)
+    page.locator("#leftPanel").click(button="right", position={"x": 6, "y": 6})
+    page.get_by_text("Clear Cache & Reload").click()
+    assert "Delete the saved edits and settings of a.png?" in page.locator(".omni-confirm").inner_text()
+    with page.expect_navigation():
+        page.get_by_role("button", name="Delete").click()
+    _wait_for_image(page, "a.png")
+    assert _painted(page) == 0
+    _open(page, tmp_path / "b.png")
+    assert _painted(page) > 0

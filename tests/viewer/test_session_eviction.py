@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import json
+import os
+import stat
 import time
 
+import imageio.v2 as imageio
+import numpy as np
 import pytest
 
 from ocdkit.viewer.session import SessionManager
@@ -66,3 +71,27 @@ def test_eviction_does_not_lose_active_session_in_get_or_create():
         mgr.get_or_create(a.session_id)
         mgr.get_or_create(None)
     assert mgr.get(a.session_id) is a
+
+
+def test_a_browser_that_returns_after_the_ttl_keeps_its_own_session():
+    mgr = SessionManager(max_count=100, ttl_seconds=60)
+    a, b = mgr.get_or_create(None), mgr.get_or_create(None)
+    a.last_seen -= 3700
+    b.last_seen -= 3700
+    assert mgr.get_or_create(a.session_id) is a
+    assert mgr.session_count() == 1  # b went as before
+
+
+def test_the_opened_images_are_kept_in_a_private_file(tmp_path, monkeypatch):
+    monkeypatch.setenv("OCDKIT_VIEWER_STATE_DIR", str(tmp_path / "state"))
+    image = tmp_path / "cells \u00e9.png"
+    imageio.imwrite(image, np.arange(64, dtype=np.uint8).reshape(8, 8))
+    mgr = SessionManager()
+    a = mgr.get_or_create(None)
+    mgr.set_image(a, image)
+    (file,) = (tmp_path / "state").iterdir()
+    assert json.loads(file.read_text(encoding="utf-8")) == {a.session_id: {"path": str(image)}}
+    if os.name != "nt":
+        assert stat.S_IMODE(file.stat().st_mode) == 0o600
+        assert stat.S_IMODE(file.parent.stat().st_mode) == 0o700
+    assert SessionManager().get_or_create(a.session_id).current_path == image  # after a restart

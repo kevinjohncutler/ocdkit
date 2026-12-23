@@ -1,5 +1,5 @@
 /**
- * ViewerState — State persistence, binary encoding helpers, and debug logging.
+ * ViewerState: what is saved for each image, binary encoding helpers, and debug logging.
  *
  * Exports to window.ViewerState following the existing IIFE + classic script pattern.
  * No ES modules — PyWebView breaks with type="module".
@@ -150,89 +150,116 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Local state loading
+  // The image on screen and what is saved for it
   // ---------------------------------------------------------------------------
-
-  function loadLocalViewerState(localStateKey) {
-    if (typeof window === 'undefined' || !window.localStorage) {
-      return null;
-    }
-    try {
-      var raw = window.localStorage.getItem(localStateKey);
-      if (!raw) {
-        return null;
-      }
-      var parsed = JSON.parse(raw);
-      if (!parsed || typeof parsed !== 'object') {
-        return null;
-      }
-      delete parsed.imageVisible;
-      delete parsed.maskVisible;
-      return parsed;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  // ---------------------------------------------------------------------------
-  // Saving
-  // ---------------------------------------------------------------------------
+  //
+  // The labels, with the steps to undo, are on the server, under a key from the page config.
+  // Their revision tells which save this page has started from, so that it never replaces
+  // edits of another window. The settings (view, sliders, and tools) are in localStorage.
 
   var SAVE_DELAY_MS = 600;       // after the last change
   var RETRY_DELAY_MS = 5000;     // doubled after every further failure
   var MAX_RETRY_DELAY_MS = 60000;
-  var UNSAVED = 'unsaved-edits';  // the notice
+  var UNSAVED = 'unsaved-edits';        // notices
+  var UNREADABLE = 'unreadable-edits';
+  var PAGE = Math.random().toString(36).slice(2, 14);  // tells this page from other windows
 
+  var _image = { ready: false };   // see openImage()
   var _saveTimer = null;
   var _saves = Promise.resolve();  // one request at a time
   var _changes = 0;                // changes made so far
   var _savedChanges = 0;           // how many of them the server has
   var _failures = 0;               // saves that failed since the last good one
   var _leave = null;               // leaves the image, while the user is asked about that
-  var _isRestoringState = false;
 
   // Callbacks supplied via init()
-  var _collectViewerState = null;
-  var _getLocalStateKey = null;
-  var _getSessionId = null;
-  var _getCurrentImagePath = null;
-  var _getImageName = null;
+  var _collectState = null;
+  var _reopenImage = null;
 
-  function getStateDirtySeq() {
-    return _changes;
+  // Another image is shown: { name, width, height, localKey }, and { key, exists } if its
+  // labels can be saved. `saved` resolves to its saved state or null. Nothing is saved
+  // until ready() is called, because the labels on the page are still others.
+  function openImage(image) {
+    clearTimeout(_saveTimer);
+    _image = image;
+    image.ready = false;
+    settle(_changes);
+    return {
+      saved: loadSaved(image),
+      isCurrent: function () { return image === _image; },
+      unreadable: function (err) { showUnreadable(image, err); },
+      ready: function () {
+        image.ready = true;
+        if (image.onlyInBrowser && image === _image) scheduleStateSave();
+      },
+    };
+  }
+
+  async function loadSaved(image) {
+    image.revision = 0;
+    const local = loadLocalViewerState(image.localKey);
+    if (image.exists) {
+      try {
+        const response = await request(`/api/state/${image.key}`);
+        const { settings, labels } = await response.json();
+        if (!fits(labels, image)) {
+          throw new Error(`they are for an image of ${labels.width} x ${labels.height} pixels`);
+        }
+        image.revision = Number(response.headers.get('X-Revision'));
+        return { ...(local && local.timestamp >= settings.timestamp ? local : settings), ...labels };
+      } catch (err) {
+        if (err.status !== 404) showUnreadable(image, err);
+      }
+    }
+    if (local && local.mask) {
+      // Earlier versions kept the labels of small images here, and nowhere else.
+      if (image.key && fits(local, image)) image.onlyInBrowser = true;
+      else delete local.mask;
+    }
+    return local;
+  }
+
+  function fits(labels, image) {
+    return labels.width === image.width && labels.height === image.height;
+  }
+
+  function loadLocalViewerState(localKey) {
+    try {
+      const parsed = JSON.parse(global.localStorage.getItem(localKey));
+      return parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  // The page goes on without the saved edits. With revision 0, a save from here cannot
+  // replace them unasked.
+  function showUnreadable(image, err) {
+    image.revision = 0;
+    if (image !== _image) return;
+    global.ViewerNotice.show(UNREADABLE, `The saved edits of ${image.name} could not be loaded (${err.message}).`, {
+      actions: [
+        { label: 'Try again', onClick: function () { _reopenImage(); } },
+        { label: 'Dismiss', onClick: function () { global.ViewerNotice.hide(UNREADABLE); } },
+      ],
+    });
   }
 
   function isStateDirty() {
     return _changes !== _savedChanges;
   }
 
-  function isRestoringState() {
-    return _isRestoringState;
-  }
-
-  function setRestoringState(value) {
-    _isRestoringState = Boolean(value);
-  }
-
-  function resetSaveState() {
-    clearTimeout(_saveTimer);
-    _changes = 0;
-    settle(0);
-  }
-
-  // The server has the first `changes` changes, or they no longer matter.
+  // The first `changes` changes are saved, or they no longer matter.
   function settle(changes) {
     _savedChanges = changes;
     _failures = 0;
     _leave = null;
     global.ViewerNotice.hide(UNSAVED);
+    global.ViewerNotice.hide(UNREADABLE);
   }
 
   function scheduleStateSave() {
-    if (_isRestoringState) {
-      stateDebugLog('skip schedule (restoring)');
-      return;
-    }
+    if (!_image.ready) return;
     _changes += 1;
     stateDebugLog('schedule', { seq: _changes });
     startSaveTimer(SAVE_DELAY_MS);
@@ -248,7 +275,7 @@
     saveViewerState().catch(function () {});
   }
 
-  // Resolves once the server has every change made so far, rejects if it does not take them.
+  // Resolves once every change made so far is saved, rejects if the server does not take them.
   function saveViewerState() {
     clearTimeout(_saveTimer);
     _saves = _saves.catch(function () {}).then(sendChanges);
@@ -256,56 +283,67 @@
   }
 
   async function sendChanges() {
+    const image = _image;
     const changes = _changes;
     if (changes === _savedChanges) return;
     stateDebugLog('save start', { seq: changes });
     try {
-      const viewerState = _collectViewerState();
-      // the browser's own copy, if the state fits into it
-      try {
-        global.localStorage.setItem(_getLocalStateKey(), JSON.stringify(viewerState));
-      } catch (_) {
-        /* ignore */
-      }
-      const sessionId = _getSessionId();
-      if (sessionId) {
-        await post('/api/save_state', { sessionId, imagePath: _getCurrentImagePath(), viewerState });
-      }
+      const { settings, labels } = _collectState();
+      if (image.key) await putLabels(image, { settings, labels });
+      saveSettings(image, settings);   // last: it replaces the labels of an earlier version
     } catch (err) {
       stateDebugLog('save failed', { seq: changes, reason: err.message });
+      if (image !== _image) return;    // the user has left these edits behind
       _failures += 1;
-      showUnsaved(err.message);
+      showUnsaved(err);
       if (err.mayPass) {
         startSaveTimer(Math.min(RETRY_DELAY_MS * 2 ** (_failures - 1), MAX_RETRY_DELAY_MS));
       }
       throw err;
     }
     stateDebugLog('saved', { seq: changes });
-    settle(changes);
+    if (image === _image) settle(changes);
   }
 
-  // POST to the API. The error of a failed request says why in words for the user,
-  // and mayPass whether the same request can work later.
-  async function post(url, body) {
+  async function putLabels(image, state) {
+    const query = new URLSearchParams({ base: image.revision, page: PAGE });
+    const response = await request(`/api/state/${image.key}?${query}`, { method: 'PUT', body: JSON.stringify(state) });
+    image.revision = (await response.json()).revision;
+  }
+
+  function saveSettings(image, settings) {
+    try {
+      global.localStorage.setItem(image.localKey, JSON.stringify(settings));
+    } catch (_) {
+      /* the page starts with the default settings next time */
+    }
+  }
+
+  // The error of a failed request says why in words for the user, and mayPass whether the
+  // same request can work later.
+  async function request(url, options) {
     let response;
     try {
-      response = await fetch(url, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
+      response = await fetch(url, options);
     } catch (_) {
       throw Object.assign(new Error('the viewer server does not answer'), { mayPass: true });
     }
-    if (response.ok) return;
-    const answer = await response.json().catch(() => ({}));
-    throw Object.assign(new Error(answer.error || `HTTP ${response.status}`), { mayPass: response.status >= 500 });
+    if (response.ok) return response;
+    const { status } = response;
+    const answer = await response.json().catch(function () { return {}; });
+    throw Object.assign(new Error(answer.error || `HTTP ${status}`), { status, detail: answer.detail, mayPass: status >= 500 });
   }
 
-  function showUnsaved(reason) {
-    const actions = [{ label: 'Try again', onClick: saveNow }];
+  function showUnsaved(err) {
+    const image = _image;
+    const actions = err.status !== 409
+      ? [{ label: 'Try again', onClick: saveNow }]
+      : [
+        { label: 'Reload', onClick: function () { settle(_changes); _reopenImage(); } },
+        { label: 'Keep mine', onClick: function () { image.revision = err.detail.revision; saveNow(); } },
+      ];
     if (_leave) actions.push({ label: 'Leave anyway', onClick: leaveAnyway });
-    global.ViewerNotice.show(UNSAVED, `Your edits to ${_getImageName()} are not saved (${reason}).`, { actions });
+    global.ViewerNotice.show(UNSAVED, `Your edits to ${image.name} are not saved (${err.message}).`, { actions });
   }
 
   // Save before another image replaces this one. Resolves to whether it may. If the
@@ -316,7 +354,7 @@
       return true;
     } catch (err) {
       _leave = leave;
-      showUnsaved(err.message);
+      showUnsaved(err);
       return false;
     }
   }
@@ -328,19 +366,31 @@
     leave();
   }
 
+  // Delete the saved labels and settings of this image. The page has to be loaded again
+  // afterward, since it still shows them.
+  async function clearSaved() {
+    const image = _image;
+    clearTimeout(_saveTimer);
+    await _saves.catch(function () {});  // a save under way would bring them back
+    if (image.key) await request(`/api/state/${image.key}`, { method: 'DELETE' });
+    try {
+      global.localStorage.removeItem(image.localKey);
+    } catch (_) {
+      /* then no settings were saved there either */
+    }
+    image.ready = false;
+    settle(_changes);
+  }
+
   // ---------------------------------------------------------------------------
   // Init
   // ---------------------------------------------------------------------------
 
   function init(opts) {
-    if (!opts) { opts = {}; }
     _debugStateSaveFlag = Boolean(opts.debugStateSave);
     _logFn = typeof opts.log === 'function' ? opts.log : null;
-    _collectViewerState = typeof opts.collectViewerState === 'function' ? opts.collectViewerState : null;
-    _getLocalStateKey = typeof opts.getLocalStateKey === 'function' ? opts.getLocalStateKey : null;
-    _getSessionId = typeof opts.getSessionId === 'function' ? opts.getSessionId : null;
-    _getCurrentImagePath = typeof opts.getCurrentImagePath === 'function' ? opts.getCurrentImagePath : null;
-    _getImageName = typeof opts.getImageName === 'function' ? opts.getImageName : null;
+    _collectState = opts.collectState;
+    _reopenImage = opts.reopenImage;
   }
 
   // ---------------------------------------------------------------------------
@@ -366,18 +416,17 @@
     stateDebugEnabled: stateDebugEnabled,
     stateDebugLog: stateDebugLog,
 
-    // Local state
+    // Saved state of the image on screen
+    openImage: openImage,
+    isReady: function () { return _image.ready; },
     loadLocalViewerState: loadLocalViewerState,
+    clearSaved: clearSaved,
 
     // Save scheduling
     scheduleStateSave: scheduleStateSave,
     saveViewerState: saveViewerState,
     saveBeforeLeaving: saveBeforeLeaving,
-    getStateDirtySeq: getStateDirtySeq,
     isStateDirty: isStateDirty,
-    isRestoringState: isRestoringState,
-    setRestoringState: setRestoringState,
-    resetSaveState: resetSaveState,
   };
 
   global.ViewerState = api;
