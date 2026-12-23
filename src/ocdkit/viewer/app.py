@@ -29,7 +29,12 @@ from fastapi import Request  # noqa: F401  (resolved by FastAPI annotation intro
 
 from .assets import WEB_DIR
 from . import exceptions as _exc_module
-from .middleware import BodySizeLimitMiddleware
+from .middleware import (
+    ALLOWED_HOSTS_ENV,
+    ALLOWED_ORIGINS_ENV,
+    BodySizeLimitMiddleware,
+    OriginGuardMiddleware,
+)
 from .plugins.base import SegmentationPlugin
 from .plugins.registry import REGISTRY
 from .segmentation import ACTIVE_PLUGIN
@@ -52,6 +57,22 @@ def viewer_title() -> str:
       2. :data:`DEFAULT_TITLE`.
     """
     return os.environ.get("OCDKIT_VIEWER_TITLE") or DEFAULT_TITLE
+
+
+def _env_list(name: str) -> list[str]:
+    """The comma-separated values of an environment variable."""
+    return [v.strip() for v in os.environ.get(name, "").split(",") if v.strip()]
+
+
+def _allow_host_names(*names: str) -> None:
+    """Let the viewer answer to ``names`` too (see :class:`OriginGuardMiddleware`).
+
+    They go into the environment because the process that ``--reload`` starts
+    builds its own app.
+    """
+    known = dict.fromkeys([*_env_list(ALLOWED_HOSTS_ENV), *names])
+    os.environ[ALLOWED_HOSTS_ENV] = ",".join(known)
+
 
 SCRIPT_START = time.perf_counter()
 _DEV_CERT_DIR = Path(tempfile.gettempdir()) / "ocdkit_viewer_dev_ssl"
@@ -138,12 +159,13 @@ def _wait_for_port(
 
 
 # -----------------------------------------------------------------------------
-# Static-file mount with cache headers
+# Static-file mount with cache and cross-origin headers
 # -----------------------------------------------------------------------------
 
 
 class _CachedStaticFiles:
-    """Lazy wrapper that adds long-lived Cache-Control to static responses.
+    """Lazy wrapper that adds long-lived Cache-Control to static responses, and
+    lets pages from other origins use the files, which hold no user data.
 
     The viewer's index template emits ``?v=<mtime>`` query params on every
     JS/CSS reference (see :func:`assets.render_index`), so we can safely tell
@@ -167,16 +189,17 @@ class _CachedStaticFiles:
         # requests (e.g. the 3D volume page + its js/wgsl) must revalidate, else
         # an edit is never picked up without a manual hard-refresh.
         versioned = b"v=" in scope.get("query_string", b"")
-        async def _send_with_cache(message):
+        async def _send_with_headers(message):
             if message["type"] == "http.response.start":
                 headers = list(message.get("headers", []))
                 if not any(k == b"cache-control" for k, _ in headers):
                     cc = b"public, max-age=31536000, immutable" if versioned else b"no-cache"
                     headers.append((b"cache-control", cc))
+                headers.append((b"access-control-allow-origin", b"*"))
                 message = {**message, "headers": headers}
             await send(message)
 
-        await self._app(scope, receive, _send_with_cache)
+        await self._app(scope, receive, _send_with_headers)
 
 
 # -----------------------------------------------------------------------------
@@ -185,7 +208,13 @@ class _CachedStaticFiles:
 
 
 def create_app() -> "Any":
-    """Create and configure the FastAPI application."""
+    """Create and configure the FastAPI application.
+
+    Two environment variables, each a comma-separated list, open the viewer to
+    more than its own page: ``OCDKIT_VIEWER_ALLOWED_HOSTS`` holds further names
+    under which it can be reached (behind a proxy, for example), and
+    ``OCDKIT_VIEWER_ALLOWED_ORIGINS`` the websites whose scripts may use it.
+    """
     from contextlib import asynccontextmanager
     from fastapi import FastAPI
     from fastapi.middleware.cors import CORSMiddleware
@@ -211,17 +240,20 @@ def create_app() -> "Any":
 
     app = FastAPI(title=viewer_title(), lifespan=lifespan)
 
-    # Body-size cap BEFORE CORS so oversized bodies get 413 before CORS work.
+    # The middleware added last sees a request first.
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_BODY_BYTES)
-    # CORS: ``allow_credentials=True`` with ``allow_origins=["*"]`` is invalid
-    # per the CORS spec — browsers reject it. We don't use cross-origin cookies,
-    # so disable credentials and keep the wildcard origin.
+    # No wildcard: without a login, any website could then read the user's images.
+    allowed_origins = [o.rstrip("/").lower() for o in _env_list(ALLOWED_ORIGINS_ENV)]
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_credentials=False,
+        allow_origins=allowed_origins,
         allow_methods=["*"],
         allow_headers=["*"],
+    )
+    app.add_middleware(
+        OriginGuardMiddleware,
+        allowed_hosts=_env_list(ALLOWED_HOSTS_ENV),
+        allowed_origins=allowed_origins,
     )
 
     # Standard error envelope across all routes + Pydantic validation errors.
@@ -401,6 +433,7 @@ def run_server(
     """
     if title:
         os.environ["OCDKIT_VIEWER_TITLE"] = title
+    _allow_host_names(host)
     _autoload_plugins(plugins)
 
     if https_dev and (ssl_cert or ssl_key):
@@ -434,6 +467,7 @@ def run_server(
         try:
             from . import assets as _assets
             sans = _tls._resolve_hostnames(hostnames, kwargs.get("hostmap_path"))
+            _allow_host_names(*sans)
             _assets.set_trust_probe_origins(
                 [f"https://{n}:{port}" for n in sans]
             )
@@ -636,6 +670,7 @@ def run_desktop(
         relaunch_via_bundle(VIEWER_APP)
 
     serve_host = host or "127.0.0.1"
+    _allow_host_names(serve_host)
     serve_port = port if port and port > 0 else _pick_free_port(serve_host)
     scheme = "https" if (ssl_cert and ssl_key) else "http"
 
