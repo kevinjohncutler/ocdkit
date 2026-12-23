@@ -231,7 +231,7 @@ def test_edit_right_before_ctrl_c_is_saved(tmp_path, presses):
             data=_disk((30, 30), 22, 15, 4).astype(np.uint8).tobytes()), timeout=60).read()
         if presses == 2:                                  # a request whose body never arrives
             hanging = socket.create_connection(("127.0.0.1", port), timeout=10)
-            hanging.sendall(f"POST /api/paint_sphere/{sid} HTTP/1.1\r\nHost: x\r\n"
+            hanging.sendall(f"POST /api/paint_sphere/{sid} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
                             "Content-Length: 900\r\n\r\n".encode())
             time.sleep(0.5)
         server.send_signal(signal.SIGINT)
@@ -326,8 +326,9 @@ def test_failed_save_is_reported_and_tried_again(locked_folder):
     assert r.json()["error"] == "save_failed" and "vol_masks_edited.tif" in r.json()["detail"]
     assert [p.name for p in sorted(locked_folder.iterdir())] == ["vol.tif", "vol_masks.tif"]
     # the edit routes repeat it for as long as it lasts
-    for route in (f"paint_sphere/{sid}?z=3&label=5", f"undo/{sid}", f"redo/{sid}"):
-        assert "vol_masks_edited.tif" in client.post(f"/api/{route}", content=stroke).json()["saveError"]
+    for route in (f"paint_sphere/{sid}?z=3&label=5", f"mask_slice/{sid}?z=2", f"undo/{sid}", f"redo/{sid}"):
+        reply = client.post(f"/api/{route}", content=stroke, headers={"X-Mask-Dtype": "uint8"}).json()
+        assert "vol_masks_edited.tif" in reply["saveError"] and reply["canUndo"]
     assert SESSION_MANAGER.flush_autosave(state) is False
 
     locked_folder.chmod(0o755)

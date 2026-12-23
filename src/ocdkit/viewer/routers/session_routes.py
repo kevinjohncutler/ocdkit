@@ -353,7 +353,7 @@ def api_put_mask_slice(session_id: str, request: Request, z: int = 0, axis: int 
         SESSION_MANAGER.set_mask_slice(state, z, data, dtype, axis)
     except ValueError as exc:
         raise BadRequest("mask_write_failed", detail=str(exc)) from exc
-    return {"ok": True}
+    return _edit_reply(state)
 
 
 @router.get("/ncolor_map/{session_id}")
