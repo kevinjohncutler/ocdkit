@@ -665,7 +665,7 @@ def image_grid(
         _tbase = ensure_server()
         # attachment-only source (1×1 placeholder layer never requested); the
         # hi-res bytes ride as named attachments on it.
-        _tsid = register_pending(1, 1, ['_hires'])
+        _tsid = register_pending(1, 1, ['_hires'], evictable=True)
         # These attachments (hi-res, display thumb, label matrices) are IMMUTABLE
         # for the life of this source id, so serve them browser-CACHEABLE instead
         # of the /attach default ``no-store``. Without this, every click-to-zoom

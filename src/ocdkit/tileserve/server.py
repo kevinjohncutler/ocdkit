@@ -10,41 +10,51 @@ mounts its own routes (the viewer HTML, domain endpoints) on the same app.
 
 Nothing here knows what the layers, labels, grid, or attachments *mean* — that's
 the host's job — so the same engine composes into any application.
+
+A host's source stays until the host calls :func:`drop`. The sources that ocdkit
+makes for its own figures share one memory limit (``OCDKIT_TILESERVE_MAX_MB``), and
+the ones used longest ago are dropped when they go over it (see ``_make_room``).
 """
 from __future__ import annotations
 
 import gzip
+import itertools
+import os
 import threading
 import uuid
+from functools import cache, cached_property
 
 import numpy as np
 
 from ._pyramid import image_pyramid, pyramid_dims
 
 
-# Raw label/instance matrices (uint16/int32) are the bulk of mask-tile bytes but
-# gzip ~30x (long runs of one id); float image tiles barely compress (~1.3x), and
-# gzipping a 32 MB tile to save nothing wastes ~0.5s. So a cheap 256 KiB probe
-# decides per tile, and the verdict is cached so retries don't recompress. This is
-# what keeps masks fast over a remote / forwarded link (e.g. VS Code Remote-SSH
-# port forward, ~30 MB/s) where the raw matrices would otherwise crawl.
-_ATTACH_GZIP_CACHE: dict = {}
-
-
-def _attach_gzip(key, blob: bytes):
-    cached = _ATTACH_GZIP_CACHE.get(key, 0)
-    if cached != 0:
-        return cached                       # gz bytes, or None (probed-incompressible)
-    sample = blob[:262144]
-    if len(gzip.compress(sample, 1)) > 0.7 * len(sample):
-        _ATTACH_GZIP_CACHE[key] = None      # float image tile — not worth it; send raw
-        return None
-    gz = gzip.compress(blob, 1)
-    _ATTACH_GZIP_CACHE[key] = gz if len(gz) < 0.9 * len(blob) else None
-    return _ATTACH_GZIP_CACHE[key]
-
-
 # ─────────────────────────────── source ─────────────────────────────────
+
+class _Attachment(tuple):
+    """``(blob bytes, extra response headers, media type)`` and, once a page asked
+    for it, the compressed blob."""
+
+    # Raw label/instance matrices (uint16/int32) are the bulk of mask-tile bytes but
+    # gzip ~30x (long runs of one id); float image tiles barely compress (~1.3x), and
+    # gzipping a 32 MB tile to save nothing wastes ~0.5s. So a cheap 256 KiB probe
+    # decides per tile, and the verdict is cached so retries don't recompress. This is
+    # what keeps masks fast over a remote / forwarded link (e.g. VS Code Remote-SSH
+    # port forward, ~30 MB/s) where the raw matrices would otherwise crawl.
+    @cached_property
+    def gzipped(self) -> bytes | None:
+        """The compressed blob, or None when compressing saves too little."""
+        blob = self[0]
+        sample = blob[:262144]
+        if len(gzip.compress(sample, 1)) > 0.7 * len(sample):
+            return None                     # a float image tile: send it raw
+        gz = gzip.compress(blob, 1)
+        return gz if len(gz) < 0.9 * len(blob) else None
+
+    @property
+    def nbytes(self) -> int:
+        return len(self[0]) + len(self.__dict__.get("gzipped") or b"")
+
 
 class TileSource:
     """In-memory, per-source set of layer pyramids + opaque attachments.
@@ -76,9 +86,16 @@ class TileSource:
         # Opaque named attachments the host streams to its viewer: name ->
         # (blob bytes, extra response headers, media type). Served by /attach.
         # 204 until present, so the viewer can retry while they build.
-        self.attachments: dict[str, tuple] = {}
+        self.attachments: dict[str, _Attachment] = {}
         # Extra fields merged into /info (e.g. host panel-axis geometry).
         self.info_extra: dict = {}
+        # label -> producer() of a deferred layer (see register_lazy).
+        self.lazy: dict = {}
+        # A figure's own source: may be dropped to stay under the memory limit, the
+        # one with the lowest ``used`` number first (see _make_room).
+        self.evictable = False
+        self.used = next(_USES)
+        self.content_key: str | None = None        # its key in _CONTENT_SIDS, if any
 
     def declare(self, label: str, single_level: bool = False):
         if label not in self._declared:
@@ -105,7 +122,13 @@ class TileSource:
 
     def attach(self, name: str, blob: bytes, headers: dict | None = None,
                media: str = "application/octet-stream"):
-        self.attachments[name] = (blob, dict(headers or {}), media)
+        self.attachments[name] = _Attachment((blob, dict(headers or {}), media))
+
+    @property
+    def nbytes(self) -> int:
+        """Bytes held by the layers and the attachments."""
+        return (sum(arr.nbytes for pyr in list(self._pyr.values()) for _, _, arr in pyr)
+                + sum(a.nbytes for a in list(self.attachments.values())))
 
     def ready(self, label: str) -> bool:
         return label in self._pyr
@@ -150,8 +173,78 @@ class TileSource:
 
 _SOURCES: dict[str, TileSource] = {}
 _LOCK = threading.Lock()
-_LAZY: dict = {}          # (sid, label) -> producer() -> (arr, meta)
-_LAZY_STARTED: dict = {}  # (sid, label) -> True once compute kicked off
+_USES = itertools.count()                # numbers every use of a source, in order
+_LAST_REQUESTED: str | None = None       # the figure source a page asked for last
+
+
+def _add_source(src: TileSource) -> str:
+    sid = uuid.uuid4().hex[:12]
+    with _LOCK:
+        _SOURCES[sid] = src
+    return sid
+
+
+def _remove_source(sid: str):
+    """Forget a source and its content key. Call with ``_LOCK`` held."""
+    src = _SOURCES.pop(sid, None)
+    if src is not None and _CONTENT_SIDS.get(src.content_key) == sid:
+        del _CONTENT_SIDS[src.content_key]
+
+
+def _requested(sid: str) -> "TileSource | None":
+    """The source a page asks for, marked as used."""
+    global _LAST_REQUESTED
+    src = _SOURCES.get(sid)
+    if src is not None:
+        src.used = next(_USES)
+        if src.evictable:
+            _LAST_REQUESTED = sid
+    return src
+
+
+@cache
+def _system_memory() -> float:
+    try:
+        return os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+    except (AttributeError, ValueError, OSError):        # Windows has no sysconf
+        from ..viewer.system import _read_meminfo
+        return _read_meminfo()[0] or float("inf")
+
+
+def _max_bytes() -> float:
+    """The memory that figure sources may hold together: ``OCDKIT_TILESERVE_MAX_MB``
+    ("inf" for no limit), or 2 GB or a quarter of the system memory, whichever is
+    smaller."""
+    try:
+        return float(os.environ["OCDKIT_TILESERVE_MAX_MB"]) * 2**20
+    except (KeyError, ValueError):
+        return min(2 * 2**30, _system_memory() / 4)
+
+
+def _make_room(sid: str):
+    """Bring the figure sources back under the memory limit after ``sid`` grew.
+
+    Without this, every redraw of a figure keeps another full copy of its images
+    until the kernel stops. Drops the figure sources used longest ago, but never the
+    one being written or the one a page asked for last, even if those alone are over
+    the limit. The sources of other programs are neither counted nor dropped: open
+    viewers depend on them.
+    """
+    limit = _max_bytes()
+    with _LOCK:
+        src = _SOURCES.get(sid)
+        if src is None or not src.evictable:
+            return
+        src.used = next(_USES)
+        held = {i: s.nbytes for i, s in _SOURCES.items() if s.evictable}
+        excess = sum(held.values()) - limit
+        for i in sorted(held, key=lambda i: _SOURCES[i].used):
+            if not excess > 0:
+                break
+            if held[i] and i not in (sid, _LAST_REQUESTED):
+                _remove_source(i)
+                excess -= held[i]
+
 
 # ── out-of-process mode (flag-gated; default None = in-process) ──────────────
 # With OCDKIT_TILESERVE_OOP set, ensure_server() spawns a child process
@@ -196,25 +289,25 @@ def register(width: int, height: int, layers: dict[str, np.ndarray],
     for label, arr in layers.items():
         if arr is not None:
             src.add_layer(label, arr)
-    sid = uuid.uuid4().hex[:12]
-    with _LOCK:
-        _SOURCES[sid] = src
-    return sid
+    return _add_source(src)
 
 
 def register_pending(width: int, height: int, labels, n_levels: int = 5,
-                     grid=None, single_level=None) -> str:
+                     grid=None, single_level=None, evictable: bool = False) -> str:
     """Declare a source's layers (dims known) with NO data yet; returns sid.
 
     The viewer can lay out + request tiles immediately; data fills in
     asynchronously via :func:`fill`. ``grid`` is the optional 2D tile layout.
     ``single_level`` is an optional collection of labels stored WITHOUT a
     pyramid (one full-res level) — /info reports a single level for them, so the
-    viewer never requests a coarse tile that doesn't exist.
+    viewer never requests a coarse tile that doesn't exist. ``evictable`` marks the
+    source of a figure that still shows something when its data is dropped to stay
+    under the memory limit (see :func:`_make_room`).
     """
     if _OOP_CLIENT is not None:
         sid = _OOP_CLIENT.call('register_pending', (width, height, labels),
-                               {'n_levels': n_levels, 'grid': grid, 'single_level': single_level})
+                               {'n_levels': n_levels, 'grid': grid, 'single_level': single_level,
+                                'evictable': evictable})
         _OOP_KNOWN.add(sid)
         return sid
     src = TileSource(width, height, n_levels=n_levels)
@@ -222,10 +315,8 @@ def register_pending(width: int, height: int, labels, n_levels: int = 5,
     for label in labels:
         src.declare(label, single_level=(label in _single))
     src.grid = grid
-    sid = uuid.uuid4().hex[:12]
-    with _LOCK:
-        _SOURCES[sid] = src
-    return sid
+    src.evictable = evictable
+    return _add_source(src)
 
 
 def fill(sid: str, label: str, arr: np.ndarray, meta: dict | None = None):
@@ -235,6 +326,7 @@ def fill(sid: str, label: str, arr: np.ndarray, meta: dict | None = None):
     src = _SOURCES.get(sid)
     if src is not None and arr is not None:
         src.add_layer(label, arr, meta)
+        _make_room(sid)
 
 
 def register_lazy(sid: str, label: str, producer):
@@ -243,7 +335,9 @@ def register_lazy(sid: str, label: str, producer):
     if _OOP_CLIENT is not None:
         arr, meta = producer()          # eager: the producer needs live kernel objects
         return fill(sid, label, arr, meta)
-    _LAZY[(sid, label)] = producer
+    src = _SOURCES.get(sid)
+    if src is not None:
+        src.lazy[label] = producer
 
 
 # Content-addressed registration: identical array bytes map to ONE source, so
@@ -263,19 +357,27 @@ def register_array(arr: np.ndarray, *, meta: dict | None = None,
     identical ``arr`` reuse the same source (no re-fill, stable URL = browser-cache
     friendly); changed content registers a fresh source automatically.
     """
+    if _OOP_CLIENT is not None:         # the child keeps the content keys
+        sid, label = _OOP_CLIENT.call('register_array', (arr,), {
+            'meta': meta, 'label': label, 'single_level': single_level, 'n_levels': n_levels})
+        _OOP_KNOWN.add(sid)
+        return sid, label
     import hashlib
     a = np.ascontiguousarray(arr)
     key = hashlib.blake2b(a.tobytes(), digest_size=16).hexdigest()
     with _LOCK:
         sid = _CONTENT_SIDS.get(key)
-        if sid is not None and sid in _SOURCES:
+        if sid is not None:
+            _SOURCES[sid].used = next(_USES)
             return sid, label
     h, w = a.shape[:2]
     sid = register_pending(w, h, [label], n_levels=n_levels,
-                           single_level=[label] if single_level else None)
+                           single_level=[label] if single_level else None, evictable=True)
     fill(sid, label, a, meta)
     with _LOCK:
-        _CONTENT_SIDS[key] = sid
+        if sid in _SOURCES:
+            _SOURCES[sid].content_key = key
+            _CONTENT_SIDS[key] = sid
     return sid, label
 
 
@@ -287,6 +389,7 @@ def attach(sid: str, name: str, blob: bytes, headers: dict | None = None,
     src = _SOURCES.get(sid)
     if src is not None:
         src.attach(name, blob, headers, media)
+        _make_room(sid)
 
 
 def get_source(sid: str) -> "TileSource | None":
@@ -296,12 +399,13 @@ def get_source(sid: str) -> "TileSource | None":
 
 
 def drop(sid: str):
+    """Forget a source and free everything it holds."""
     if _OOP_CLIENT is not None:
         _OOP_KNOWN.discard(sid)
         _OOP_CLIENT.call('drop', (sid,))
         return
     with _LOCK:
-        _SOURCES.pop(sid, None)
+        _remove_source(sid)
 
 
 def set_info_extra(sid: str, key: str, value):
@@ -410,12 +514,16 @@ def make_app():
     # fetch tile bytes cross-origin — allow it (no security boundary to protect).
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"],
                        allow_headers=["*"], expose_headers=["*"])
+    # Tells a page to stop asking and to say that the cell has to run again: the
+    # source was dropped, or belongs to a kernel that is gone. The Jupyter proxy
+    # sends the same header when no server answers.
+    gone = {"X-Tileserve-Gone": "1", "Cache-Control": "no-store"}
 
     @app.get("/info/{sid}")
     async def info(sid: str):
-        src = get_source(sid)
+        src = _requested(sid)
         if src is None:
-            return JSONResponse({"error": "unknown source"}, status_code=404)
+            return JSONResponse({"error": "unknown source"}, status_code=404, headers=gone)
         out = {
             "width": src.width, "height": src.height,
             "layers": {lbl: src.level_dims(lbl) for lbl in src.layers()},
@@ -430,9 +538,9 @@ def make_app():
         """Width-driven figure geometry (cell rects, panel box, canvas/full
         height) for container width ``w`` — the single source of truth shared by
         the browser viewer and the headless compositor (see :mod:`.layout`)."""
-        src = get_source(sid)
+        src = _requested(sid)
         if src is None:
-            return JSONResponse({"error": "unknown source"}, status_code=404)
+            return JSONResponse({"error": "unknown source"}, status_code=404, headers=gone)
         from .layout import compute_layout
         ie = getattr(src, "info_extra", {}) or {}
         panel_axes = ie.get("panel_axes") or ie.get("spectra_axes")
@@ -443,29 +551,22 @@ def make_app():
     @app.get("/tile/{sid}/{label:path}/{level}")
     async def tile(sid: str, label: str, level: int, fmt: str = "raw", f32: int = 0,
                    crop: str = "", rgbf16: int = 0):
-        src = get_source(sid)
+        src = _requested(sid)
         if src is None:
-            return JSONResponse({"error": "unknown source"}, status_code=404)
+            return JSONResponse({"error": "unknown source"}, status_code=404, headers=gone)
         lv = src.level(label, level)
         if lv is None:
             # declared but not filled → 204 (retry); unknown layer → 404.
             if label in src.layers():
-                _key = (sid, label)
-                _prod = _LAZY.get(_key)
-                if _prod is not None:
-                    with _LOCK:
-                        _go = not _LAZY_STARTED.get(_key)
-                        if _go:
-                            _LAZY_STARTED[_key] = True
-                    if _go:
-                        def _run(_k=_key, _p=_prod):
-                            try:
-                                _arr, _meta = _p()
-                                fill(_k[0], _k[1], _arr, _meta)
-                            except Exception as _e:
-                                print("[tileserve lazy]", _k[1], _e)
-                        threading.Thread(target=_run, daemon=True,
-                                         name=f"lazy-{label}").start()
+                producer = src.lazy.pop(label, None)     # taken out, so it runs once
+                if producer is not None:
+                    def _run():
+                        try:
+                            fill(sid, label, *producer())
+                        except Exception as _e:
+                            print("[tileserve lazy]", label, _e)
+                    threading.Thread(target=_run, daemon=True,
+                                     name=f"lazy-{label}").start()
                 return Response(status_code=204, headers={"Cache-Control": "no-store"})
             return JSONResponse({"error": f"no layer {label}"}, status_code=404)
         lh, lw, arr = lv
@@ -532,8 +633,10 @@ def make_app():
 
     @app.get("/attach/{sid}/{name:path}")
     async def attach_get(sid: str, name: str, accept_encoding: str = Header(None)):
-        src = get_source(sid)
-        a = src.attachments.get(name) if src else None
+        src = _requested(sid)
+        if src is None:                             # 204, because figure pages read a 4xx body as an image
+            return Response(status_code=204, headers=gone)
+        a = src.attachments.get(name)
         if a is None:
             return Response(status_code=204)        # not ready / none — retry
         blob, headers, media = a
@@ -543,8 +646,9 @@ def make_app():
         # the probe skips incompressible float image tiles (they'd just waste CPU).
         if (len(blob) > 65536 and "Content-Encoding" not in h
                 and "gzip" in (accept_encoding or "")):
-            gz = _attach_gzip((sid, name, len(blob)), blob)
+            gz = a.gzipped
             if gz is not None:
+                _make_room(sid)                     # the compressed copy is kept too
                 h["Content-Encoding"] = "gzip"
                 return Response(content=gz, media_type=media, headers=h)
         return Response(content=blob, media_type=media, headers=h)
@@ -558,8 +662,10 @@ def make_app():
         Save picker, which can't call opencodecs from the browser. Non-raw
         (already-encoded) attachments → 415; missing → 204 (retry)."""
         import struct as _struct
-        src = get_source(sid)
-        a = src.attachments.get(name) if src else None
+        src = _requested(sid)
+        if src is None:
+            return Response(status_code=204, headers=gone)
+        a = src.attachments.get(name)
         if a is None:
             return Response(status_code=204)
         blob, _headers, media = a
@@ -596,8 +702,8 @@ def make_app():
         # headroom, a number forces the HDR multiplier. hdr_cmap: a colormap name
         # lifts intensity tiles through the HDR pipeline. ref_re: optional host
         # regex (token chars only) that lights up matching reference overlays.
-        if get_source(sid) is None:
-            return HTMLResponse(GONE_HTML, status_code=404)
+        if _requested(sid) is None:
+            return HTMLResponse(GONE_HTML, status_code=404, headers=gone)
         return grid_html(sid, panel=panel, hdr_cmap=hdr_cmap, hdr_gain=hdr_gain,
                          ref_token_re=ref_re)
 
@@ -648,7 +754,6 @@ def ensure_server() -> str:
     with _SERVER_LOCK:
         if _SERVER is not None:
             return _SERVER["url"]
-        import os
         if os.environ.get("OCDKIT_TILESERVE_OOP"):
             from . import _proc
             _port = _pick_port()
@@ -768,8 +873,7 @@ def reset_server():
     _OOP_KNOWN.clear()
     with _LOCK:
         _SOURCES.clear()
-        _LAZY.clear()
-        _LAZY_STARTED.clear()
+        _CONTENT_SIDS.clear()
     for fn in _RESET_HOOKS:
         try:
             fn()

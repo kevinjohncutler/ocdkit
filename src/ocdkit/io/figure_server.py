@@ -24,7 +24,6 @@ from __future__ import annotations
 import http.server
 import io
 import os
-import secrets
 import socketserver
 import threading
 from pathlib import Path
@@ -479,36 +478,28 @@ class ArraySource(Source):
 # its jupyter-server-proxy auto-detect) is gone — it handed out 127.0.0.1 URLs
 # that a remote browser couldn't reach. ``register`` survives as a thin shim
 # that hosts a Source's bytes as an ocdkit.tileserve ATTACHMENT instead, so the
-# URL rides the ocdkit-tiles Jupyter proxy (remote-safe). One reused tileserve
-# source backs all registrations (attachment per token), mirroring the old
-# single-server design. Downstream callers (e.g. an HTML figure repr; back-compat) are unchanged.
-_COMPAT_SID = None
-
-
+# URL rides the ocdkit-tiles Jupyter proxy (remote-safe). Each image gets its own
+# source, so that the old ones can be dropped when the figures hold too much memory.
+# Downstream callers (e.g. an HTML figure repr; back-compat) are unchanged.
 def register(source: "Source") -> str:
     """Host ``source``'s encoded bytes as a tileserve attachment and return a
     URL the SvgFigure shell resolves through the ocdkit-tiles proxy. Replaces
     the retired 127.0.0.1 HTTP registry — reachable from a remote browser."""
-    global _COMPAT_SID
-    import secrets
-    from ..tileserve.server import (ensure_server, register_pending, attach,
-                                    get_source)
+    from ..tileserve.server import ensure_server, register_pending, attach
     base = ensure_server()
-    if _COMPAT_SID is None or get_source(_COMPAT_SID) is None:
-        _COMPAT_SID = register_pending(1, 1, ['_compat'])
-    name = "h_" + secrets.token_urlsafe(8)
+    sid = register_pending(1, 1, ['_hosted'], evictable=True)
     # Make the hosted bytes browser-cacheable (overriding /attach's ``no-store``
-    # default). The token is freshly minted per register() call and the blob
+    # default). The source id is freshly minted per register() call and the blob
     # never changes under it, so the URL is a stable, content-immutable key —
     # same reasoning as the /tile route. Without this, the SvgFigure inline
     # auto-upgrade AND the click-to-zoom popup each re-stream the SAME full-res
     # bytes (they use separate <img> elements; ``no-store`` defeats HTTP-cache
     # reuse). ``immutable`` lets the second load hit cache; a re-register mints a
-    # new token, so stale bytes can never win.
-    attach(_COMPAT_SID, name, source.get_bytes(),
+    # new id, so stale bytes can never win.
+    attach(sid, "image", source.get_bytes(),
            headers={"Cache-Control": "private, max-age=86400, immutable"},
            media=source.content_type)
-    return f"{base}/attach/{_COMPAT_SID}/{name}"
+    return f"{base}/attach/{sid}/image"
 
 
 def _peek_jxl_size(path) -> Optional[tuple]:
