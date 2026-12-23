@@ -155,6 +155,19 @@ def _narrow_labels(arr: np.ndarray) -> np.ndarray:
     return arr.astype(dt, copy=False)
 
 
+_MAX_LABEL = 2**24            # the colors of cells are lists as long as the highest label
+
+
+def _file_labels(arr: np.ndarray) -> np.ndarray:
+    """The labels of a mask file as the viewer keeps them. Labels too high for its lists
+    of colors (such as a background of -1 that was stored without a sign) are renumbered."""
+    arr = np.asarray(arr)
+    if arr.size and arr.max() > _MAX_LABEL:
+        import fastremap
+        arr = fastremap.renumber(np.where(arr > 0, arr, 0).astype(np.uint64))[0]
+    return _narrow_labels(arr)
+
+
 def _holding(arr: np.ndarray, value: int) -> np.ndarray:
     """*arr*, or a wider copy of it when its dtype cannot hold *value*."""
     return arr if value <= np.iinfo(arr.dtype).max else arr.astype(np.min_scalar_type(value))
@@ -523,7 +536,7 @@ class SessionManager:
                     f"mask shape {tuple(arr.shape)} does not match "
                     f"volume shape {tuple(state.current_volume.shape)}"
                 )
-            state.current_mask_volume = _narrow_labels(arr)
+            state.current_mask_volume = _file_labels(arr)
             state.current_ncolor_volume = None
             state.label_group = None   # fresh mask → fresh stable color map
             state.undo_stack = None
@@ -612,7 +625,7 @@ class SessionManager:
             return None
         if arr.shape != tuple(state.current_image.shape[:2]):
             return None
-        return _narrow_labels(arr)
+        return _file_labels(arr)
 
     def _maybe_auto_mask(self, state: SessionState) -> None:
         """Auto-attach a sidecar/env mask to a freshly loaded volume (best effort).
@@ -1141,6 +1154,8 @@ class SessionManager:
         tight = _bounds(changed)
         changed = changed[tight]
         before, after = _Values(inside[tight][changed]), _Values(labels[tight][changed])
+        if changed.size and after.labels[-1] > _MAX_LABEL:
+            raise ValueError(f"labels above {_MAX_LABEL} are not supported")
         involved = {*before.labels.tolist(), *after.labels.tolist(), *groups}
 
         def colors():

@@ -542,6 +542,26 @@ def test_negative_labels_are_background(tmp_path, dtype):
     assert SESSION_MANAGER.ncolor_map(state)[:3] == [0, 0, 0] and len(SESSION_MANAGER.ncolor_map(state)) == 4
 
 
+@pytest.mark.parametrize("top", [2**32 - 1, 2**40 + 7])
+def test_enormous_labels_are_renumbered(tmp_path, top):
+    """The colors are sent as a list as long as the highest label: billions of entries here."""
+    shape = (6, 20, 20)
+    mask = np.zeros(shape, np.uint32 if top < 2**32 else np.uint64)
+    mask[1:3, 4:8, 4:8] = 7
+    mask[1:3, 10:14, 4:8] = top
+    tifffile.imwrite(str(tmp_path / "vol_masks.tif"), mask)
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, _write_volume(tmp_path, shape))
+    for value in (7, top):
+        cell = state.current_mask_volume[mask == value]
+        assert cell.min() == cell.max() and np.count_nonzero(state.current_mask_volume == cell[0]) == cell.size
+    assert np.array_equal(state.current_mask_volume > 0, mask > 0)
+    assert len(SESSION_MANAGER.ncolor_map(state)) == 3
+    with pytest.raises(ValueError):
+        SESSION_MANAGER.paint_sphere(state, 0, 0, 1, 0, np.ones(shape[1:], bool), label=2**32 - 1)
+    assert np.array_equal(state.current_mask_volume > 0, mask > 0) and not SESSION_MANAGER.can_undo(state)
+
+
 def test_negative_labels_are_background_in_2d(tmp_path):
     from ocdkit.viewer.routers.session_routes import api_sidecar_mask
 
