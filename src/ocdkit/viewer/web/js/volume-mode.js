@@ -272,7 +272,9 @@
                 : new Uint8Array(buf);
       const u = new Uint32Array(raw.length); u.set(raw); return u;
     }
+    let maskSeq = 0;
     async function updateMaskSlice(z) {
+      const seq = ++maskSeq, axis = curAxis;
       if (typeof window.__viewerSetMaskSlice !== "function") return;
       if (!hasMask) { window.__viewerSetMaskSlice(null); return; }
       if (labelGroups.length <= 1) await fetchNColorMap();   // palette ready → no first-render flash
@@ -281,9 +283,11 @@
         const r = await fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
                               "?z=" + z + "&axis=" + curAxis + "&kind=" + kind + "&t=" + Date.now());
         if (!r.ok) return;
+        const labels = _bufToU32(r, await r.arrayBuffer());  // groups or labels
         if (kind !== maskKind()) return;                     // the mode changed mid-fetch (its reload follows)
+        if (seq !== maskSeq || z !== slice || axis !== curAxis) return;   // so did the labels or the slice
         applyNColorPalette();   // set the per-group palette BEFORE the mask render
-        window.__viewerSetMaskSlice(_bufToU32(r, await r.arrayBuffer()));   // groups or labels
+        window.__viewerSetMaskSlice(labels);
       } catch (e) { /* leave current mask on transient error */ }
     }
     // app.js calls this when the label coloring mode switches: reload the slice
@@ -425,15 +429,29 @@
     }
     // Send an edit to the server, which owns the labels, then show the labels it has:
     // the edited ones, or after a refused edit the ones before it, so that a stroke
-    // which was not saved does not stay in the view.
-    async function sendEdit(path, query, init, failed) {
-      const j = await post(path, query, init, failed);
+    // which was not saved does not stay in the view. Edits go one at a time, in the order
+    // they were made: an undo must not arrive before the stroke it takes back.
+    let edits = Promise.resolve(), editsWaiting = 0, labelsOld = false;
+    function sendEdit(path, query, init, failed) {
+      editsWaiting += 1;
+      // (the image tells the server which mask is meant, if it has opened another one)
+      query += (query ? "&" : "?") + "image=" + encodeURIComponent(cfg.imagePath);
+      edits = edits.then(() => post(path, query, init, failed)).then(edited).catch(console.error);
+      return edits.then(showEdited);
+    }
+    window.__viewerVolumeEditsSent = () => edits;        // (awaited before another image opens)
+    function edited(j) {
+      editsWaiting -= 1;
       if (j) {
         hasMask = true; window.__viewerMaskEdited = false;
         srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
         showSaveError(j.saveError);
       }
-      if (!j || j.changed !== false) await labelsChanged();
+      if (!j || j.changed !== false) labelsOld = true;
+    }
+    async function showEdited() {
+      if (editsWaiting) return;                         // (once, after the last of them)
+      if (labelsOld) { labelsOld = false; await labelsChanged(); }
       else if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();   // (nothing left to undo)
     }
     // The server could not write its labels to their file (a full disk, a read-only
@@ -458,7 +476,7 @@
 
     // ----- server-owned undo / redo (the mask volume is the source of truth) -----
     let srvCanUndo = false, srvCanRedo = false;
-    window.__viewerVolumeActive = () => !!(cfg.isVolume && hasMask);
+    window.__viewerVolumeActive = () => !!(cfg.isVolume && (hasMask || editsWaiting));
     window.__viewerVolumeCanUndo = () => srvCanUndo;
     window.__viewerVolumeCanRedo = () => srvCanRedo;
     window.__viewerVolumeUndo = () => sendEdit("undo", "", {}, "Undo failed");
@@ -527,6 +545,7 @@
       // no 3D fill/erase on labels you cannot see (picking a color is fine)
       if (toolMode !== "picker" && window.__viewerLabelsVisible && !window.__viewerLabelsVisible()) return;
       const init = { headers: { "content-type": "application/json" }, body: JSON.stringify(ray) };
+      await edits;                                      // (pick among the labels as they are after those)
       const picking = toolMode === "picker";
       const hit = await post("pick_ray", "", init, picking ? "Nothing picked" : "Fill not saved");
       if (!hit) return;
