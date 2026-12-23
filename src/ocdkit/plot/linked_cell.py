@@ -124,11 +124,15 @@ def emit_linked_cell(svg, i, tile_info, link_ctx, yaxis_w,
             and (is_mask_tile or all_outlined)):
         filled = (seg_overlay_mode == 'filled' and is_mask_tile)
         if filled:
-            # Filled Masks: per-cell colored fills (unique to this tile).
+            # Filled Masks: per-cell colored fills (unique to this tile). The loops
+            # of one color share a path: a hole runs the other way round than the
+            # cell around it, so it stays open.
             sc = link_ctx['outline_scale']
+            fills = {}
             for verts, rgba in link_ctx['polys']:
-                pts = ' '.join(f'{vx * sc:.2f},{vy * sc:.2f}' for vx, vy in verts)
-                inner.append(f'<polygon points="{pts}" fill="{rgba_to_css(rgba)}"/>')
+                pts = 'L'.join(f'{vx * sc:.2f},{vy * sc:.2f}' for vx, vy in verts)
+                fills.setdefault(rgba_to_css(rgba), []).append(f'M{pts}Z')
+            inner += [f'<path d="{"".join(d)}" fill="{css}"/>' for css, d in fills.items()]
         else:
             # Stroked outlines: reference the shared <defs> group of smooth
             # Bézier <path>s (defined once) so dense all_outlined grids stay
@@ -233,7 +237,8 @@ def block_mean_cap(img, max_texture_px):
 
 def polys_to_smooth_paths(polys, scale, *, simplify_px=1.5):
     """Closed Catmull-Rom (→ cubic Bézier) smooth-outline ``<path>`` strings,
-    one per polygon, in texture coords (verts × ``scale``).
+    one per polygon (so one per piece and one per hole of a cell), in texture
+    coords (verts × ``scale``).
 
     Each boundary is decimated then drawn as a CLOSED cubic Bézier spline
     through the survivors — smooth curves instead of pixel-stair corners,
