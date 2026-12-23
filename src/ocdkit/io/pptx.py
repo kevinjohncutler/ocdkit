@@ -5,8 +5,8 @@
 import re as _re
 
 _SVG_ROOT_RE = _re.compile(rb"(<svg\b[^>]*?)>", _re.DOTALL)
-_SVG_WIDTH_ATTR_RE = _re.compile(rb'\s+width="[^"]*"')
-_SVG_HEIGHT_ATTR_RE = _re.compile(rb'\s+height="[^"]*"')
+_SVG_WIDTH_ATTR_RE = _re.compile(rb'\s+width="([^"]*)"')
+_SVG_HEIGHT_ATTR_RE = _re.compile(rb'\s+height="([^"]*)"')
 
 
 def _set_svg_root_dimensions(svg_bytes: bytes,
@@ -17,12 +17,20 @@ def _set_svg_root_dimensions(svg_bytes: bytes,
     (the root) so PowerPoint's SVG renderer + convert-to-shapes use
     these as the canvas size — making SVG user units map 1:1 to the
     intended on-slide geometry.  Any pre-existing ``width`` / ``height``
-    attributes on the root are removed first to avoid duplicates.
+    attributes on the root are removed first to avoid duplicates.  Without
+    a ``viewBox`` they are all that says how large the drawing is, so they
+    become one.
     """
+    from .svg_scale import length_in_pixels
     m = _SVG_ROOT_RE.search(svg_bytes)
     if not m:
         return svg_bytes
     open_tag = m.group(1)
+    if b"viewBox=" not in open_tag:
+        old = [attr.search(open_tag) for attr in (_SVG_WIDTH_ATTR_RE, _SVG_HEIGHT_ATTR_RE)]
+        old = [length_in_pixels(a[1].decode()) if a else None for a in old]
+        if all(old):
+            open_tag += f' viewBox="0 0 {old[0]:.6g} {old[1]:.6g}"'.encode()
     open_tag = _SVG_WIDTH_ATTR_RE.sub(b"", open_tag, count=1)
     open_tag = _SVG_HEIGHT_ATTR_RE.sub(b"", open_tag, count=1)
     new_attrs = f' width="{width_in:.4f}in" height="{height_in:.4f}in"'.encode()
@@ -271,12 +279,6 @@ def _attach_svg_to_pptx(pptx_path, slide_idx_to_svg, *, rewrite_dims=True):
             zout.writestr(f"ppt/media/{info['svg_name']}", info["svg_bytes"])
 
     shutil.move(str(work), str(pptx_path))
-
-
-# ─────────────────────── convert-to-shapes fidelity ──────────────────────────
-# NOTE: the PowerPoint "Convert to Shapes" SVG fidelity fixes moved to
-# ocdkit.io.figure.apply_convert_to_shapes_fixes (next to the svgBlip
-# embedding they correct); imported at the call site below.
 
 
 def _array_to_mpl_figure(arr, render_dpi):
@@ -1068,7 +1070,7 @@ def figs_to_deck_precise_combined(
         _attach_svg_to_pptx(out_path, slide_idx_to_svg)
         # Make PowerPoint "Convert to Shapes" faithful: correct text size (96dpi
         # bake), no figure distortion (aspect lock), no text shift (zero insets).
-        from .figure import apply_convert_to_shapes_fixes
+        from .svg_scale import apply_convert_to_shapes_fixes
         apply_convert_to_shapes_fixes(out_path)
         if verbose:
             print(f"  attached native SVG to {len(slide_idx_to_svg)} slide(s)")
