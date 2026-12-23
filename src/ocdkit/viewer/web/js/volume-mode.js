@@ -400,18 +400,23 @@
                { headers: { "content-type": "application/octet-stream" }, body: fp.buffer }, "Stroke not saved");
     };
 
-    // POST to this session. Returns the reply, or null after telling the user what
-    // failed and why, in the server's words when it gave some.
+    // fetch, with an error that says why when there is no good reply: in the server's
+    // words when it gave some.
+    async function request(url, init) {
+      const r = await fetch(url, init).catch(() => { throw new Error("no answer from the viewer server"); });
+      if (r.ok) return r;
+      const j = await r.json().catch(() => ({}));
+      throw new Error((typeof j.detail === "string" && j.detail) || j.error || "HTTP " + r.status);
+    }
+    // POST to this session. Returns the reply, or null after telling the user what failed.
     async function post(path, query, init, failed) {
-      let why = "no answer from the viewer server";
       try {
-        const r = await fetch("/api/" + path + "/" + encodeURIComponent(cfg.sessionId) + query, { method: "POST", ...init });
-        const j = await r.json().catch(() => ({}));
-        if (r.ok) return j;
-        why = (typeof j.detail === "string" && j.detail) || j.error || "HTTP " + r.status;
-      } catch (e) { /* no connection */ }
-      showStatus(failed + ": " + why, ERROR_MS);
-      return null;
+        const r = await request("/api/" + path + "/" + encodeURIComponent(cfg.sessionId) + query, { method: "POST", ...init });
+        return await r.json();
+      } catch (e) {
+        showStatus(failed + ": " + e.message, ERROR_MS);
+        return null;
+      }
     }
     // Send an edit to the server, which owns the labels, then show the labels it has:
     // the edited ones, or after a refused edit the ones before it, so that a stroke
@@ -496,8 +501,7 @@
         let kind, r, buf;
         do {                            // (again if the coloring mode switched mid-fetch)
           kind = maskKind();
-          r = await fetch("/api/ncolor_volume/" + encodeURIComponent(cfg.sessionId) + "?kind=" + kind);
-          if (!r.ok) throw new Error("HTTP " + r.status);
+          r = await request("/api/ncolor_volume/" + encodeURIComponent(cfg.sessionId) + "?kind=" + kind);
           buf = await r.arrayBuffer();
         } while (kind !== maskKind());
         if (!vgpu || seq !== labelSeq) return;
@@ -656,8 +660,7 @@
       return offset % C.BYTES_PER_ELEMENT ? new C(buf.slice(offset), 0, n) : new C(buf, offset, n);
     }
     async function fetchVolumeRaw(sid, kind) {
-      const r = await fetch("/api/volume_raw/" + encodeURIComponent(sid) + "?kind=" + (kind || "group"));
-      if (!r.ok) throw new Error("volume_raw " + r.status);
+      const r = await request("/api/volume_raw/" + encodeURIComponent(sid) + "?kind=" + (kind || "group"));
       const buf = await r.arrayBuffer();
       const [W, H, D] = r.headers.get("X-Shape").split(",").map(Number), N = W * H * D;
       const decoded = { meta: { dim: 3, axes: ["t", "y", "x"], depth: D, height: H, width: W },
@@ -711,10 +714,12 @@
           hdr: !!(window.OcdHdrUI && window.OcdHdrUI.enabled && window.OcdHdrUI.available && !window.OcdHdrUI.light),
           gain: (window.OcdHdrUI && window.OcdHdrUI.gain) || 1,
           transparent: !!(window.OcdHdrUI && window.OcdHdrUI.transparent),   // transparent low end
+          onLost: () => deviceLost(),
           onCameraChange: () => { if (vgpu) camState = vgpu.getCamera(); saveVolState(); },
           onFps: (fps, scale) => showFps(fps, scale),
           labelPalette: window.__viewerLabelPalette ? window.__viewerLabelPalette() : null,
         });
+        if (!vgpu) throw new Error("no graphics device");
         gpuKind = decoded.mask ? kind : null;
         vgpu.setOverlay("axes", false);
         attach3DBrush(vgpu);                                       // draw / erase paint on the render
@@ -733,6 +738,7 @@
           showStatus(`3D ready in ${Math.round(t - t0)} ms  (data ${Math.round(tData - t0)}, GPU ${Math.round(t - tData)})`, 2500);
         });
         applyLabelVisibilityToGpu();   // respect the current label style (e.g. hidden) on creation
+        if (spinToggle && spinToggle.checked) { vgpu.setSpinAxis(curSpinAxis); vgpu.setSpin(true); }   // (after a lost device)
         if (gpuKind && gpuKind !== maskKind()) setTimeout(() => sync3DColors().catch(() => {}), 0);   // mode switched mid-load
         return vgpu;
       })();
@@ -740,21 +746,36 @@
         return await loading;
       } catch (e) {
         console.error("[volume-mode] failed to load 3D view", e);
-        btn3d.disabled = true;
-        btn3d.title = "3D view failed to load";
+        showStatus("The 3D view failed to load: " + e.message, ERROR_MS);
         loading = null;
         return null;
       }
     }
 
-    // Draw the volume with the server's current labels. False when there is no 3D view.
+    // Draw the volume with the server's current labels, or go back to the slices when
+    // there is no 3D view (ensureVolume has said why; the 3D button tries again).
+    // Returns whether 3D is shown.
     async function show3D() {
       const g = await ensureVolume();
-      if (!g) return false;
+      if (!g) { if (mode === "3d") await setMode("2d"); return false; }
       applyLabelVisibilityToGpu();
       g.render();
       if (mask3dStale) await refresh3DLabels();
       return true;
+    }
+
+    // The graphics device is gone, and the view with it. Build a new one with the same
+    // camera, unless one was lost only seconds ago: a new view does not help then.
+    let lostAt = -Infinity;
+    async function deviceLost() {
+      const again = performance.now() - lostAt < 10000;
+      lostAt = performance.now();
+      if (vgpu) { camState = vgpu.getCamera(); vgpu.destroy(); }
+      vgpu = null; window.__volumeGPU = null; loading = null;
+      if (mode !== "3d") return;                         // (built when 3D opens again)
+      if (!again) { await show3D(); return; }
+      showStatus("The 3D view closed: the graphics device was lost twice", ERROR_MS);
+      await setMode("2d");
     }
 
     async function setMode(next) {
@@ -784,7 +805,7 @@
         if (window.ViewerUI && ViewerUI.refreshSlider) ViewerUI.refreshSlider("sliceSlider");   // (measured 0 while hidden)
         if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
       }
-      if (is3d && !(await show3D())) { mode = "2d"; setMode("2d"); }
+      if (is3d) await show3D();
       saveVolState();
     }
 
@@ -1243,18 +1264,9 @@
           syncDensityRow();
           setStyleButtonsFor3D(true);
           if (window.__viewerSetMaskDisplayMode) window.__viewerSetMaskDisplayMode(saved3dMode || "solid");
-          if (await show3D()) {
-            await showSlice(slice);     // prep the hidden 2D view so switching back is instant + matched
-          } else {                      // WebGPU unavailable → fall back to 2D
-            mode = "2d";
-            canvas2d.style.visibility = ""; if (brush) brush.style.visibility = "";
-            vcanvas.hidden = true; sliceBar.hidden = false;
-            setSegActive(btn2d, true); setSegActive(btn3d, false);
-            if (axisRow) axisRow.hidden = false; if (projRow) projRow.hidden = true; syncDensityRow();
-            setStyleButtonsFor3D(false);
-            await showSlice(slice);
-            if (window.__viewerSetMaskDisplayMode) window.__viewerSetMaskDisplayMode(saved2dMode || "outline");
-          }
+          const shown = await show3D();
+          await showSlice(slice);       // prep the hidden 2D view so switching back is instant + matched
+          if (!shown && window.__viewerSetMaskDisplayMode) window.__viewerSetMaskDisplayMode(saved2dMode || "outline");
         } else {
           // 2D restore: load image+mask at the restored axis/slice, THEN apply the
           // remembered 2D style (showSlice/reinit can reset the display mode).

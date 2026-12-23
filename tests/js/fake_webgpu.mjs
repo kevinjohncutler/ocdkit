@@ -36,7 +36,7 @@ function fakeDevice() {
   const device = {
     limits: { maxTextureDimension2D: 8192, maxTextureDimension3D: 2048 },
     submits: 0, textures: [], writes: [], destroyed: false,
-    destroy() { this.destroyed = true; },
+    destroy() { this.destroyed = true; this.lose("destroyed"); },
     createTexture(d) { const t = { ...d, createView: () => ({}), destroy: noop }; this.textures.push(t); return t; },
     createCommandEncoder: () => ({ beginComputePass: () => pass, beginRenderPass: () => pass, finish: () => ({}) }),
     queue: {
@@ -44,6 +44,7 @@ function fakeDevice() {
       writeBuffer: noop, submit() { device.submits++; }, onSubmittedWorkDone: async () => {},
     },
   };
+  device.lost = new Promise((resolve) => { device.lose = (reason = "unknown") => resolve({ reason, message: reason }); });
   for (const k of ["Buffer", "ShaderModule", "BindGroupLayout", "PipelineLayout", "BindGroup", "ComputePipeline", "RenderPipeline"])
     device["create" + k] = () => ({});
   devices.push(device);

@@ -194,6 +194,10 @@
       this._frames = new Set();                    // animation frames still to come
     }
 
+    /** A view of a decoded volume on `canvas`, or null where the browser offers no
+     *  graphics device. Throws when the view cannot be built. `opts.onLost` is called
+     *  if the browser takes the device away later on (the GPU process restarted, the
+     *  computer slept): the view is dead then, and a new one has to take its place. */
     static async create(canvas, decoded, opts = {}) {
       if (typeof navigator === "undefined" || !navigator.gpu) return null;
       let adapter, device;
@@ -207,6 +211,15 @@
 
       const self = new VolumeGPU();
       self.canvas = canvas; self.device = device; self.ctx = ctx;
+      const lost = device.lost.then(() => { throw new Error("the graphics device was lost"); });
+      try { await Promise.race([self._start(decoded, opts), lost]); }
+      catch (e) { self.destroy(); throw e; }
+      device.lost.then(() => { if (!self._destroyed && opts.onLost) opts.onLost(); });
+      return self;
+    }
+
+    async _start(decoded, opts) {
+      const self = this, { device, ctx } = this;
       // Whine experiment: opts.sdrCanvas configures a plain 8-bit sRGB surface
       // (exactly what a WebGL mesh viewer uses) instead of our 16-bit-float
       // display-p3 extended one — to test if the per-frame present of the wide
@@ -233,6 +246,7 @@
       const [fragCode, ccode, bcode] = await Promise.all([
         _get(opts.shaderUrl || "js/raymarch.wgsl"),
         _get(opts.computeUrl || "js/raymarch_compute.wgsl"), _get(opts.blitUrl || "js/blit.wgsl")]);
+      if (self._destroyed) return;                     // (the device was lost meanwhile)
       self._fragCode = fragCode;
       self.bgl = device.createBindGroupLayout({
         entries: [
@@ -291,7 +305,6 @@
       }
       self._initCamera(opts);
       self.render();
-      return self;
     }
 
     _initState(decoded, opts) {

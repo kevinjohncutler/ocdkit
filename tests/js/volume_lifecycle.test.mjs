@@ -59,5 +59,35 @@ await test("a destroyed view is released", async () => {
   assert.equal(ref.deref(), undefined);
 });
 
+await test("a lost device is reported once, and destroy() is not a loss", async () => {
+  const canvas = makeCanvas();
+  let lost = 0;
+  const g = await create(canvas, { onLost: () => { lost++; } });
+  devices.at(-1).lose();
+  await settle();
+  assert.equal(lost, 1);
+  g.destroy(); await settle();
+  assert.equal(lost, 1);
+  (await create(canvas, { onLost: () => { lost++; } })).destroy(); await settle();
+  assert.equal(lost, 1);
+});
+
+await test("a view that cannot be built leaves nothing running", async () => {
+  const canvas = makeCanvas(), realFetch = globalThis.fetch;
+  let lost = 0;
+  const failed = async (cause) => {
+    const p = create(canvas, { onLost: () => { lost++; } });
+    await cause(p); await settle();
+    assert.ok(devices.at(-1).destroyed);
+    assert.deepEqual([frames.size, intervals.size, lost], [0, 0, 0]);
+  };
+  await failed(async (p) => { await null; await null; await null; devices.at(-1).lose(); await assert.rejects(p, /lost/); });
+  const initCamera = VolumeGPU.prototype._initCamera;
+  VolumeGPU.prototype._initCamera = () => { throw new Error("no camera"); };
+  try { await failed((p) => assert.rejects(p, /no camera/)); } finally { VolumeGPU.prototype._initCamera = initCamera; }
+  globalThis.fetch = async () => { throw new Error("no server"); };
+  try { await failed((p) => assert.rejects(p, /no server/)); } finally { globalThis.fetch = realFetch; }
+});
+
 console.log(`${n} passed`);
 process.exit(0);

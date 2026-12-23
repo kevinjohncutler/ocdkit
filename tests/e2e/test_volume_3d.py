@@ -208,3 +208,44 @@ def test_c_key_leaves_the_3d_view_alone(gpu_browser, viewer_server, tmp_path):
             pg.keyboard.press("c")
             pg.wait_for_timeout(200)
             assert _colored(pg) == pytest.approx(colored, abs=0.01)
+
+
+def test_lost_graphics_device(gpu_browser, viewer_server, tmp_path):
+    with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
+        x, y = _center(pg)
+        _show(pg, "3d")
+        _drag(pg, x, y, 80)
+        pg.wait_for_timeout(300)
+        colored, camera = _colored(pg), pg.evaluate("window.__volumeMode.gpu().getCamera()")
+        lose = """async () => { const g = window.__volumeMode.gpu(); g.device.destroy();
+                               for (let i = 0; i < 100 && window.__volumeMode.gpu() === g; i++) await new Promise((r) => setTimeout(r, 50));
+                               return window.__volumeMode.gpu() !== g; }"""
+        assert pg.evaluate(lose)
+        pg.wait_for_function("window.__volumeMode.gpu()")
+        pg.wait_for_timeout(500)
+        assert pg.evaluate("window.__volumeMode.getMode()") == "3d"
+        assert pg.evaluate("window.__volumeMode.gpu().getCamera()") == camera
+        assert colored > 0.2 and _colored(pg) == pytest.approx(colored, abs=0.01)
+        _delete_at(pg, x, y)
+        assert _cells(pg) == 99
+        # lost again right away: a new view does not help
+        assert pg.evaluate(lose)
+        assert "graphics device" in _status(pg)
+        assert pg.evaluate("window.__volumeMode.getMode()") == "2d"
+        pg.click("#viewModePanel [data-view='3d']")
+        pg.wait_for_function("window.__volumeMode.gpu()")
+
+
+def test_failed_3d_load_can_be_tried_again(gpu_browser, viewer_server, tmp_path):
+    with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
+        style = pg.evaluate("window.__viewerMaskDisplayMode()")
+        pg.route("**/api/volume_raw/**", lambda route: route.fulfill(
+            status=500, json={"ok": False, "error": "internal server error", "detail": "MemoryError: "}))
+        pg.click("#viewModePanel [data-view='3d']")
+        assert "MemoryError" in _status(pg)
+        assert pg.evaluate("window.__volumeMode.getMode()") == "2d"
+        assert pg.evaluate("window.__viewerMaskDisplayMode()") == style
+        pg.unroute("**/api/volume_raw/**")
+        pg.click("#viewModePanel [data-view='3d']")
+        pg.wait_for_function("window.__volumeMode.gpu()", timeout=5000)
+        assert pg.evaluate("window.__volumeMode.getMode()") == "3d"
