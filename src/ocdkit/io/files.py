@@ -1,5 +1,6 @@
 """File discovery and download utilities."""
 
+import glob
 import os
 import re
 import ssl
@@ -57,7 +58,7 @@ def get_image_files(folder, mask_filter='_masks', img_filter='',
     look_one_level_down : bool
         Also search immediate subdirectories.
     extensions : sequence of str
-        File extensions to include (without dot).
+        File extensions to include (without dot), in any letter case.
     pattern : str, optional
         Regex pattern the stem must match (anchored to end).
 
@@ -71,27 +72,22 @@ def get_image_files(folder, mask_filter='_masks', img_filter='',
     ValueError
         If no images are found.
     """
-    import glob
-
     mask_filters = ['_cp_masks', '_cp_output', '_flows', mask_filter]
+    endings = tuple('.' + ext.lower() for ext in extensions)
 
-    folders = []
+    # Only the folder is escaped: it may be called "run [1]". The * skips hidden
+    # files, such as the ._ copies that macOS writes on some network drives.
+    folder = glob.escape(str(folder))
+    listings = [os.path.join(folder, '*')]
     if look_one_level_down:
-        folders = natsorted(glob.glob(os.path.join(folder, "*", '')))
-    folders.append(str(folder))
+        listings.append(os.path.join(folder, '*', '*'))
 
-    image_names = []
-    for d in folders:
-        for ext in extensions:
-            image_names.extend(glob.glob(d + ('/*%s.' + ext) % img_filter))
-
-    image_names = natsorted(image_names)
+    image_names = natsorted(im for listing in listings for im in glob.glob(listing)
+                            if im.lower().endswith(endings))
     filtered = []
     for im in image_names:
         stem = os.path.splitext(im)[0]
-        good = not any(mf and stem.endswith(mf) for mf in mask_filters)
-        if img_filter and stem[-len(img_filter):] != img_filter:
-            good = False
+        good = stem.endswith(img_filter) and not any(mf and stem.endswith(mf) for mf in mask_filters)
         if pattern is not None:
             good = good and bool(re.search(pattern + r'$', stem))
         if good:

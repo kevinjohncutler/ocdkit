@@ -3,7 +3,7 @@
 import os
 import platform
 import re
-from pathlib import Path
+from pathlib import Path, PurePath
 
 
 def check_dir(path):
@@ -13,7 +13,7 @@ def check_dir(path):
 
 
 def getname(path, prefix='', suffix='', padding=0):
-    """Return the file stem of *path*, optionally stripping *prefix*/*suffix*.
+    """Return the file stem of *path*, without *prefix* at its start and *suffix* at its end.
 
     Parameters
     ----------
@@ -26,7 +26,8 @@ def getname(path, prefix='', suffix='', padding=0):
     padding : int
         Zero-pad the result to this width.
     """
-    return os.path.splitext(Path(path).name)[0].replace(prefix, '').replace(suffix, '').zfill(padding)
+    stem = os.path.splitext(Path(path).name)[0]
+    return stem.removeprefix(prefix).removesuffix(suffix).zfill(padding)
 
 
 def adjust_file_path(file_path):
@@ -38,7 +39,7 @@ def adjust_file_path(file_path):
 
     Parameters
     ----------
-    file_path : str
+    file_path : str or Path
         The original file path.
 
     Returns
@@ -46,9 +47,11 @@ def adjust_file_path(file_path):
     str
         The adjusted file path.
     """
+    if isinstance(file_path, PurePath):
+        file_path = file_path.as_posix()    # forward slashes on Windows too, for the patterns below
     system = platform.system()
     if system == 'Darwin':
-        return re.sub(r'^/home/\w+', lambda _m: '/Volumes', file_path)
+        return re.sub(r'^/home/[^/]+', lambda _m: '/Volumes', file_path)
     elif system == 'Linux':
         home_dir = os.path.expanduser('~')
         return re.sub(r'^/Volumes', lambda _m: home_dir, file_path)

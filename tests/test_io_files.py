@@ -1,15 +1,18 @@
-"""Tests for ocdkit.io downloads: complete or not at all, and never unverified."""
+"""Tests for ocdkit.io: finding image files, their names, and downloads."""
 import http.server
+import ntpath
 import os
+import platform
 import ssl
 import sys
 import threading
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from urllib.error import URLError
 
 import pytest
 
-from ocdkit.io import download_url_to_file
+from ocdkit.io import adjust_file_path, download_url_to_file, get_image_files, getname
 
 BODY = bytes(range(256)) * 400          # several times the read size, so the loop runs more than once
 
@@ -145,3 +148,81 @@ class TestDownloadCertificates:
         from ocdkit.tls import LocalCA
 
         return str(LocalCA(dir=folder).cert_path)
+
+
+class TestGetImageFiles:
+    @staticmethod
+    def _touch(folder, *names):
+        folder.mkdir(exist_ok=True)
+        for name in names:
+            (folder / name).touch()
+        return folder
+
+    def test_folder_name_with_brackets(self, tmp_path):
+        folder = self._touch(tmp_path / "run [1]", "a.png")
+        assert get_image_files(str(folder)) == [os.path.join(str(folder), "a.png")]
+        assert get_image_files(folder) == get_image_files(str(folder))
+
+    def test_extensions_in_any_case(self, tmp_path):
+        self._touch(tmp_path, "a.PNG", "b.TIF", "c.Tiff", "d.jpg", "a_masks.PNG", "notes.TXT")
+        names = [os.path.basename(f) for f in get_image_files(tmp_path)]
+        assert names == ["a.PNG", "b.TIF", "c.Tiff", "d.jpg"]
+        assert get_image_files(tmp_path, extensions=("PNG",)) == [os.path.join(str(tmp_path), "a.PNG")]
+
+    def test_look_one_level_down(self, tmp_path):
+        self._touch(tmp_path, "top.tif")
+        self._touch(tmp_path / "s [2]", "im10.tif", "im2.TIF")
+        self._touch(tmp_path / "s [2]" / "deeper", "no.tif")
+        assert get_image_files(tmp_path, look_one_level_down=True) == [
+            os.path.join(str(tmp_path), *parts) for parts in (("s [2]", "im2.TIF"), ("s [2]", "im10.tif"), ("top.tif",))]
+
+    def test_relative_folder_stays_relative(self, tmp_path, monkeypatch):
+        monkeypatch.chdir(tmp_path)
+        self._touch(tmp_path / "tr", "im0.tif")
+        assert get_image_files("tr") == get_image_files("tr/") == [os.path.join("tr", "im0.tif")]
+
+    def test_hidden_files_stay_out(self, tmp_path):
+        """macOS writes a ._ file next to each image on some network drives."""
+        self._touch(tmp_path, "a.tif", "._a.tif")
+        self._touch(tmp_path / ".trash", "b.tif")
+        assert get_image_files(tmp_path, look_one_level_down=True) == [os.path.join(str(tmp_path), "a.tif")]
+
+    def test_extension_with_two_parts(self, tmp_path):
+        self._touch(tmp_path, "a.ome.tif", "b.tif")
+        assert get_image_files(tmp_path, extensions=("ome.tif",)) == [os.path.join(str(tmp_path), "a.ome.tif")]
+
+    def test_missing_folder(self, tmp_path):
+        with pytest.raises(ValueError, match="no images"):
+            get_image_files(tmp_path / "missing")
+
+
+@pytest.mark.parametrize("path, options, name", [
+    ("img_01_img_02.tif", dict(prefix="img_"), "01_img_02"),
+    ("a_masks_b_masks.png", dict(suffix="_masks"), "a_masks_b"),
+    ("img_masks_1.png", dict(suffix="_masks"), "img_masks_1"),
+    ("pre_name_suf.tif", dict(prefix="pre_", suffix="_suf"), "name"),
+    ("t_7.tif", dict(prefix="t_", padding=3), "007"),
+    ("folder/exp.ome.tif", {}, "exp.ome"),
+])
+def test_getname_strips_only_the_ends(path, options, name):
+    assert getname(path, **options) == getname(Path(path), **options) == name
+
+
+@pytest.mark.parametrize("system, path, adjusted", [
+    ("Darwin", "/home/first.last/Data/x", "/Volumes/Data/x"),
+    ("Darwin", "/home/first-last/Data/x", "/Volumes/Data/x"),
+    ("Darwin", "/home/alice/Data/x", "/Volumes/Data/x"),
+    ("Darwin", "/data/home/alice/x", "/data/home/alice/x"),
+    ("Linux", "/Volumes/Data/x", "/home/tester/Data/x"),
+    ("Linux", "/home/first.last/Data/x", "/home/first.last/Data/x"),
+    ("Windows", "/home/first.last/Data/x", r"C:\Users\Tester\Data\x"),
+    ("Windows", "/Volumes/Data/x", r"C:\Users\Tester\Data\x"),
+])
+def test_adjust_file_path(monkeypatch, system, path, adjusted):
+    home = {"Windows": r"C:\Users\Tester"}.get(system, "/home/tester")
+    monkeypatch.setattr(platform, "system", lambda: system)
+    monkeypatch.setattr(os.path, "expanduser", lambda _: home)
+    if system == "Windows":
+        monkeypatch.setattr(os.path, "normpath", ntpath.normpath)
+    path_type = PureWindowsPath if system == "Windows" else PurePosixPath
+    assert adjust_file_path(path) == adjust_file_path(path_type(path)) == adjusted
