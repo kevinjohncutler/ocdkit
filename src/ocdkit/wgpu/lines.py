@@ -10,8 +10,10 @@ V9's 4 shaders → 1 template (2 passes) + 1 scatter kernel.
 """
 
 import argparse
+import functools
 import logging
 import math
+import threading
 import time
 from collections import OrderedDict
 
@@ -1691,6 +1693,16 @@ def _max_storage_bytes(device):
     return min(limits["max-buffer-size"], limits["max-storage-buffer-binding-size"])
 
 
+def _one_at_a_time(render):
+    """Let threads that share a renderer take turns. They share its buffers, and
+    the GPU library ends Python if one of them is submitted while it is mapped."""
+    @functools.wraps(render)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return render(self, *args, **kwargs)
+    return wrapper
+
+
 class DensityLineRenderer:
     NUM_BINS = 1024
     COVERAGE_SCALE = 256.0
@@ -1711,6 +1723,7 @@ class DensityLineRenderer:
         self.adapter = ctx.adapter
         self.device = ctx.device
         self._ctx = ctx
+        self._lock = threading.Lock()
         self._create_resources()
 
     def _create_resources(self):
@@ -1789,6 +1802,7 @@ class DensityLineRenderer:
                 f"reads at most {limit:,} bytes at once. Draw fewer lines per call.")
         return self.device.create_buffer_with_data(data=data, usage=wgpu.BufferUsage.STORAGE)
 
+    @_one_at_a_time
     def render(self, x_pixels, y_pixels, num_lines, num_points, half_width,
                transfer_fn="eq_hist", color_scale=1.0, mode='lines', return_density=False,
                cmap_name="magma", core_floor_idx=None, core_floor_lightness=0.2,

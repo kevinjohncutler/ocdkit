@@ -1,5 +1,7 @@
 """The GPU line renderer: memory it keeps, large canvases, and silent output."""
 import gc
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -90,6 +92,25 @@ def test_prewarm_is_used_by_the_next_render():
     ow.render_spectra_wgpu(_spectra(), 70, 50)
     assert list(lines._RENDERER_CACHE) == [(70, 50)]
     assert lines._RENDERER_CACHE[(70, 50)] is renderer
+
+
+def test_threads_can_share_a_canvas_size():
+    # A failure ends Python without an exception, so this runs in its own process.
+    code = '''
+import threading
+import numpy as np
+from ocdkit.wgpu import rasterize_spectra
+data = np.random.default_rng(0).random((30, 200))
+draw = lambda: rasterize_spectra(data, plot_width=100, plot_height=80, x_range=(0, 200), y_range=(0, 1))
+expected, same = draw(), []
+work = lambda: same.extend(np.array_equal(draw(), expected) for _ in range(15))
+threads = [threading.Thread(target=work) for _ in range(4)]
+[t.start() for t in threads]
+[t.join() for t in threads]
+assert len(same) == 60 and all(same)
+'''
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
+    assert run.returncode == 0, run.stderr[-2000:]
 
 
 def test_too_many_values_for_the_adapter(monkeypatch):
