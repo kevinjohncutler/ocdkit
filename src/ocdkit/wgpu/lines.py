@@ -10,13 +10,42 @@ V9's 4 shaders → 1 template (2 passes) + 1 scatter kernel.
 """
 
 import argparse
+import logging
 import math
 import time
+from collections import OrderedDict
+
 import numpy as np
 
 import wgpu
 
-_RENDERER_CACHE = {}
+_log = logging.getLogger(__name__)
+
+
+class _RendererCache(OrderedDict):
+    """The renderers used last, by ``(width, height)``.
+
+    Every renderer holds GPU buffers the size of its canvas, and resizing a
+    figure asks for many sizes. A dropped renderer frees its buffers as soon as
+    nobody else holds it, so a caller in the middle of a render is not affected.
+    """
+    LIMIT = 4
+
+    def get(self, key, default=None):
+        try:
+            self.move_to_end(key)
+        except KeyError:
+            return default
+        return super().get(key, default)
+
+    def __setitem__(self, key, renderer):
+        super().__setitem__(key, renderer)
+        self.move_to_end(key)
+        while len(self) > self.LIMIT:
+            self.popitem(last=False)
+
+
+_RENDERER_CACHE = _RendererCache()
 _LUT_CACHE = {}
 
 
@@ -541,7 +570,7 @@ def generate_point_data(num_sine_lines, num_cosine_lines, num_points, width, hei
     x_row = np.linspace(0, width, num_points, dtype=np.float32)
     x_pixels = np.broadcast_to(x_row[np.newaxis, :], (num_lines, num_points)).copy()
 
-    print(f"Generated {num_lines:,} lines x {num_points} pts in {(time.time()-t0)*1000:.0f}ms")
+    _log.debug("Generated %d lines x %d pts in %.0fms", num_lines, num_points, (time.time() - t0) * 1000)
     return x_pixels, y_pixels, num_lines
 
 
@@ -655,11 +684,7 @@ def render_spectra_wgpu(
 
     own_renderer = renderer is None
     if own_renderer:
-        cache_key = (render_width, render_height)
-        renderer = _RENDERER_CACHE.get(cache_key)
-        if renderer is None:
-            renderer = DensityLineRenderer(render_width, render_height)
-            _RENDERER_CACHE[cache_key] = renderer
+        renderer = get_renderer(render_width, render_height)
     elif renderer.width != render_width or renderer.height != render_height:
         raise ValueError(
             f"Provided renderer size ({renderer.width}, {renderer.height}) does not match "
@@ -812,11 +837,7 @@ def rasterize_spectra(
 
     own_renderer = renderer is None
     if own_renderer:
-        cache_key = (int(plot_width), int(plot_height))
-        renderer = _RENDERER_CACHE.get(cache_key)
-        if renderer is None:
-            renderer = DensityLineRenderer(int(plot_width), int(plot_height))
-            _RENDERER_CACHE[cache_key] = renderer
+        renderer = get_renderer(plot_width, plot_height)
     elif renderer.width != plot_width or renderer.height != plot_height:
         raise ValueError(
             f"Provided renderer size ({renderer.width}, {renderer.height}) does not match "
@@ -1538,7 +1559,7 @@ class _GpuContext:
 
     def __init__(self):
         self.adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
-        print(f"GPU: {self.adapter.summary}")
+        _log.debug("GPU: %s", self.adapter.summary)
         self.device = self.adapter.request_device_sync()
         self._raster_cache = {}
         self._build_size_independent_pipelines()
@@ -1640,6 +1661,22 @@ def _get_gpu_context():
     return _GPU_CONTEXT
 
 
+def get_renderer(width, height):
+    """The cached ``DensityLineRenderer`` for this canvas size."""
+    key = (int(width), int(height))
+    renderer = _RENDERER_CACHE.get(key)
+    if renderer is None:
+        renderer = DensityLineRenderer(*key)
+        _RENDERER_CACHE[key] = renderer
+    return renderer
+
+
+def _max_storage_bytes(device):
+    """Largest storage buffer the shaders can read on this device."""
+    limits = device.limits
+    return min(limits["max-buffer-size"], limits["max-storage-buffer-binding-size"])
+
+
 class DensityLineRenderer:
     NUM_BINS = 1024
     COVERAGE_SCALE = 256.0
@@ -1688,35 +1725,13 @@ class DensityLineRenderer:
         self.hist_buffer2 = self.device.create_buffer(
             size=self.NUM_BINS * 4, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST)
 
-        # Over-allocate the x/y value buffers, but stay within the adapter's
-        # limits. Metal reports a 4 GB maxBufferSize so 100 M floats (400 MB)
-        # is fine there, but Vulkan adapters (e.g. NVIDIA TITAN RTX) cap
-        # maxBufferSize at 256 MB and maxStorageBufferBindingSize at 128 MB,
-        # so a fixed 400 MB allocation fails validation. Clamp to whichever
-        # limit is smaller. The shader only ever binds the used range
-        # (num_lines*num_points) so the smaller buffer is not a problem in
-        # practice for spectral line counts.
-        try:
-            limits = self.device.limits
-            max_buf = int(limits.get("max-buffer-size", 1 << 28))
-            max_bind = int(limits.get("max-storage-buffer-binding-size", max_buf))
-            buf_cap = min(max_buf, max_bind)
-        except Exception:
-            buf_cap = 1 << 27  # 128 MB fallback
-        MAX_VALUES = min(100_000_000, buf_cap // 4)
-        xy_bytes = MAX_VALUES * 4
-        self.x_buffer = self.device.create_buffer(
-            size=xy_bytes, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
-        self.y_buffer = self.device.create_buffer(
-            size=xy_bytes, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
-
         self.raster_uniforms_buffer = self.device.create_buffer(
             size=32, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self.color_lut_buffer = self.device.create_buffer(
             size=256 * 4, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
         self.color_uniforms_buffer = self.device.create_buffer(
             size=64, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
-        self.segment_valid_dummy_buffer = self.device.create_buffer_with_data(
+        self.unused_input_buffer = self.device.create_buffer_with_data(
             data=np.array([1], dtype=np.uint32).tobytes(),
             usage=wgpu.BufferUsage.STORAGE,
         )
@@ -1749,6 +1764,17 @@ class DensityLineRenderer:
         return _build_raster_shader(
             is_col_pass, shared_size=self.height if is_col_pass else self.width)
 
+    def _upload_values(self, values):
+        """Coordinates as a storage buffer that lives for one render, so the
+        renderer keeps nothing the size of the data."""
+        data = np.ascontiguousarray(values, dtype=np.float32)
+        limit = _max_storage_bytes(self.device)
+        if data.nbytes > limit:
+            raise ValueError(
+                f"{data.size:,} values per axis need {data.nbytes:,} bytes, but this GPU "
+                f"reads at most {limit:,} bytes at once. Draw fewer lines per call.")
+        return self.device.create_buffer_with_data(data=data, usage=wgpu.BufferUsage.STORAGE)
+
     def render(self, x_pixels, y_pixels, num_lines, num_points, half_width,
                transfer_fn="eq_hist", color_scale=1.0, mode='lines', return_density=False,
                cmap_name="magma", core_floor_idx=None, core_floor_lightness=0.2,
@@ -1770,8 +1796,7 @@ class DensityLineRenderer:
                                         core_alpha=core_alpha, downsample_factor=downsample_factor)
 
         # --- Line rendering ---
-        flat_y = np.ascontiguousarray(y_pixels.ravel())
-        self.device.queue.write_buffer(self.y_buffer, 0, flat_y)
+        y_buffer = self._upload_values(y_pixels)
 
         n_segs = max(num_points - 1, 0)
         if segment_valid is not None:
@@ -1784,7 +1809,7 @@ class DensityLineRenderer:
         else:
             seg_arr = np.ones(n_segs, dtype=np.uint32)
         all_segments_valid = True
-        seg_valid_buffer = self.segment_valid_dummy_buffer
+        seg_valid_buffer = self.unused_input_buffer
         if seg_arr.size > 0:
             all_segments_valid = bool(np.all(seg_arr != 0))
             seg_valid_buffer = self.device.create_buffer_with_data(
@@ -1807,6 +1832,7 @@ class DensityLineRenderer:
             # Analytical uniform-x path assumes all segments are connected.
             is_uniform_x = False
 
+        x_buffer = self.unused_input_buffer   # not read when x_step > 0
         if is_uniform_x:
             x_first = float(x_row0[0])
             x_step = float(x_diffs[0])
@@ -1814,15 +1840,13 @@ class DensityLineRenderer:
             max_abs_dy = float(np.max(np.abs(np.diff(y_pixels, axis=1)))) if num_points > 1 else 0.0
             needs_row_pass = max_abs_dy > abs(x_step)
             if needs_row_pass:
-                flat_x = np.ascontiguousarray(x_pixels.ravel())
-                self.device.queue.write_buffer(self.x_buffer, 0, flat_x)
+                x_buffer = self._upload_values(x_pixels)
                 # Disable analytical col path when row pass is active to avoid
                 # double-deposit at steep transitions.
                 x_step = 0.0
                 x_first = 0.0
         else:
-            flat_x = np.ascontiguousarray(x_pixels.ravel())
-            self.device.queue.write_buffer(self.x_buffer, 0, flat_x)
+            x_buffer = self._upload_values(x_pixels)
             x_first = 0.0
             x_step = 0.0
             needs_row_pass = True
@@ -1844,15 +1868,10 @@ class DensityLineRenderer:
 
         encoder = self.device.create_command_encoder()
 
-        # Bind only the USED range of the (over-allocated, 400 MB) x/y buffers — the
-        # full binding exceeds the 128 MB max-storage-buffer-binding-size on adapters
-        # like lavapipe (Metal's 4 GB limit hid this). Shader reads index up to
-        # num_lines*num_points, so that's the range it needs.
-        _xy_sz = max(4, int(num_lines) * int(num_points) * 4)
         raster_bind = self.device.create_bind_group(layout=self.raster_bind_layout, entries=[
             {"binding": 0, "resource": {"buffer": self.raster_uniforms_buffer}},
-            {"binding": 1, "resource": {"buffer": self.x_buffer, "offset": 0, "size": _xy_sz}},
-            {"binding": 2, "resource": {"buffer": self.y_buffer, "offset": 0, "size": _xy_sz}},
+            {"binding": 1, "resource": {"buffer": x_buffer}},
+            {"binding": 2, "resource": {"buffer": y_buffer}},
             {"binding": 3, "resource": {"buffer": self.density_buffer}},
             {"binding": 4, "resource": {"buffer": self.extent_buffer}},
             {"binding": 5, "resource": {"buffer": seg_valid_buffer}},
@@ -1888,10 +1907,8 @@ class DensityLineRenderer:
                         edge_alpha_scale=1.0, edge_alpha_gamma=1.0, core_alpha=1.0,
                         downsample_factor=1):
         """Render scatter points."""
-        flat_x = np.ascontiguousarray(x_pixels.ravel()[:num_points].astype(np.float32))
-        flat_y = np.ascontiguousarray(y_pixels.ravel()[:num_points].astype(np.float32))
-        self.device.queue.write_buffer(self.x_buffer, 0, flat_x)
-        self.device.queue.write_buffer(self.y_buffer, 0, flat_y)
+        x_buffer = self._upload_values(x_pixels.ravel()[:num_points])
+        y_buffer = self._upload_values(y_pixels.ravel()[:num_points])
 
         uniforms = np.zeros(8, dtype=np.float32)
         uniforms[0] = np.array([self.width], dtype=np.uint32).view(np.float32)[0]
@@ -1910,14 +1927,13 @@ class DensityLineRenderer:
 
         encoder = self.device.create_command_encoder()
 
-        _sc_xy_sz = max(4, int(num_points) * 4)   # scatter writes num_points floats
         scatter_bind = self.device.create_bind_group(layout=self.raster_bind_layout, entries=[
             {"binding": 0, "resource": {"buffer": self.raster_uniforms_buffer}},
-            {"binding": 1, "resource": {"buffer": self.x_buffer, "offset": 0, "size": _sc_xy_sz}},
-            {"binding": 2, "resource": {"buffer": self.y_buffer, "offset": 0, "size": _sc_xy_sz}},
+            {"binding": 1, "resource": {"buffer": x_buffer}},
+            {"binding": 2, "resource": {"buffer": y_buffer}},
             {"binding": 3, "resource": {"buffer": self.density_buffer}},
             {"binding": 4, "resource": {"buffer": self.extent_buffer}},
-            {"binding": 5, "resource": {"buffer": self.segment_valid_dummy_buffer}},
+            {"binding": 5, "resource": {"buffer": self.unused_input_buffer}},
         ])
 
         cp = encoder.begin_compute_pass()
@@ -1949,7 +1965,8 @@ class DensityLineRenderer:
         self.staging_extent_buffer.unmap()
 
         t_end = time.time()
-        print(f"  Upload: {(t_upload-t_start)*1000:.0f}ms | Raster(readback): {(t_end-t_upload)*1000:.0f}ms | Total: {(t_end-t_start)*1000:.0f}ms")
+        _log.debug("Upload: %.0fms | Raster(readback): %.0fms | Total: %.0fms",
+                   (t_upload - t_start) * 1000, (t_end - t_upload) * 1000, (t_end - t_start) * 1000)
         return density, extent
 
     def _colormap(self, encoder, half_width, transfer_fn, color_scale, t_start, t_upload,
@@ -2131,7 +2148,8 @@ class DensityLineRenderer:
         read_stage.unmap()
 
         t_end = time.time()
-        print(f"  Upload: {(t_upload-t_start)*1000:.0f}ms | GPU+readback: {(t_end-t_upload)*1000:.0f}ms | Total: {(t_end-t_start)*1000:.0f}ms")
+        _log.debug("Upload: %.0fms | GPU+readback: %.0fms | Total: %.0fms",
+                   (t_upload - t_start) * 1000, (t_end - t_upload) * 1000, (t_end - t_start) * 1000)
         return rgba
 
 
@@ -2348,7 +2366,7 @@ def render_spectral_rgb(
     read_buf.unmap()
 
     t_total = (time.time() - t0) * 1000
-    print(f"  Spectral→RGB GPU: {t_total:.1f}ms ({W}x{H}, {C} channels, {n_exc} excitations)")
+    _log.debug("Spectral to RGB: %.1fms (%dx%d, %d channels, %d excitations)", t_total, W, H, C, n_exc)
     return rgba
 
 
@@ -2373,6 +2391,6 @@ if __name__ == '__main__':
     rgba = renderer.render(x_data, y_data, num_lines, args.num_points, args.line_width / 2.0,
                           transfer_fn=args.transfer_fn, color_scale=args.color_scale)
 
-    from PIL import Image
-    Image.fromarray(rgba, 'RGBA').save(args.output)
+    from ..io import imwrite
+    imwrite(args.output, rgba)
     print(f"Saved {args.output}")

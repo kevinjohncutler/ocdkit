@@ -56,6 +56,7 @@ from .lines import (
     PREFIX_SUM_SHADER,
     RASTER_TEMPLATE,
     generate_point_data,
+    get_renderer,
     infer_channel_intervals,
     rasterize_spectra,
     render_spectra_wgpu,
@@ -69,14 +70,10 @@ def prewarm(plot_width: int = 1395, plot_height: int = 462) -> None:
     First WGPU dispatch incurs ~400 ms on Apple Silicon: adapter request,
     device creation, shader compilation (~8 pipelines), buffer allocation.
     Calling ``prewarm()`` once moves that cost off the interactive path. The
-    renderer is cached in ``ocdkit.wgpu.lines._RENDERER_CACHE`` keyed by
-    ``(plot_width, plot_height)``; subsequent renders at the same canvas size
-    reuse it.
+    renderer is cached by canvas size, and later renders at the same size
+    reuse it. The cache keeps the few sizes used last.
     """
-    from .lines import DensityLineRenderer, _RENDERER_CACHE
-    cache_key = (int(plot_width), int(plot_height))
-    if cache_key not in _RENDERER_CACHE:
-        _RENDERER_CACHE[cache_key] = DensityLineRenderer(plot_width, plot_height)
+    get_renderer(plot_width, plot_height)
 
 
 __all__ = [
@@ -96,6 +93,7 @@ __all__ = [
     "render_scatter_value",
     # lines
     "DensityLineRenderer",
+    "get_renderer",
     "infer_channel_intervals",
     "rasterize_spectra",
     "render_spectra_wgpu",

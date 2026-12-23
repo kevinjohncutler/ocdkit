@@ -1,0 +1,110 @@
+"""The GPU line renderer: memory it keeps, large canvases, and silent output."""
+import gc
+
+import numpy as np
+import pytest
+
+wgpu = pytest.importorskip("wgpu")
+
+import ocdkit.wgpu as ow  # noqa: E402
+from ocdkit.wgpu import lines  # noqa: E402
+
+MB = 1 << 20
+
+
+@pytest.fixture(autouse=True)
+def _own_cache():
+    try:
+        ow.get_device()
+    except Exception:
+        pytest.skip("no wgpu adapter available")
+    lines._RENDERER_CACHE.clear()
+    yield
+    lines._RENDERER_CACHE.clear()
+
+
+def _spectra(n_lines=50, n_points=200, seed=0):
+    rng = np.random.default_rng(seed)
+    wave = np.sin(np.linspace(0, 9, n_points) + rng.random((n_lines, 1)))
+    return (wave * rng.random((n_lines, 1)) + 1.0).astype(np.float32)
+
+
+def _gpu_bytes():
+    gc.collect()
+    return sum(o.size for o in gc.get_objects() if issubclass(type(o), wgpu.GPUBuffer))
+
+
+def test_memory_follows_the_canvas_and_stays_bounded():
+    before = _gpu_bytes()
+    data = _spectra()
+    sizes = [(300 + i, 80) for i in range(10)]
+    for width, height in sizes:
+        ow.render_spectra_wgpu(data, width, height)
+    assert list(lines._RENDERER_CACHE) == sizes[-4:]
+    # Six canvas-sized buffers of 4 bytes per pixel for each cached renderer.
+    assert _gpu_bytes() - before < 4 * 6 * 4 * 310 * 80 + MB
+
+
+def test_line_data_is_released_after_the_render():
+    small, large = _spectra(), _spectra(20_000)
+    renderer = lines.DensityLineRenderer(160, 90)
+    kwargs = dict(plot_width=160, plot_height=90, x_range=(0, 200), y_range=(0, 2))
+    ow.rasterize_spectra(small, renderer=renderer, **kwargs)
+    idle = _gpu_bytes()
+    grown = ow.rasterize_spectra(large, renderer=renderer, **kwargs)
+    assert _gpu_bytes() - idle < MB
+    fresh = lines.DensityLineRenderer(160, 90)
+    np.testing.assert_array_equal(
+        grown, ow.rasterize_spectra(large, renderer=fresh, **kwargs))
+
+
+def test_cache_keeps_the_most_recently_used():
+    get = lines.get_renderer
+    first = get(40, 30)
+    for width in (41, 42, 43):
+        get(width, 30)
+    assert get(40, 30) is first
+    get(44, 30)
+    assert list(lines._RENDERER_CACHE) == [(42, 30), (43, 30), (40, 30), (44, 30)]
+    # Callers may also use the cache as a plain dict; the limit still holds.
+    for width in range(50, 60):
+        lines._RENDERER_CACHE[(width, 30)] = first
+        assert lines._RENDERER_CACHE.get((width, 30)) is first
+    assert len(lines._RENDERER_CACHE) == 4
+
+
+def test_a_dropped_renderer_still_works_for_its_holder():
+    data = _spectra()
+    kwargs = dict(plot_width=60, plot_height=40, x_range=(0, 200), y_range=(0, 2))
+    held = lines.get_renderer(60, 40)
+    expected = ow.rasterize_spectra(data, renderer=held, **kwargs)
+    for width in range(61, 66):
+        lines.get_renderer(width, 40)
+    assert (60, 40) not in lines._RENDERER_CACHE
+    np.testing.assert_array_equal(ow.rasterize_spectra(data, renderer=held, **kwargs), expected)
+
+
+def test_prewarm_is_used_by_the_next_render():
+    ow.prewarm(70, 50)
+    renderer = lines._RENDERER_CACHE[(70, 50)]
+    ow.render_spectra_wgpu(_spectra(), 70, 50)
+    assert list(lines._RENDERER_CACHE) == [(70, 50)]
+    assert lines._RENDERER_CACHE[(70, 50)] is renderer
+
+
+def test_too_many_values_for_the_adapter(monkeypatch):
+    renderer = lines.DensityLineRenderer(60, 40)
+    monkeypatch.setattr(lines, "_max_storage_bytes", lambda device: 1000)
+    with pytest.raises(ValueError, match="10,000 values"):
+        ow.rasterize_spectra(_spectra(), plot_width=60, plot_height=40, renderer=renderer,
+                             x_range=(0, 200), y_range=(0, 2))
+
+
+def test_nothing_is_printed(capsys, monkeypatch):
+    monkeypatch.setattr(lines, "_GPU_CONTEXT", None)
+    ow.render_spectra_wgpu(_spectra(), 60, 40)
+    ow.rasterize_spectra(_spectra(), plot_width=60, plot_height=40,
+                         x_range=(0, 200), y_range=(0, 2))
+    ow.render_spectral_rgb(np.ones((2, 4, 4), np.uint16), np.ones((2, 3)), [2])
+    ow.generate_point_data(2, 2, 10, 60, 40, 1.0)
+    assert capsys.readouterr().out == ""
