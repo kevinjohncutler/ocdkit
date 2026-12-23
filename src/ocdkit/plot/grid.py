@@ -1,6 +1,7 @@
 """Grid-based image display utilities."""
 
 from .imports import *
+from matplotlib.colors import to_rgba_array
 from matplotlib.figure import Figure
 from matplotlib.backends.backend_agg import FigureCanvasAgg as FigureCanvas
 
@@ -289,22 +290,26 @@ def image_grid_matplotlib(images, column_titles=None, row_titles=None,
 
 def color_swatches(colors, figsize=0.5, dpi=150, fontsize=5, fontcolor='w', padding=0.05,
                    titles=None, ncol=None):
+    """Draw one square per color.
+
+    Parameters
+    ----------
+    colors : color or sequence of colors
+        Anything matplotlib reads as a color: names, hex strings, and RGB or RGBA
+        numbers from 0 to 1.
+    figsize : float
+        Width of one square with its gap, in inches.
+    padding : float
+        Gap between squares, as a share of their width.
+    titles : sequence of str, optional
+        One title per color.
+    ncol : int, optional
+        Squares per row. Default: all in one row.
+    """
+    swatches = [np.full((1, 1, 4), c, dtype=np.float32) for c in to_rgba_array(colors)]
     if ncol is None:
-        ncol = len(colors)
-    # Convert colors to a numpy array
-    colors = np.array(colors)
-
-    # If colors is a 1D array (single color), reshape it to a 2D array
-    if colors.ndim == 1:
-        colors = colors.reshape(1, -1)
-
-    # Create a list of swatches
-    swatches = [np.full((1, 1, 3), color, dtype=np.float32) for color in colors]
-
-    # Display the swatches
-    # return imshow(swatches, figsize=figsize, dpi=dpi, titles=titles)
-    return image_grid_matplotlib(split_list(swatches,ncol),
-                        plot_labels=split_list(titles,ncol) if titles is not None else None,
-                      padding=0.05, fontsize=fontsize,
-                      fontcolor=fontcolor,
-                      facecolor=[0]*4, figsize=figsize*ncol, dpi=dpi)
+        ncol = len(swatches)
+    return image_grid_matplotlib(split_list(swatches, ncol),
+                                 plot_labels=split_list(titles, ncol) if titles is not None else None,
+                                 padding=padding, fontsize=fontsize, fontcolor=fontcolor,
+                                 facecolor=[0]*4, figsize=figsize*ncol, dpi=dpi)
