@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
 from fastapi.responses import Response
 
 from ..dependencies import get_session_state
-from ..exceptions import APIError, BadRequest, NotFound, OtherImage, UnknownSession
+from ..exceptions import APIError, BadRequest, ImageNotOpen, NotFound, UnknownSession
 from ..routes import _choose_path_osascript
 from ..schemas import (
     OpenImageFolderPayload,
@@ -92,7 +92,7 @@ def _editing(session_id: str, image: Optional[str]):
         raise UnknownSession() from exc
     with state.lock:
         if image is not None and image != str(state.current_path):
-            raise OtherImage(detail="another image was opened in this session; reload the page")
+            raise ImageNotOpen(detail="another image was opened in this session; reload the page")
         yield state
 
 

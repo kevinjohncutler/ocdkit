@@ -49,10 +49,9 @@ class UnknownSession(NotFound):
     error = "unknown session"
 
 
-class OtherImage(APIError):
-    """An edit made on an image that the session no longer shows."""
+class ImageNotOpen(APIError):
     status_code = status.HTTP_409_CONFLICT
-    error = "another image is open"
+    error = "this image is no longer open"
 
 
 class PluginNotRegistered(NotFound):
