@@ -1,8 +1,7 @@
 """Normalization and contrast adjustment functions."""
 
 from .imports import *
-from .convert import get_module, safe_divide, rescale
-from .ops import searchsorted
+from .convert import _as_float, get_module, is_integer, rescale, safe_divide, to_16_bit
 
 from ..utils.gpu import torch_GPU
 
@@ -28,7 +27,7 @@ def _quantile(Y, q, axis=None):
     """
     if get_module(Y) == np:
         return np.quantile(Y, q, axis=axis)
-    large = Y.numel() > 16e6 and Y.dtype in (torch.float32, torch.float64)
+    large = Y.numel() > 16e6
     if not large or Y.device.type != "cpu":
         try:
             return torch.quantile(Y, q) if axis is None else torch.quantile(Y, q, dim=axis)
@@ -47,7 +46,7 @@ def normalize99(Y, lower=0.01, upper=99.99, contrast_limits=None, dim=None, **kw
     Parameters
     ----------
     Y : array or tensor
-        Input data.
+        Input data of any real type.
     lower : float
         Lower percentile (0-100).
     upper : float
@@ -55,9 +54,12 @@ def normalize99(Y, lower=0.01, upper=99.99, contrast_limits=None, dim=None, **kw
     contrast_limits : tuple of float, optional
         Explicit (low, high) values instead of computing from percentiles.
     dim : int, optional
-        Normalize independently along this dimension.
+        Normalize each index of this dimension on its own, such as each
+        channel. Negative dimensions count from the end.
     """
     module = get_module(Y)
+    if module == torch or not is_integer(Y):        # NumPy has exact quantiles of integers
+        Y = _as_float(Y)
 
     if contrast_limits is None:
         quantiles = np.array([lower, upper]) / 100
@@ -65,21 +67,17 @@ def normalize99(Y, lower=0.01, upper=99.99, contrast_limits=None, dim=None, **kw
             quantiles = torch.tensor(quantiles, dtype=Y.dtype, device=Y.device)
 
         if dim is not None:
-            Y_flattened = Y.reshape(Y.shape[dim], -1)
-            lower_val, upper_val = _quantile(Y_flattened, quantiles, axis=-1)
-            if dim == 0:
-                lower_val = lower_val.reshape(Y.shape[dim], *([1] * (len(Y.shape) - 1)))
-                upper_val = upper_val.reshape(Y.shape[dim], *([1] * (len(Y.shape) - 1)))
-            else:
-                lower_val = lower_val.reshape(*Y.shape[:dim], *([1] * (len(Y.shape) - dim - 1)))
-                upper_val = upper_val.reshape(*Y.shape[:dim], *([1] * (len(Y.shape) - dim - 1)))
+            rows = module.moveaxis(Y, dim, 0).reshape(Y.shape[dim], -1)
+            shape = [1] * Y.ndim
+            shape[dim] = Y.shape[dim]
+            lower_val, upper_val = _quantile(rows, quantiles, axis=-1).reshape(2, *shape)
         else:
             lower_val, upper_val = _quantile(Y, quantiles)
     else:
         if module == np:
             contrast_limits = np.array(contrast_limits)
         elif module == torch:
-            contrast_limits = torch.tensor(contrast_limits)
+            contrast_limits = torch.as_tensor(contrast_limits, dtype=Y.dtype, device=Y.device)
         lower_val, upper_val = contrast_limits
 
     return module.clip(safe_divide(Y - lower_val, upper_val - lower_val), 0, 1)
@@ -116,44 +114,20 @@ def quantile_rescale(Y, lower=0.0001, upper=0.9999, contrast_limits=None, bins=N
     sorted_array = np.sort(Y.flatten(), kind="mergesort")
     lower_idx = int(lower * (len(sorted_array) - 1))
     upper_idx = int(upper * (len(sorted_array) - 1))
-    lower_val, upper_val = sorted_array[lower_idx], sorted_array[upper_idx]
-    r = safe_divide(Y - lower_val, upper_val - lower_val)
+    lower_val, upper_val = _as_float(sorted_array[[lower_idx, upper_idx]])
+    r = safe_divide(_as_float(Y) - lower_val, upper_val - lower_val)
     r[r < 0] = 0
     r[r > 1] = 1
     return r
 
 
 def normalize99_hist(Y, lower=0.01, upper=99.99, contrast_limits=None, bins=None):
-    """Histogram-based percentile clip and rescale to [0, 1].
+    """The same as :func:`normalize99`, kept for code that calls it by this name.
 
-    An alternative to ``normalize99`` that estimates quantiles from a CDF
-    over a histogram (cheaper than torch.quantile on huge tensors).
-    Works on numpy and torch.
+    Percentiles estimated from a histogram are useless when one hot pixel
+    stretches its range, so these are exact. *bins* has no effect.
     """
-    upper = upper / 100
-    lower = lower / 100
-
-    module = get_module(Y)
-    if bins is None:
-        num_elements = Y.size if module == np else Y.numel()
-        bins = int(np.sqrt(num_elements))
-
-    if contrast_limits is None:
-        hist, bin_edges = module.histogram(Y, bins=bins)
-        cdf = module.cumsum(hist, axis=0) / module.sum(hist)
-        lower_val = bin_edges[searchsorted(cdf, lower)]
-        upper_val = bin_edges[searchsorted(cdf, upper)]
-    else:
-        if module == np:
-            contrast_limits = np.array(contrast_limits)
-        elif module == torch:
-            contrast_limits = torch.tensor(contrast_limits)
-        lower_val, upper_val = contrast_limits
-
-    r = safe_divide(Y - lower_val, upper_val - lower_val)
-    r[r < 0] = 0
-    r[r > 1] = 1
-    return r
+    return normalize99(Y, lower=lower, upper=upper, contrast_limits=contrast_limits)
 
 
 def qnorm(
@@ -170,23 +144,26 @@ def qnorm(
     """Density-based quantile normalization.
 
     Bins the histogram, fits a symmetric KDE to the density of the histogram
-    counts, and clips to the range where density exceeds *density_cutoff*.
-    Useful when the brightness distribution has a heavy tail and a simple
-    percentile clip is too aggressive. Numpy only for now.
+    counts, and rescales the range where density exceeds *density_cutoff* to
+    [0, 1], clipping what is outside. Useful when the brightness distribution
+    has a heavy tail and a simple percentile clip is too aggressive. *dx* takes
+    every dx-th pixel of the last two axes for the histogram. Numpy only for now.
     """
     import fastremap
     from scipy.stats import gaussian_kde
 
-    if dx is not None:
-        X = Y[:, ::dx, ::dx]
-    else:
-        X = Y
+    if Y.dtype not in (np.uint8, np.uint16, np.uint32, np.uint64):
+        Y = to_16_bit(Y)
+    X = Y if dx is None else Y[..., ::dx, ::dx]
 
-    if X.dtype not in (np.uint8, np.uint16, np.uint32, np.uint64):
-        X = (rescale(X) * (2 ** 16 - 1)).astype(np.uint16)
-
-    # bin counts
+    # Bin counts. Hot pixels further out than the whole range of the others are left out:
+    # stretching the bins to them would put all others into one bin.
     unique_values, counts = fastremap.unique(X, return_counts=True)
+    ranks = np.searchsorted(np.cumsum(counts), [1e-4 * X.size, (1 - 1e-4) * X.size])
+    vmin, vmax = unique_values[ranks].astype(float)
+    if vmax > vmin:
+        near = np.abs(unique_values - (vmin + vmax) / 2) <= 1.5 * (vmax - vmin)
+        unique_values, counts = unique_values[near], counts[near]
     bin_edges = np.linspace(unique_values.min(), unique_values.max(), nbins + 1)
     bin_indices = np.digitize(unique_values, bin_edges) - 1
     binned_counts = np.bincount(bin_indices, weights=counts, minlength=nbins)
@@ -199,32 +176,32 @@ def qnorm(
     x = np.arange(len(counts_sel))
     y = np.log(counts_sel + eps) if log else counts_sel
 
-    # symmetric KDE density
+    # A few gray levels, or equally common ones, lie on one line and have no density. The
+    # limits then stay at the percentiles found above, which are those of normalize99.
+    d = imin = imax = None
     points = np.vstack([x, y])
-    kde = gaussian_kde(points, bw_method=bw_method)
-    density = kde(points)
-    inverted_kde = gaussian_kde(np.vstack([-x, y]), bw_method=bw_method)
-    inverted_density = inverted_kde(np.vstack([-x, y]))
-    d = rescale((density + inverted_density) / 2)
+    if len(x) > 2 and np.linalg.matrix_rank(np.cov(points)) == 2:
+        # symmetric KDE density
+        kde = gaussian_kde(points, bw_method=bw_method)
+        density = kde(points)
+        inverted_kde = gaussian_kde(np.vstack([-x, y]), bw_method=bw_method)
+        inverted_density = inverted_kde(np.vstack([-x, y]))
+        d = rescale((density + inverted_density) / 2)
 
-    if not isinstance(density_quantile, (list, tuple)):
-        density_quantile = (density_quantile, density_quantile)
+        if not isinstance(density_quantile, (list, tuple)):
+            density_quantile = (density_quantile, density_quantile)
 
-    if density_cutoff is None:
-        density_cutoff = np.quantile(d, density_quantile)  # pragma: no cover
-    elif not isinstance(density_cutoff, (list, tuple)):
-        density_cutoff = (density_cutoff, density_cutoff)
+        if density_cutoff is None:
+            density_cutoff = np.quantile(d, density_quantile)
+        elif not isinstance(density_cutoff, (list, tuple)):
+            density_cutoff = (density_cutoff, density_cutoff)
 
-    imin = np.argwhere(d > density_cutoff[0])[0][0]
-    imax = np.argwhere(d > density_cutoff[1])[-1][0]
-    vmin, vmax = unique_sel[imin], unique_sel[imax]
+        imin = np.argwhere(d >= density_cutoff[0])[0][0]
+        imax = np.argwhere(d >= density_cutoff[1])[-1][0]
+        if imax > imin:
+            vmin, vmax = unique_sel[imin], unique_sel[imax]
 
-    if vmax > vmin:
-        scale_factor = np.float16(1.0 / (vmax - vmin))
-        r = X * scale_factor
-        r[r > 1] = 1
-    else:
-        r = X
+    r = np.clip(safe_divide(_as_float(Y) - float(vmin), float(vmax - vmin)), 0, 1)
 
     if debug:
         return r, x, y, d, imin, imax, vmin, vmax
@@ -241,24 +218,25 @@ def localnormalize(im, sigma1=2, sigma2=20):
     module = get_module(im)
     if module == torch:
         import torchvision.transforms.functional as TF
-        im = normalize99(im)
-        ks1 = round(sigma1 * 6)
-        ks1 += ks1 % 2 == 0
-        blur1 = TF.gaussian_blur(im, ks1, sigma1)
-        num = im - blur1
-        ks2 = round(sigma2 * 6)
-        ks2 += ks2 % 2 == 0
-        blur2 = TF.gaussian_blur(num * num, ks2, sigma2)
-        den = torch.sqrt(blur2)
-        return normalize99(num / den + 1e-8)
 
-    from scipy.ndimage import gaussian_filter
+        def blur(x, sigma):
+            size = round(sigma * 6)
+            size += size % 2 == 0
+            planes = x.reshape(1, -1, *x.shape[-2:])        # any number of leading axes
+            # One axis at a time: the CPU needs memory for every kernel element at every pixel,
+            # which for a 121 x 121 kernel is 245 GB for a 2048 x 2048 image.
+            for kernel in ([size, 1], [1, size]):
+                planes = TF.gaussian_blur(planes, kernel, sigma)
+            return planes.reshape(x.shape)
+    else:
+        from scipy.ndimage import gaussian_filter as blur
+
     im = normalize99(im)
-    blur1 = gaussian_filter(im, sigma=sigma1)
-    num = im - blur1
-    blur2 = gaussian_filter(num * num, sigma=sigma2)
-    den = np.sqrt(blur2)
-    return normalize99(num / den + 1e-8)
+    num = im - blur(im, sigma1)
+    den = module.sqrt(blur(num * num, sigma2))
+    # Flat areas have no contrast to divide by. What a float32 blur leaves there is rounding,
+    # about 1e-7, so a larger constant keeps them flat and neutral.
+    return normalize99(num / (den + 1e-6))
 
 
 # Backward-compat alias
@@ -324,7 +302,7 @@ def normalize_image(
 
     masked_im = im.copy()
     masked_im[~bin0] = np.nan
-    source_target = np.nanmean(masked_im, axis=(0, 1) if per_channel else None)
+    source_target = np.nanmean(masked_im, axis=tuple(range(im.ndim - 1)) if per_channel else None)
     source_target = source_target.astype("float32")
     target = np.array(target).astype("float32")
     if ne is None:
@@ -390,7 +368,7 @@ def adjust_contrast_masked(
 def gamma_normalize(
     im,
     mask,
-    target=1.0,
+    target=0.5,
     scale=1.0,
     foreground=True,
     iterations=0,
@@ -399,33 +377,33 @@ def gamma_normalize(
 ):
     """Torch (GPU-accelerated) variant of :func:`normalize_image`.
 
-    Uses ``ocdkit.gpu.torch_GPU`` for the device.
+    Uses ``ocdkit.gpu.torch_GPU`` for the device. *target* is one number or
+    one per channel, and *mask* has the spatial axes of *im* or all of them.
     """
     from scipy.ndimage import binary_erosion
 
     device = torch_GPU
     im = rescale(im) * scale
+    mask = np.asarray(mask)
     if im.ndim > 2:
         im = np.moveaxis(im, channel_axis, -1)
+        if mask.ndim == im.ndim:
+            mask = np.moveaxis(mask, channel_axis, -1)
     else:
         im = np.expand_dims(im, axis=-1)
-
-    if not isinstance(mask, list):
-        mask = np.stack([mask] * im.shape[-1], axis=-1)
-
-    im = torch.from_numpy(im).float().to(device)
-    mask = torch.from_numpy(mask).float().to(device)
+    if mask.ndim < im.ndim:
+        mask = np.expand_dims(mask, axis=-1)
 
     bin0 = mask > 0 if foreground else mask == 0
     if iterations > 0:
-        structure = torch.ones((3,) * (im.ndim - 1) + (1,)).to(device)
+        structure = np.ones((3,) * (im.ndim - 1) + (1,))
         structure[1, ...] = 0
-        bin0 = torch.from_numpy(
-            binary_erosion(bin0.cpu().numpy(), structure=structure.cpu().numpy(), iterations=iterations)
-        ).to(device)
+        bin0 = binary_erosion(bin0, structure=structure, iterations=iterations)
 
-    masked_im = im.masked_fill(~bin0, float("nan"))
-    source_target = torch.nanmean(masked_im, dim=(0, 1) if per_channel else None)
+    im = torch.from_numpy(im).float().to(device)
+    masked_im = im.masked_fill(~torch.from_numpy(bin0).to(device), float("nan"))
+    source_target = torch.nanmean(masked_im, dim=tuple(range(im.ndim - 1)) if per_channel else None)
+    target = torch.as_tensor(target, dtype=im.dtype, device=device)
     im **= (torch.log(target) / torch.log(source_target))
 
-    return im.permute(*[channel_axis] + [i for i in range(im.ndim) if i != channel_axis]).squeeze().cpu().numpy()
+    return torch.movedim(im, -1, channel_axis).squeeze().cpu().numpy()

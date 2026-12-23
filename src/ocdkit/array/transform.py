@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import math
 
 from .imports import *
@@ -12,6 +13,7 @@ from scipy.ndimage import shift as im_shift
 from skimage.registration import phase_cross_correlation
 from skimage.transform import resize as skimage_resize
 
+from .convert import _as_float, safe_divide
 from ..utils.gpu import torch_GPU
 
 
@@ -21,11 +23,12 @@ def resize_image(img0, Ly=None, Lx=None, rsz=None, interpolation=1, no_channels=
     Parameters
     ----------
     img0 : ndarray
-        Image of shape ``(Y, X, C)`` or ``(Z, Y, X, C)`` or ``(Z, Y, X)``.
+        Image of shape ``(Y, X)``, ``(Y, X, C)``, or ``(Z, Y, X, C)``, or
+        ``(Z, Y, X)`` with *no_channels*.
     Ly, Lx : int, optional
         Target spatial dimensions. If *None*, computed from *rsz*.
-    rsz : float or list of float, optional
-        Resize factor(s). Used when *Ly* is *None*.
+    rsz : float or sequence of float, optional
+        Resize factor, or one each for Y and X. Used when *Ly* is *None*.
     interpolation : int
         0 for nearest-neighbor, 1 for bilinear.
     no_channels : bool
@@ -35,9 +38,9 @@ def resize_image(img0, Ly=None, Lx=None, rsz=None, interpolation=1, no_channels=
         raise ValueError('must give size to resize to or factor to use for resizing')
 
     if Ly is None:
-        if not isinstance(rsz, (list, np.ndarray)):
+        if np.ndim(rsz) == 0:
             rsz = [rsz, rsz]
-        if no_channels:
+        if no_channels or img0.ndim == 2:
             Ly = int(img0.shape[-2] * rsz[-2])
             Lx = int(img0.shape[-1] * rsz[-1])
         else:
@@ -76,17 +79,26 @@ def shifts_to_slice(shifts, shape, pad=0):
 
 def cross_reg(imstack, upsample_factor=100, normalization=None, reverse=False,
               localnorm=True, max_shift=50, order=1, moving_reference=False):
-    """Find shifts to align a time series to the first frame (CPU, skimage)."""
+    """Find the shifts that align a time series (CPU, skimage).
+
+    Returns one shift per frame in pixels, relative to the mean position. They are
+    what :func:`shift_stack`, :func:`apply_shifts`, and :func:`scipy.ndimage.shift` take.
+    """
     dim = imstack.ndim - 1  # spatial dims; assumes leading time axis
     shape = imstack.shape[-dim:]
 
-    images_to_register = imstack if not reverse else imstack[::-1]
+    def prepare(frame):
+        if localnorm:
+            frame = _as_float(frame)
+            # safe_divide takes a negative denominator for missing data. The sign does not matter here.
+            frame = safe_divide(frame, np.abs(gaussian_filter(frame, sigma=1)))
+        # skimage computes in the type of its input, and rounding in float32 can move a flat peak.
+        return frame.astype(np.float64)
 
-    if localnorm:
-        images_to_register = images_to_register / gaussian_filter(images_to_register, sigma=[0, 1, 1])
+    images_to_register = map(prepare, imstack if not reverse else imstack[::-1])
 
     if moving_reference:
-        shift_vectors = [[]] * len(images_to_register)
+        shift_vectors = [[]] * len(imstack)
 
         for i, im in enumerate(images_to_register):
             if i == 0:
@@ -106,23 +118,22 @@ def cross_reg(imstack, upsample_factor=100, normalization=None, reverse=False,
     else:
         shift_vectors = [
             phase_cross_correlation(
-                images_to_register[i], images_to_register[i + 1],
-                upsample_factor=upsample_factor, normalization=normalization,
+                ref, im, upsample_factor=upsample_factor, normalization=normalization,
             )[0]
-            for i in range(len(images_to_register) - 1)
+            for ref, im in itertools.pairwise(images_to_register)
         ]
 
     if not moving_reference:
-        shift_vectors.insert(0, np.asarray([0.0, 0.0]))
+        shift_vectors.insert(0, np.zeros(dim))
 
     shift_vectors = np.stack(shift_vectors)
-
-    if reverse:
-        shift_vectors = shift_vectors[::-1] * (-1 if not moving_reference else 1)
 
     if not moving_reference:
         shift_vectors = np.where(np.linalg.norm(shift_vectors, axis=1, keepdims=1) > max_shift, 0, shift_vectors)
         shift_vectors = np.cumsum(shift_vectors, axis=0)
+
+    if reverse:
+        shift_vectors = shift_vectors[::-1].copy()
 
     shift_vectors -= np.mean(shift_vectors, axis=0)
 
@@ -178,84 +189,82 @@ def apply_gaussian_blur(image, kernel_size, sigma, device=None):
 
 
 def phase_cross_correlation_GPU(image_stack, upsample_factor=10, normalization=None):
-    """Phase cross-correlation registration on GPU for a time series stack.
+    """Find the shifts that align a time series of 2D images, on the device of the tensor.
 
-    Returns pairwise shifts between adjacent frames, accumulated into
-    absolute shifts relative to the stack mean position.
+    Returns one (y, x) shift per frame in pixels, relative to the mean position, with
+    the sign of :func:`cross_reg`. Pass them to :func:`apply_shifts`. They are
+    found to ``1 / upsample_factor`` of a pixel.
     """
     device = image_stack.device
+    size = torch.tensor(image_stack.shape[1:], device=device)
+    first = torch.zeros(1, 2, device=device)
+    if len(image_stack) == 1:
+        return first
 
-    im_to_reg = torch.stack([
-        i / apply_gaussian_blur(i, 9, 3, device=device) for i in image_stack.float()
+    frames = torch.stack([
+        safe_divide(i, apply_gaussian_blur(i, 9, 3, device=device).abs()) for i in image_stack.float()
     ])
-    norm = 'backward'
-    image_fft = torch.fft.fft2(im_to_reg, norm=norm)
+    # The mean says nothing about position, and next to it the small differences around a peak
+    # would be lost in rounding.
+    frames -= frames.mean(dim=(1, 2), keepdim=True)
+    blank = frames.std(dim=(1, 2)) < 1e-5
 
+    image_fft = torch.fft.fft2(frames)
     cross_power_spectrum = image_fft[:-1] * image_fft[1:].conj()
 
     if normalization == 'phase':
-        cross_power_spectrum /= torch.abs(cross_power_spectrum)
+        magnitude = torch.abs(cross_power_spectrum)
+        cross_power_spectrum /= magnitude.clamp(min=100 * torch.finfo(magnitude.dtype).eps)
 
-    cross_corr = torch.abs(torch.fft.ifft2(cross_power_spectrum, norm=norm))
-    m = torch.nn.Upsample(scale_factor=upsample_factor, mode='bilinear')
-    cross_corr = m(cross_corr.unsqueeze(1)).squeeze(1)
+    # The highest pixel is the shift modulo the image size. Past the middle it stands for a
+    # negative one.
+    cross_corr = torch.fft.ifft2(cross_power_spectrum).real
+    peaks = cross_corr.flatten(1).argmax(dim=1)
+    shifts = torch.stack([peaks // size[1], peaks % size[1]], dim=1)
+    shifts = torch.where(shifts > size // 2, shifts - size, shifts)
 
-    max_indices = torch.argmax(cross_corr.view(cross_corr.shape[0], -1), dim=-1).float()
-    shifts_y = (max_indices / cross_corr.shape[-1]).long()
-    shifts_x = (max_indices % cross_corr.shape[-1]).long()
+    # Evaluate the correlation at fractions of a pixel, only around each peak, with a matrix
+    # product. Enlarging the whole correlation image takes upsample_factor ** 2 times its memory.
+    reach = int(0.75 * upsample_factor)
+    steps = torch.arange(-reach, reach + 1, device=device) / upsample_factor
+    waves_y, waves_x = (
+        torch.exp(2j * math.pi * (shifts[:, axis, None] + steps)[..., None] * torch.fft.fftfreq(n, device=device))
+        for axis, n in enumerate(size.tolist())
+    )
+    peaks = (waves_y @ cross_power_spectrum @ waves_x.mT).real.flatten(1).argmax(dim=1)
+    shifts = shifts + torch.stack([steps[peaks // len(steps)], steps[peaks % len(steps)]], dim=1)
+    shifts[blank[:-1] | blank[1:]] = 0      # a blank frame matches equally well everywhere
 
-    shifts = 2 * torch.stack([shifts_y, shifts_x]).T
-    zero_shift = torch.zeros(1, 2, dtype=shifts.dtype, device=shifts.device)
-    shifts = torch.cat([shifts, zero_shift], dim=0) / upsample_factor
+    shifts = torch.cumsum(torch.cat([first, shifts]), dim=0)
+    return shifts - shifts.mean(dim=0)
 
-    shifts = torch.cumsum(shifts.flip(dims=[0]), dim=0).flip(dims=[0])
 
-    avg_shift = shifts.mean(dim=0)
-    shifts -= avg_shift
-
-    return shifts
+def _move(image, axis, pixels):
+    """Move *image* along *axis* by whole pixels, with 0 coming in at the edge."""
+    size = image.shape[axis]
+    pixels = max(-size, min(size, pixels))
+    return F.pad(image, (0, 0) * (image.ndim - 1 - axis) + (pixels, -pixels))
 
 
 def apply_shifts(moving_images, shifts):
-    """Apply per-frame 2D shifts to a stack via ``grid_sample`` (GPU, bilinear)."""
-    if len(shifts.shape) == 1:
-        shifts = shifts.unsqueeze(0)
+    """Shift each frame of a stack by its own distance in pixels, on the device of the tensor.
 
-    N, H, W = moving_images.shape
-    device = moving_images.device
-    shifts = shifts / torch.tensor([H, W]).to(device)
+    The result is that of ``scipy.ndimage.shift(frame, shift, order=1, mode="grid-constant")``:
+    linear interpolation, with 0 outside the frame. *shifts* has one row per frame, or is one
+    shift for all frames.
+    """
+    images = _as_float(moving_images)
+    shifts = torch.as_tensor(shifts).expand(len(images), images.ndim - 1)
+    shifted_images = torch.empty_like(images)
 
-    grid_y, grid_x = torch.meshgrid(
-        torch.arange(H, device=device, dtype=torch.float),
-        torch.arange(W, device=device, dtype=torch.float),
-        indexing='ij',
-    )
-
-    grid_y = 2.0 * grid_y / (H - 1) - 1.0
-    grid_x = 2.0 * grid_x / (W - 1) - 1.0
-
-    shifted_images = torch.empty_like(moving_images)
-
-    unique_shifts, indices = torch.unique(shifts, dim=0, return_inverse=True)
-
-    bincounts = torch.bincount(indices)
-    split_sizes = [bincounts[i].item() for i in range(bincounts.size(0))]
-    grouped_indices = torch.split_with_sizes(indices, split_sizes)
-
-    for i, group in enumerate(grouped_indices):
-        shift = unique_shifts[i]
-
-        grid_y_shifted = grid_y[None] + shift[0]
-        grid_x_shifted = grid_x[None] + shift[1]
-
-        grid = torch.stack([grid_x_shifted, grid_y_shifted], dim=-1)
-
-        shifted_slices = torch.nn.functional.grid_sample(
-            moving_images[group].unsqueeze(1),
-            grid.repeat(len(group), 1, 1, 1),
-            mode='bilinear', align_corners=False,
-        )
-
-        shifted_images[group] = shifted_slices.squeeze(1)
+    for i, shift in enumerate(shifts.tolist()):
+        image = images[i]
+        # One axis at a time, between two copies moved by whole pixels. Unlike with a sampling
+        # grid, which is rounded to float32, a shift by whole pixels keeps every value.
+        for axis, distance in enumerate(shift):
+            whole, fraction = math.floor(distance), distance % 1
+            moved = _move(image, axis, whole)
+            image = torch.lerp(moved, _move(image, axis, whole + 1), fraction) if fraction else moved
+        shifted_images[i] = image
 
     return shifted_images

@@ -211,27 +211,25 @@ def as_torch_tensor(arr, device="cpu", dtype=None, non_blocking=False):
     return t
 
 
-# Numpy ↔ torch dtype comparison
-_DTYPE_CANON = {
-    _np.float16: "f16", _np.float32: "f32", _np.float64: "f64",
-    _np.int8: "i8", _np.int16: "i16", _np.int32: "i32", _np.int64: "i64",
-    _np.uint8: "u8", _np.bool_: "b",
-    torch.float16: "f16", torch.float32: "f32", torch.float64: "f64",
-    torch.int8: "i8", torch.int16: "i16", torch.int32: "i32", torch.int64: "i64",
-    torch.uint8: "u8", torch.bool: "b",
-}
+def _dtype_name(dtype):
+    """``uint16`` for both np.uint16 and torch.uint16, and None for what is not a type."""
+    if isinstance(dtype, torch.dtype):
+        return str(dtype).removeprefix("torch.")
+    try:
+        return None if dtype is None else _np.dtype(dtype).name     # NumPy reads None as float64
+    except TypeError:
+        return None
 
 
 def is_same_dtype(dtype1, dtype2):
     """Check whether *dtype1* and *dtype2* represent the same numeric type.
 
-    Works across numpy dtypes, numpy scalar types, and torch dtypes.
+    Works across numpy dtypes, numpy scalar types, and torch dtypes. A torch
+    type without a numpy equivalent, such as bfloat16, is only equal to itself.
+    Anything that is not a type gives False.
     """
-    if isinstance(dtype1, _np.dtype):
-        dtype1 = dtype1.type
-    if isinstance(dtype2, _np.dtype):
-        dtype2 = dtype2.type
-    return _DTYPE_CANON.get(dtype1) == _DTYPE_CANON.get(dtype2)
+    name = _dtype_name(dtype1)
+    return name is not None and name == _dtype_name(dtype2)
 
 
 # Backward-compatible constants (used extensively in omnirefactor).

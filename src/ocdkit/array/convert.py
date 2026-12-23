@@ -38,44 +38,79 @@ def safe_divide(num, den, cutoff=0):
     return r
 
 
+def _as_float(x):
+    """*x* in a floating-point type that holds the differences of its values.
+
+    Small integers, booleans, and half precision wrap around or overflow when subtracted,
+    so they become 32-bit. 32-bit and 64-bit integers become 64-bit, except on MPS, which
+    has no 64-bit type. Other floating-point types and Python numbers are returned as is.
+    """
+    if torch.is_tensor(x):
+        wide = is_integer(x) and x.element_size() >= 4 and x.device.type != "mps"
+        return x.to(torch.float64 if wide else torch.promote_types(x.dtype, torch.float32))
+    if hasattr(x, "dtype"):
+        return x.astype(np.result_type(x.dtype, np.float32), copy=False)
+    return x
+
+
+def _finite_extreme(T, reduce, fill, axes):
+    """``amin`` or ``amax`` of the finite values of *T* over *axes*, which stay as length 1."""
+    if not axes:                                # torch reads an empty tuple as all axes
+        return T
+    module = get_module(T)
+    value = reduce(T, axis=axes, keepdims=True)
+    # The slower masked pass runs only when there is something to mask, which for a dask
+    # array is not known until it is computed.
+    if isinstance(T, da.Array) or not module.isfinite(value).all():
+        value = reduce(module.where(module.isfinite(T), T, fill), axis=axes, keepdims=True)
+    return value
+
+
 def rescale(T, floor=None, ceiling=None, exclude_dims=None):
     """Min-max rescale to [0, 1].
 
-    Works on numpy arrays and torch tensors.  When *exclude_dims* is
-    given, normalization is applied independently along those axes.
+    Works on numpy arrays, dask arrays, and torch tensors of any real type.
+    The minimum and maximum are those of the finite values, so NaN and
+    infinite pixels keep their value and do not affect the others.  When
+    *exclude_dims* is given, normalization is applied independently along
+    those axes.
     """
     module = get_module(T)
-    if exclude_dims is not None:
-        if isinstance(exclude_dims, int):
-            exclude_dims = (exclude_dims,)
-        axes = tuple(i for i in range(T.ndim) if i not in exclude_dims)
-        newshape = [T.shape[i] if i in exclude_dims else 1 for i in range(T.ndim)]
-    else:
-        axes = None
-        newshape = T.shape
+    if exclude_dims is None:
+        exclude_dims = ()
+    elif isinstance(exclude_dims, int):
+        exclude_dims = (exclude_dims,)
+    axes = tuple(i for i in range(T.ndim) if i not in exclude_dims)
 
-    if ceiling is None:
-        ceiling = module.amax(T, axis=axes)
-        if exclude_dims is not None:
-            ceiling = ceiling.reshape(*newshape)
-    if floor is None:
-        floor = module.amin(T, axis=axes)
-        if exclude_dims is not None:
-            floor = floor.reshape(*newshape)
+    T = _as_float(T)
+    limits = []
+    for limit, reduce, fill in ((floor, module.amin, np.inf), (ceiling, module.amax, -np.inf)):
+        if limit is None:
+            limit = _finite_extreme(T, reduce, fill, axes)
+        elif module == torch:
+            limit = torch.as_tensor(limit, dtype=T.dtype, device=T.device)
+        limits.append(_as_float(limit))
+    floor, ceiling = limits
 
-    T = safe_divide(T - floor, ceiling - floor)
+    return safe_divide(T - floor, ceiling - floor)
 
-    return T
+
+def _to_unsigned(im, dtype):
+    """Rescale image to the full range of *dtype*. NaN becomes 0, infinity an end of the range."""
+    im = np.asarray(rescale(im))
+    if not np.isfinite(im).all():               # casting these to an integer is undefined
+        im = np.nan_to_num(im, nan=0, posinf=1, neginf=0)
+    return dtype(im * np.iinfo(dtype).max)
 
 
 def to_16_bit(im):
     """Rescale image to [0, 2**16 - 1] and cast to uint16."""
-    return np.uint16(rescale(im) * (2 ** 16 - 1))
+    return _to_unsigned(im, np.uint16)
 
 
 def to_8_bit(im):
     """Rescale image to [0, 2**8 - 1] and cast to uint8."""
-    return np.uint8(rescale(im) * (2 ** 8 - 1))
+    return _to_unsigned(im, np.uint8)
 
 
 def is_integer(var):
