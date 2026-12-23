@@ -1548,6 +1548,20 @@ button:not(:disabled):hover {
   color: var(--accent-ink, #161616);
 }
 
+.seg-mode-toggle .kernel-option > span { position: relative; }
+
+/* labels given in words (choiceLabels): shown as written, each sized by its text */
+.seg-mode-toggle--written .kernel-option {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0 6px;
+  letter-spacing: 0.02em;
+  text-transform: none;
+  white-space: nowrap;
+}
+
+.seg-action-row .accent-button { min-width: 0; padding-left: 8px; padding-right: 8px; white-space: nowrap; }
+
 .seg-mode-label {
   font-size: 0.72rem;
   letter-spacing: 0.06em;

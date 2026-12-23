@@ -32,6 +32,7 @@ COLORMAP_JS = WEB_DIR / "js" / "colormap.js"
 UI_UTILS_JS = WEB_DIR / "js" / "ui-utils.js"
 STATE_PERSISTENCE_JS = WEB_DIR / "js" / "state-persistence.js"
 FILE_NAVIGATION_JS = WEB_DIR / "js" / "file-navigation.js"
+CONTROLS_JS = WEB_DIR / "js" / "controls.js"
 PLUGIN_PANEL_JS = WEB_DIR / "js" / "plugin-panel.js"
 TOOLTIP_EDITOR_JS = WEB_DIR / "js" / "tooltip-editor.js"
 HDR_IMAGE_LAYER_JS = WEB_DIR / "js" / "hdr_image_layer.js"
@@ -82,6 +83,7 @@ JS_FILES = [
     UI_UTILS_JS,
     STATE_PERSISTENCE_JS,
     FILE_NAVIGATION_JS,
+    CONTROLS_JS,
     PLUGIN_PANEL_JS,
     TOOLTIP_EDITOR_JS,
     BRUSH_JS,
@@ -112,6 +114,7 @@ JS_STATIC_PATHS = (
     "/static/js/ui-utils.js",
     "/static/js/state-persistence.js",
     "/static/js/file-navigation.js",
+    "/static/js/controls.js",
     "/static/js/plugin-panel.js",
     "/static/js/tooltip-editor.js",
     "/static/js/brush.js",
@@ -132,6 +135,19 @@ JS_STATIC_PATHS = (
     "/static/js/volume3d-gpu.js",
     "/static/js/volume-mode.js",
 )
+
+
+def ui_kit() -> dict[str, str]:
+    """The viewer's look for any other page: ``{"css": ..., "js": ...}`` to inline.
+
+    The page puts ``.side-panel`` columns in ``#app`` (``#leftPanel`` and
+    ``#sidebar``) and fills them with ``ViewerControls`` panes, see ``controls.js``.
+    Nothing in it needs the viewer's server.
+    """
+    css = "\n".join(p.read_text(encoding="utf-8") for p in (CSS_DIR / "layout.css", CSS_DIR / "tools.css", CSS_DIR / "controls.css"))
+    js = "\n".join(p.read_text(encoding="utf-8") for p in (UI_UTILS_JS, CONTROLS_JS))
+    return {"css": css, "js": js}
+
 
 _INDEX_HTML_CACHE: dict[str, object] = {"content": "", "mtime": None}
 _LAYOUT_MARKUP_CACHE: dict[str, object] = {"markup": "", "mtimes": {}}
