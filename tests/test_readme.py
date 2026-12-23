@@ -4,6 +4,8 @@ import ast
 import importlib
 import re
 import shlex
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -81,3 +83,11 @@ def test_links_and_modules_exist(page):
     subpackages = set(re.findall(r"\bocdkit\.([a-z]\w*)", text)) - {"plugins"}  # entry-point group
     assert not [name for name in subpackages
                 if not (package / name).is_dir() and not (package / f"{name}.py").exists()]
+
+
+def test_quick_start_runs_without_extras():
+    """``pip install ocdkit`` alone has no web server and no WebGPU package."""
+    blocked = "import sys\nfor name in ('fastapi', 'uvicorn', 'wgpu'): sys.modules[name] = None\n"
+    run = subprocess.run([sys.executable, "-c", blocked + "\n".join(_blocks("python"))],
+                         capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0, run.stderr
