@@ -128,3 +128,83 @@ def test_slices_show_an_edit_made_in_3d(gpu_browser, viewer_server, tmp_path):
         shown = np.array(pg.evaluate("Array.from(maskValues)")).reshape(before.shape[1:]) > 0
         np.testing.assert_array_equal(shown, pg.volume.current_mask_volume[z] > 0)
         assert not np.array_equal(shown, before[z] > 0)
+
+
+def _status(pg):
+    """The status line's text while it can be seen, else ''."""
+    pg.wait_for_timeout(500)                                # (it fades in and out)
+    return pg.evaluate("""() => {
+        const el = document.getElementById('volumeStatus');
+        return el && getComputedStyle(el).opacity === '1' ? el.textContent : ''; }""")
+
+
+def _drag(pg, x, y, dx):
+    pg.mouse.move(x, y)
+    pg.mouse.down()
+    pg.mouse.move(x + dx, y, steps=6)
+    pg.mouse.up()
+
+
+def test_refused_edits_are_reported(gpu_browser, viewer_server, tmp_path):
+    with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
+        x, y = _center(pg)
+        before = pg.volume.current_mask_volume.copy()
+        # a slice edit without a connection: the stroke goes from the slice as well
+        pg.route("**/api/paint_sphere/**", lambda route: route.abort())
+        slice_labels = pg.evaluate("Array.from(maskValues)")
+        pg.evaluate("maskValues[0] = 1; window.__onViewerStroke([0], [1])")
+        assert "not saved" in _status(pg)
+        assert pg.evaluate("Array.from(maskValues)") == slice_labels
+        # an erase stroke in 3D that the server refuses, giving its reason
+        _show(pg, "3d")
+        pg.route("**/api/paint_balls/**", lambda route: route.fulfill(
+            status=400, json={"ok": False, "error": "paint_failed", "detail": "too many points"}))
+        pg.evaluate("selectToolMode('erase')")
+        with pg.expect_response("**/api/ncolor_volume/**"):
+            _drag(pg, x, y, 10)
+        assert _status(pg) == "Stroke not saved: too many points"
+        np.testing.assert_array_equal(pg.volume.current_mask_volume, before)
+        # turning the view shows the frame rate, but not in place of the message
+        pg.evaluate("selectToolMode('draw')")
+        _drag(pg, x, y, 60)
+        assert _status(pg) == "Stroke not saved: too many points"
+
+
+def test_failed_autosave_is_reported(gpu_browser, viewer_server, tmp_path):
+    """The server saves some time after an edit; the replies to later edits carry the error."""
+    with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
+        x, y = _center(pg)
+        errors = iter(["disk full", "disk full", None, "disk full"])
+
+        def add_error(route):
+            reply = route.fetch()
+            route.fulfill(response=reply, json={**reply.json(), "saveError": next(errors)})
+
+        pg.route("**/api/fill_ray/**", add_error)
+        _show(pg, "3d")
+        _delete_at(pg, x, y)
+        assert "disk full" in _status(pg)
+        # with the page's notices, the error stays up until a save works again
+        pg.evaluate("""() => { window.notices = {}; window.ViewerNotice = {
+            show: (id, text, { actions }) => { notices[id] = { text, retry: actions[0].onClick }; },
+            hide: (id) => { delete notices[id]; } }; }""")
+        _delete_at(pg, x + 14, y)
+        assert "disk full" in pg.evaluate("notices['volume-save'].text")
+        _delete_at(pg, x - 14, y)
+        assert pg.evaluate("Object.keys(notices)") == []
+        _delete_at(pg, x, y + 14)
+        pg.evaluate("notices['volume-save'].retry()")
+        assert pg.evaluate("Object.keys(notices)") == []
+        assert (tmp_path / "cells_masks_edited.tif").exists()
+
+
+def test_c_key_leaves_the_3d_view_alone(gpu_browser, viewer_server, tmp_path):
+    with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
+        _show(pg, "3d")
+        pg.wait_for_timeout(500)
+        colored = _colored(pg)
+        assert colored > 0.2
+        for _ in range(3):
+            pg.keyboard.press("c")
+            pg.wait_for_timeout(200)
+            assert _colored(pg) == pytest.approx(colored, abs=0.01)

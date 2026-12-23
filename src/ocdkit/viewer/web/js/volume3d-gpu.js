@@ -227,13 +227,13 @@
 
       const _v = (typeof window !== "undefined" && window.__AV__) ? ("?v=" + window.__AV__) : "";
       // Fetch every shader source in parallel. Only the compute march (the default
-      // path) and its blit are compiled now; the fragment march and the cube
-      // renderer are A/B alternatives, compiled on first use (setRenderMode).
+      // path) and its blit are compiled now; the fragment march is the A/B
+      // alternative, compiled on first use (setRenderMode).
       const _get = (u) => fetch(u + _v).then((r) => r.text());
-      const [fragCode, cubesCode, ccode, bcode] = await Promise.all([
-        _get(opts.shaderUrl || "js/raymarch.wgsl"), _get(opts.cubesUrl || "js/cubes.wgsl").catch(() => null),
+      const [fragCode, ccode, bcode] = await Promise.all([
+        _get(opts.shaderUrl || "js/raymarch.wgsl"),
         _get(opts.computeUrl || "js/raymarch_compute.wgsl"), _get(opts.blitUrl || "js/blit.wgsl")]);
-      self._fragCode = fragCode; self._cubesCode = cubesCode;
+      self._fragCode = fragCode;
       self.bgl = device.createBindGroupLayout({
         entries: [
           { binding: 0, visibility: GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
@@ -301,11 +301,7 @@
       this.mode = opts.mode != null ? opts.mode : 1;   // MIP
       this._invert = !!opts.invert;                    // inverted display (setInvert)
       this._facesMix = Math.min(1, Math.max(0, +opts.facesMix || 0));   // voxel shading in EA / MIDA (setFacesMix)
-      // Render-path experiment: "raymarch" (image-order) | "cubes" (object-order
-      // MIP, all occupied voxels) | "minimal" (a few hundred cubes — a trivially
-      // light raster load, to test whether the whine is the workload or the
-      // per-frame WebGPU present into the extended HDR canvas).
-      this._renderMode = opts.renderMode || "raymarch";
+      this._renderMode = opts.renderMode || "raymarch";   // "raymarch" | "compute" (setRenderMode)
       // Compute-shader march is pixel-identical to the fragment path and measurably
       // faster at high resolution (holds frame rate on fast orbits where the
       // fragment path floors its adaptive resolution). Fall back if it failed init.
@@ -526,15 +522,13 @@
       this._volF16Leveled = null;    // frames leveled (setLevelFrames), built on first use
       this._volF16Faded = {};        // z ends faded (setFadeZEnds), per leveling state
       f16 = this._displayF16();
-      this._volF16 = f16;            // kept for the cube renderer and the EA exposure estimate
-      this._cubesBuilt = false;
+      this._volF16 = f16;            // kept for the 3D brush and the EA exposure estimate
       this.volTex = device.createTexture({
         size: [NX, NY, NZ], dimension: "3d", format: "r16float",
         usage: GPUTextureUsage.TEXTURE_BINDING | GPUTextureUsage.COPY_DST,
       });
       device.queue.writeTexture({ texture: this.volTex }, f16.buffer,
         { bytesPerRow: NX * 2, rowsPerImage: NY }, [NX, NY, NZ]);
-      if (this._renderMode === "cubes" || this._renderMode === "minimal") this._ensureCubes();
       this._scheduleExposure();
 
       // brick grids for the compute march's empty-space skipping
@@ -631,17 +625,6 @@
       }
     }
 
-    /** Build the object-order cube renderer's instance buffer on first use (it is
-     *  an A/B experiment, so a normal load doesn't pay for it). */
-    _ensureCubes() {
-      this._initCubePipeline();
-      if (this._cubesBuilt || !this.cubePipeline || !this._volF16) return;
-      const H = halfTable(), h = this._volF16, f = new Float32Array(h.length);
-      for (let i = 0; i < h.length; i++) f[i] = H[h[i]];
-      this._buildCubeInstances(f);
-      this._cubesBuilt = true;
-    }
-
     _makeBindGroup() {
       this.bindGroup = this.device.createBindGroup({
         layout: this.bgl,
@@ -666,107 +649,6 @@
         primitive: { topology: "triangle-list" },
       });
       return this.pipeline;
-    }
-
-    /** Object-order cube renderer (A/B experiment), built on first use. */
-    _initCubePipeline() {
-      if (this.cubePipeline !== undefined || !this._cubesCode) return;
-      const device = this.device;
-      // ── Object-order cube renderer (MIP prototype; toggle via setRenderMode) ──
-      // Rasterises each occupied voxel as a unit cube with MAX blend = MIP, no ray
-      // loop. A/B against the raymarch to test whether the coil whine tracks the
-      // pipeline (raster vs compute) rather than the workload.
-      try {
-        const cmod = device.createShaderModule({ code: this._cubesCode });
-        this.cubeBgl = device.createBindGroupLayout({
-          entries: [
-            { binding: 0, visibility: GPUShaderStage.VERTEX | GPUShaderStage.FRAGMENT, buffer: { type: "uniform" } },
-            { binding: 1, visibility: GPUShaderStage.FRAGMENT, texture: { sampleType: "float", viewDimension: "2d" } },
-          ],
-        });
-        this.cubePipeline = device.createRenderPipeline({
-          layout: device.createPipelineLayout({ bindGroupLayouts: [this.cubeBgl] }),
-          vertex: {
-            module: cmod, entryPoint: "vs",
-            buffers: [
-              { arrayStride: 12, attributes: [{ shaderLocation: 0, format: "float32x3", offset: 0 }] },
-              { arrayStride: 16, stepMode: "instance", attributes: [{ shaderLocation: 1, format: "float32x4", offset: 0 }] },
-            ],
-          },
-          fragment: {
-            module: cmod, entryPoint: "fs",
-            targets: [{
-              format: this.format,
-              blend: {   // MAX blend -> order-independent maximum intensity projection
-                color: { operation: "max", srcFactor: "one", dstFactor: "one" },
-                alpha: { operation: "max", srcFactor: "one", dstFactor: "one" },
-              },
-            }],
-          },
-          primitive: { topology: "triangle-list", cullMode: "none" },   // MIP: no cull, no depth
-        });
-        const corners = new Float32Array([
-          -0.5,-0.5,-0.5,  0.5,-0.5,-0.5,  0.5,0.5,-0.5,  -0.5,0.5,-0.5,
-          -0.5,-0.5, 0.5,  0.5,-0.5, 0.5,  0.5,0.5, 0.5,  -0.5,0.5, 0.5,
-        ]);
-        const idx = new Uint16Array([
-          0,1,2, 0,2,3,  4,6,5, 4,7,6,  0,3,7, 0,7,4,
-          1,5,6, 1,6,2,  0,4,5, 0,5,1,  3,2,6, 3,6,7,
-        ]);
-        this.cubeVertBuf = device.createBuffer({ size: corners.byteLength, usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-        device.queue.writeBuffer(this.cubeVertBuf, 0, corners);
-        this.cubeIdxBuf = device.createBuffer({ size: idx.byteLength, usage: GPUBufferUsage.INDEX | GPUBufferUsage.COPY_DST });
-        device.queue.writeBuffer(this.cubeIdxBuf, 0, idx);
-        this.cubeUniform = device.createBuffer({ size: 28 * 4, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-      } catch (e) { this.cubePipeline = null; console.warn("[cubes] pipeline init failed", e); }
-      if (this.cubePipeline) {
-        this.cubeBindGroup = device.createBindGroup({
-          layout: this.cubeBgl,
-          entries: [
-            { binding: 0, resource: { buffer: this.cubeUniform } },
-            { binding: 1, resource: this.lutTex.createView() },
-          ],
-        });
-      }
-    }
-
-    /** Build the per-voxel instance buffer for the cube renderer: one (i,j,k,value)
-     *  entry per OCCUPIED voxel. Capped so a dense volume can't allocate unboundedly
-     *  (the prototype targets sparse volumes; dense needs culling/slicing later). */
-    _buildCubeInstances(f) {
-      if (!this.cubePipeline) return;
-      const { NX, NY, NZ, device } = this;
-      const eps = 0.02;              // occupancy threshold (contributes to MIP)
-      const CAP = 4000000;
-      let n = 0;
-      for (let i = 0; i < f.length; i++) if (f[i] > eps) n++;
-      const count = Math.min(n, CAP);
-      const data = new Float32Array(count * 4);
-      let w = 0;
-      for (let z = 0; z < NZ && w < count; z++) {
-        for (let y = 0; y < NY && w < count; y++) {
-          const row = y * NX + z * NX * NY;
-          for (let x = 0; x < NX; x++) {
-            const v = f[row + x];
-            if (v > eps) { const o = w * 4; data[o] = x; data[o + 1] = y; data[o + 2] = z; data[o + 3] = v; if (++w >= count) break; }
-          }
-        }
-      }
-      this.cubeInstanceCount = w;
-      if (n > CAP) console.warn(`[cubes] ${n} occupied voxels exceed cap ${CAP}; rendering first ${w} (dense volume — needs culling/slicing)`);
-      if (this.cubeInstBuf) this.cubeInstBuf.destroy();
-      this.cubeInstBuf = device.createBuffer({ size: Math.max(16, data.byteLength), usage: GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_DST });
-      device.queue.writeBuffer(this.cubeInstBuf, 0, data);
-    }
-
-    _writeCubeUniform(cam) {
-      const box = this._box();
-      const u = new Float32Array(28);
-      u.set(cam.viewProj, 0);
-      u.set([box.min[0], box.min[1], box.min[2], 0], 16);
-      u.set([box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2], this.gamma], 20);
-      u.set([this.NX, this.NY, this.NZ, 0], 24);
-      this.device.queue.writeBuffer(this.cubeUniform, 0, u);
     }
 
     _box() {
@@ -1372,10 +1254,8 @@
       if (w > maxDim || h > maxDim) { const k = maxDim / Math.max(w, h); w = Math.max(1, Math.floor(w * k)); h = Math.max(1, Math.floor(h * k)); }
       if (this.canvas.width !== w || this.canvas.height !== h) { this.canvas.width = w; this.canvas.height = h; }
       const cam = this._camera();
-      const rm = this._renderMode;
-      const useCompute = rm === "compute" && this._ensureComputeTargets(w, h);
-      const useCubes = (rm === "cubes" || rm === "minimal") && this.cubePipeline && this.cubeInstanceCount > 0;
-      if (useCubes) this._writeCubeUniform(cam); else this._writeUniform(cam);
+      const useCompute = this._renderMode === "compute" && this._ensureComputeTargets(w, h);
+      this._writeUniform(cam);
       const enc = this.device.createCommandEncoder();
       if (useCompute) {
         // Image-order march as a compute dispatch -> rgba16float storage texture.
@@ -1393,15 +1273,6 @@
       });
       if (useCompute) {
         rp.setPipeline(this.blitPipeline); rp.setBindGroup(0, this.blitBindGroup); rp.draw(3);
-      } else if (useCubes) {
-        // Object-order MIP: rasterise the occupied voxels, MAX-blended. No ray loop.
-        rp.setPipeline(this.cubePipeline);
-        rp.setBindGroup(0, this.cubeBindGroup);
-        rp.setVertexBuffer(0, this.cubeVertBuf);
-        rp.setVertexBuffer(1, this.cubeInstBuf);
-        rp.setIndexBuffer(this.cubeIdxBuf, "uint16");
-        const n = (rm === "minimal") ? Math.min(this.cubeInstanceCount, 300) : this.cubeInstanceCount;
-        rp.drawIndexed(36, n);
       } else {
         rp.setPipeline(this._ensureFragmentPipeline()); rp.setBindGroup(0, this.bindGroup); rp.draw(3);
       }
@@ -1443,17 +1314,11 @@
       return true;
     }
 
-    /** Render-path experiment. "raymarch" (image-order) | "cubes" (object-order
-     *  MIP) | "minimal" (~300 cubes, trivially light raster). Returns the new mode. */
+    /** Which of the two ray marchers draws, to compare them: "compute" or
+     *  "raymarch" (the fragment shader). Returns the new mode. */
     setRenderMode(mode) {
-      const ok = { raymarch: 1, compute: 1, cubes: 1, minimal: 1 };
-      this._renderMode = ok[mode] ? mode : "raymarch";
-      if (this._renderMode === "cubes" || this._renderMode === "minimal") this._ensureCubes();
+      this._renderMode = mode === "compute" ? "compute" : "raymarch";
       this._requestRender(); return this._renderMode;
-    }
-    toggleRenderMode() {   // cycle raymarch -> compute -> cubes -> minimal -> raymarch
-      const next = { raymarch: "compute", compute: "cubes", cubes: "minimal", minimal: "raymarch" };
-      return this.setRenderMode(next[this._renderMode] || "compute");
     }
     getRenderMode() { return this._renderMode; }
 
@@ -1615,13 +1480,11 @@
         const { device, NX, NY, NZ } = this;
         const f16 = this._displayF16();
         this._volF16 = f16;
-        this._cubesBuilt = false;
         device.queue.writeTexture({ texture: this.volTex }, f16.buffer, { bytesPerRow: NX * 2, rowsPerImage: NY }, [NX, NY, NZ]);
         const bd = brickDims(NX, NY, NZ, BRICK);
         this._brickMaxHost = brickMax(f16, NX, NY, NZ, BRICK, true);
         device.queue.writeTexture({ texture: this.brickImgTex }, _toF16(this._brickMaxHost).buffer,
           { bytesPerRow: bd[0] * 2, rowsPerImage: bd[1] }, bd);
-        if (this._renderMode === "cubes" || this._renderMode === "minimal") this._ensureCubes();
       }
       if (this._winData) this._applyWindow(this._winData[0], this._winData[1]);
       this._scheduleExposure();

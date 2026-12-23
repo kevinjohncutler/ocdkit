@@ -29,31 +29,23 @@
     const brush = document.getElementById("brushPreview");
     if (!panel || !sliceBar || !slider || !vcanvas || !canvas2d) return;
 
-    // FPS readout (updates while rotating/zooming; shows the actual render rate +
-    // the adaptive resolution scale).
-    const fpsEl = document.createElement("div");
-    fpsEl.id = "volFps";
-    fpsEl.style.cssText = "position:absolute;top:8px;left:50%;transform:translateX(-50%);" +
-      "z-index:6;pointer-events:none;font:11px ui-monospace,monospace;letter-spacing:.04em;" +
-      "color:#8fdc8f;text-shadow:0 0 4px #000;opacity:0;transition:opacity .3s;padding:2px 8px;";
-    (vcanvas.parentElement || document.body).appendChild(fpsEl);
-    let fpsHideT = 0;
-    function showFps(fps, scale) {
-      fpsEl.textContent = Math.round(fps) + " fps" + (scale < 0.995 ? "  · " + Math.round(scale * 100) + "%" : "");
-      fpsEl.style.opacity = "1";
-      if (fpsHideT) clearTimeout(fpsHideT);
-      fpsHideT = setTimeout(() => { fpsEl.style.opacity = "0"; }, 700);
+    // The status line above the view: messages, and the frame rate while the view turns.
+    const statusEl = document.createElement("div");
+    statusEl.id = "volumeStatus";
+    (vcanvas.parentElement || document.body).appendChild(statusEl);
+    const ERROR_MS = 8000;                               // (long enough to read an error)
+    let statusTimer = 0, messageUp = false;
+    function showStatus(text, ms, readout = false) {
+      if (readout && messageUp) return;                  // (a readout never replaces a message)
+      messageUp = !readout;
+      statusEl.textContent = text;
+      statusEl.classList.add("visible");
+      clearTimeout(statusTimer);
+      statusTimer = setTimeout(() => { messageUp = false; statusEl.classList.remove("visible"); }, ms);
     }
-    // Prototype render-mode indicator (press 'c' in 3D to A/B raymarch vs cubes).
-    function showRenderMode(m) {
-      const label = { raymarch: "render: raymarch (fragment, image-order)",
-                      compute: "render: compute (compute-shader march)",
-                      cubes: "render: cubes (all voxels, raster MIP)",
-                      minimal: "render: minimal (~300 cubes — trivial load)" };
-      fpsEl.textContent = label[m] || m;
-      fpsEl.style.opacity = "1";
-      if (fpsHideT) clearTimeout(fpsHideT);
-      fpsHideT = setTimeout(() => { fpsEl.style.opacity = "0"; }, 1800);
+    // the actual render rate, and the adaptive resolution scale
+    function showFps(fps, scale) {
+      showStatus(Math.round(fps) + " fps" + (scale < 0.995 ? "  · " + Math.round(scale * 100) + "%" : ""), 700, true);
     }
     // Buttons in segmented toggles show selection with data-active; the axis
     // buttons still use the is-active class. Set both so either styling works.
@@ -404,16 +396,48 @@
       for (let i = 0; i < indices.length; i++) fp[indices[i]] = 1;
       const value = (after && after.length) ? (after[0] | 0) : 0;   // chosen color or label; 0 = erase
       const radius = (brushDim === 3 && window.__viewerBrushRadius) ? window.__viewerBrushRadius() : 0;
-      fetch("/api/paint_sphere/" + encodeURIComponent(cfg.sessionId) +
-            "?z=" + slice + "&axis=" + curAxis + "&radius=" + radius + "&" + paintQuery(value), {
-        method: "POST", headers: { "content-type": "application/octet-stream" }, body: fp.buffer,
-      }).then(async (r) => {
-        if (!r.ok) return;
-        try { const j = await r.json(); srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo; } catch (e) {}
-        hasMask = true; window.__viewerMaskEdited = false;
-        await labelsChanged();
-      }).catch(() => {});
+      sendEdit("paint_sphere", "?z=" + slice + "&axis=" + curAxis + "&radius=" + radius + "&" + paintQuery(value),
+               { headers: { "content-type": "application/octet-stream" }, body: fp.buffer }, "Stroke not saved");
     };
+
+    // POST to this session. Returns the reply, or null after telling the user what
+    // failed and why, in the server's words when it gave some.
+    async function post(path, query, init, failed) {
+      let why = "no answer from the viewer server";
+      try {
+        const r = await fetch("/api/" + path + "/" + encodeURIComponent(cfg.sessionId) + query, { method: "POST", ...init });
+        const j = await r.json().catch(() => ({}));
+        if (r.ok) return j;
+        why = (typeof j.detail === "string" && j.detail) || j.error || "HTTP " + r.status;
+      } catch (e) { /* no connection */ }
+      showStatus(failed + ": " + why, ERROR_MS);
+      return null;
+    }
+    // Send an edit to the server, which owns the labels, then show the labels it has:
+    // the edited ones, or after a refused edit the ones before it, so that a stroke
+    // which was not saved does not stay in the view.
+    async function sendEdit(path, query, init, failed) {
+      const j = await post(path, query, init, failed);
+      if (j) {
+        hasMask = true; window.__viewerMaskEdited = false;
+        srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
+        showSaveError(j.saveError);
+      }
+      if (!j || j.changed !== false) await labelsChanged();
+      else if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();   // (nothing left to undo)
+    }
+    // The server could not write its labels to their file (a full disk, a read-only
+    // folder). The page's notice, where it has one, stays up until a save works.
+    const NOT_ON_DISK = "Edits not saved to disk";
+    function showSaveError(text) {
+      const notice = window.ViewerNotice;
+      if (!text) { if (notice) notice.hide("volume-save"); return; }
+      if (!notice) { showStatus(NOT_ON_DISK + ": " + text, ERROR_MS); return; }
+      notice.show("volume-save", NOT_ON_DISK + ": " + text, { actions: [{ label: "Try again", onClick: async () => {
+        const j = await post("save_mask", "", {}, NOT_ON_DISK);
+        if (j && j.ok) notice.hide("volume-save");
+      } }] });
+    }
     // The labels changed on the server (an edit, an undo, or a redo): bring the
     // colors, the slice, the 3D view, and the undo buttons in line.
     async function labelsChanged() {
@@ -427,18 +451,8 @@
     window.__viewerVolumeActive = () => !!(cfg.isVolume && hasMask);
     window.__viewerVolumeCanUndo = () => srvCanUndo;
     window.__viewerVolumeCanRedo = () => srvCanRedo;
-    async function serverHistory(op) {
-      try {
-        const r = await fetch("/api/" + op + "/" + encodeURIComponent(cfg.sessionId), { method: "POST" });
-        if (!r.ok) return;
-        const j = await r.json();
-        srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-        if (j.changed) await labelsChanged();
-        else if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
-      } catch (e) { /* leave display as-is on transient error */ }
-    }
-    window.__viewerVolumeUndo = () => serverHistory("undo");
-    window.__viewerVolumeRedo = () => serverHistory("redo");
+    window.__viewerVolumeUndo = () => sendEdit("undo", "", {}, "Undo failed");
+    window.__viewerVolumeRedo = () => sendEdit("redo", "", {}, "Redo failed");
 
     // ----- 3D colour picker + 3D fill (whole-cell merge / delete) -----
     let pickedLabel = 0;     // the cell identity captured by the picker → merge target for fill
@@ -466,14 +480,7 @@
       const q = erasing ? "&erase=1"
               : (!nColorOn() ? "&target=" + group
               : (pickedLabel ? "&target=" + pickedLabel : "&group=" + group));
-      fetch("/api/fill_cell/" + encodeURIComponent(cfg.sessionId) +
-            "?z=" + slice + "&axis=" + curAxis + "&y=" + y + "&x=" + x + q, { method: "POST" })
-        .then(async (r) => {
-          if (!r.ok) return;
-          const j = await r.json();
-          srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-          await labelsChanged();
-        }).catch(() => {});
+      sendEdit("fill_cell", "?z=" + slice + "&axis=" + curAxis + "&y=" + y + "&x=" + x + q, {}, "Fill not saved");
       return true;
     };
 
@@ -490,14 +497,16 @@
         do {                            // (again if the coloring mode switched mid-fetch)
           kind = maskKind();
           r = await fetch("/api/ncolor_volume/" + encodeURIComponent(cfg.sessionId) + "?kind=" + kind);
-          if (!r.ok) return;
+          if (!r.ok) throw new Error("HTTP " + r.status);
           buf = await r.arrayBuffer();
         } while (kind !== maskKind());
         if (!vgpu || seq !== labelSeq) return;
         vgpu.updateLabels(labelArray(r.headers.get("X-Mask-Dtype"), buf));
         gpuKind = kind;
         mask3dStale = false;
-      } catch (e) { /* still out of date: tried again when 3D opens */ }
+      } catch (e) {                     // (tried again when 3D opens; a refused edit says more)
+        if (hasMask && !messageUp) showStatus("The 3D view shows old labels: " + e.message, ERROR_MS);
+      }
     }
 
     // ----- 3D-view picker / fill: click the cell under the cursor on the render --
@@ -507,62 +516,39 @@
       if (!cfg.isVolume || !hasMask || !ray) return;
       // no 3D fill/erase on labels you cannot see (picking a color is fine)
       if (toolMode !== "picker" && window.__viewerLabelsVisible && !window.__viewerLabelsVisible()) return;
-      try {
-        const pr = await fetch("/api/pick_ray/" + encodeURIComponent(cfg.sessionId),
-          { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ray) });
-        if (!pr.ok) return;
-        const hit = await pr.json();
-        const label = hit.label | 0;
-        if (toolMode === "picker") {
-          // empty space → pick the ZERO marker (currentLabel 0) so the next stroke/
-          // fill deletes; a cell → pick its colour.
-          pickedLabel = label;
-          if (window.__viewerSetCurrentColor) window.__viewerSetCurrentColor(label ? (nColorOn() ? (hit.group | 0) : label) : 0);
-          return;
-        }
-        if (!label) return;                               // fill/erase on empty → nothing to fill
-        // fill: erase OR the zero-marker (currentLabel 0) → delete; a picked cell →
-        // identity-merge; otherwise the current colour. Fills the CONNECTED COMPONENT
-        // under the cursor (one ray call → server picks voxel + fills contiguous region).
-        const group = (window.__viewerCurrentLabel ? window.__viewerCurrentLabel() : 0) | 0;
-        const erasing = !!(window.__viewerEraseActive && window.__viewerEraseActive()) || group <= 0;
-        const q = erasing ? "&erase=1"
-                : (!nColorOn() ? "&target=" + group
-                : (pickedLabel ? "&target=" + pickedLabel : "&group=" + group));
-        const fr = await fetch("/api/fill_ray/" + encodeURIComponent(cfg.sessionId) + "?" + q.slice(1),
-                               { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(ray) });
-        if (!fr.ok) return;
-        const j = await fr.json();
-        srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-        await labelsChanged();
-      } catch (e) { /* transient */ }
+      const init = { headers: { "content-type": "application/json" }, body: JSON.stringify(ray) };
+      const picking = toolMode === "picker";
+      const hit = await post("pick_ray", "", init, picking ? "Nothing picked" : "Fill not saved");
+      if (!hit) return;
+      const label = hit.label | 0;
+      if (picking) {
+        // empty space → pick the ZERO marker (currentLabel 0) so the next stroke/
+        // fill deletes; a cell → pick its colour.
+        pickedLabel = label;
+        if (window.__viewerSetCurrentColor) window.__viewerSetCurrentColor(label ? (nColorOn() ? (hit.group | 0) : label) : 0);
+        return;
+      }
+      if (!label) return;                               // fill/erase on empty → nothing to fill
+      // fill: erase OR the zero-marker (currentLabel 0) → delete; a picked cell →
+      // identity-merge; otherwise the current colour. Fills the CONNECTED COMPONENT
+      // under the cursor (one ray call → server picks voxel + fills contiguous region).
+      const group = (window.__viewerCurrentLabel ? window.__viewerCurrentLabel() : 0) | 0;
+      const erasing = !!(window.__viewerEraseActive && window.__viewerEraseActive()) || group <= 0;
+      const q = erasing ? "?erase=1"
+              : (!nColorOn() ? "?target=" + group
+              : (pickedLabel ? "?target=" + pickedLabel : "?group=" + group));
+      await sendEdit("fill_ray", q, init, "Fill not saved");
     };
 
     // ----- 3D-view brush: paint balls on the render (draw / erase tools) -----
     // The renderer previews and stamps the stroke locally; on release it lands
-    // here and is committed on the server (one undo step), then the 3D labels are
-    // refreshed from the server's result.
-    async function paint3DStroke(centers, value) {
+    // here and is committed on the server (one undo step).
+    function paint3DStroke(centers, value) {
       if (!cfg.isVolume || !centers.length) return;
       const radius = window.__viewerBrushRadius ? window.__viewerBrushRadius() : 3;
       const snap = !!(window.__viewerBrushSnap && window.__viewerBrushSnap());
-      try {
-        const r = await fetch("/api/paint_balls/" + encodeURIComponent(cfg.sessionId) +
-          "?" + paintQuery(value) + "&radius=" + radius + "&snap=" + (snap ? 1 : 0),
-          { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ centers }) });
-        if (r.ok) {
-          const j = await r.json();
-          srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-          hasMask = true; window.__viewerMaskEdited = false;
-        } else {
-          // the stroke was not saved: say so (the refresh below removes it from the view)
-          const msg = r.status === 404 ? "3D paint not saved: restart the viewer server (it predates 3D painting)"
-                                       : "3D paint not saved (HTTP " + r.status + ")";
-          console.warn(msg);
-          fpsEl.textContent = msg;
-        }
-        await labelsChanged();                   // the server's result (or a revert, on failure)
-      } catch (e) { refresh3DLabels(); }
+      sendEdit("paint_balls", "?" + paintQuery(value) + "&radius=" + radius + "&snap=" + (snap ? 1 : 0),
+               { headers: { "content-type": "application/json" }, body: JSON.stringify({ centers }) }, "Stroke not saved");
     }
     function attach3DBrush(g) {
       if (!g || !g.setBrushHandler) return;
@@ -641,14 +627,11 @@
       }
       if (mode === "3d") {
         if ((e.key === "h" || e.key === "H") && vgpu) { e.preventDefault(); vgpu.resetView(); }
-        else if ((e.key === "c" || e.key === "C") && vgpu && vgpu.toggleRenderMode) {
-          e.preventDefault(); showRenderMode(vgpu.toggleRenderMode());   // A/B raymarch vs object-order cubes
-        }
         else if ((e.key === "f" || e.key === "F") && vgpu && vgpu.setFpsCap) {
           e.preventDefault();                                            // cycle fps cap: off -> 60 -> 30 -> off
           const nextCap = { 0: 60, 60: 30, 30: 0 };
           const cap = vgpu.setFpsCap(nextCap[vgpu.getFpsCap()] ?? 60);
-          showRenderMode(cap ? "fps cap: " + cap + " (quieter GPU)" : "fps cap: off (uncapped)");
+          showStatus(cap ? "fps cap: " + cap + " (quieter GPU)" : "fps cap: off (uncapped)", 1800);
         }
         return;
       }
@@ -702,14 +685,13 @@
         const tData = performance.now();
         vgpu = await window.VolumeGPU.create(vcanvas, decoded, {
           shaderUrl: "/static/js/raymarch.wgsl",
-          cubesUrl: "/static/js/cubes.wgsl",
           computeUrl: "/static/js/raymarch_compute.wgsl",
           blitUrl: "/static/js/blit.wgsl",
           overlayShaderUrl: "/static/js/overlay.wgsl",
           // Whine A/B: ?canvas=sdr -> plain 8-bit sRGB surface instead of 16F HDR.
           sdrCanvas: (new URLSearchParams(location.search).get("canvas") === "sdr"),
           mode: curProj,
-          renderMode: "compute",   // default to the faster compute-shader march (toggle with 'c')
+          renderMode: "compute",   // (the faster march; setRenderMode compares the two)
           colormap: currentImageColormap(),
           gamma: currentGamma(),
           density: activeDensity(),
@@ -748,10 +730,7 @@
         vgpu.device.queue.onSubmittedWorkDone().then(() => {
           const t = performance.now();
           window.__volume3dLoadMs = { total: t - t0, data: tData - t0, gpu: t - tData };
-          fpsEl.textContent = `3D ready in ${Math.round(t - t0)} ms  (data ${Math.round(tData - t0)}, GPU ${Math.round(t - tData)})`;
-          fpsEl.style.opacity = "1";
-          if (fpsHideT) clearTimeout(fpsHideT);
-          fpsHideT = setTimeout(() => { fpsEl.style.opacity = "0"; }, 2500);
+          showStatus(`3D ready in ${Math.round(t - t0)} ms  (data ${Math.round(tData - t0)}, GPU ${Math.round(t - tData)})`, 2500);
         });
         applyLabelVisibilityToGpu();   // respect the current label style (e.g. hidden) on creation
         if (gpuKind && gpuKind !== maskKind()) setTimeout(() => sync3DColors().catch(() => {}), 0);   // mode switched mid-load
@@ -1243,7 +1222,6 @@
       showSlice, getSlice: () => slice, setProj, getProj: () => curProj,
       setAxis, getAxis: () => curAxis,
       setBrushDim, getBrushDim: () => brushDim,
-      toggleRenderMode: () => (vgpu && vgpu.toggleRenderMode) ? vgpu.toggleRenderMode() : null,
       setRenderMode: (m) => (vgpu && vgpu.setRenderMode) ? vgpu.setRenderMode(m) : null,
       getRenderMode: () => (vgpu && vgpu.getRenderMode) ? vgpu.getRenderMode() : null,
       setFpsCap: (n) => (vgpu && vgpu.setFpsCap) ? vgpu.setFpsCap(n) : null,
