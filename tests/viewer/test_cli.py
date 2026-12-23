@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
+import sys
+import tomllib
+from importlib.metadata import version
+from pathlib import Path
+
 import pytest
 
 pytest.importorskip("fastapi")
 
+from ocdkit.cli.main import main as ocdkit_main  # noqa: E402
 from ocdkit.viewer import app as viewer_app  # noqa: E402
 from ocdkit.viewer import cli  # noqa: E402
 from ocdkit.viewer.plugins.registry import REGISTRY  # noqa: E402
@@ -56,3 +62,48 @@ def test_server_says_who_can_reach_it(monkeypatch, capsys, host, who):
     viewer_app.run_server(host=host)
     line, = [l for l in capsys.readouterr().out.splitlines() if "no login" in l]
     assert who in line
+
+
+# -- the app icon, which starts ocdkit-viewer-gui without arguments --------
+
+
+def test_app_icon_opens_the_window(started):
+    cli.gui_main([])
+    (name, options), = started
+    assert name == "run_desktop"
+    assert options["reload"] is False
+
+
+def test_app_command_still_takes_arguments(started, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["ocdkit-viewer-gui", "serve", "--port", "9000"])
+    cli.gui_main()
+    cli.gui_main(["desktop"])
+    (first, options), (second, _) = started
+    assert (first, options["port"], second) == ("run_server", 9000, "run_desktop")
+
+
+def test_app_without_a_console_can_start_its_server(monkeypatch):
+    """Windows gives such an app no output streams, and uvicorn asks them for colors."""
+    import uvicorn
+
+    servers = []
+    monkeypatch.setattr(viewer_app, "run_desktop",
+                        lambda **kw: servers.append(uvicorn.Config(lambda: None)))
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    cli.gui_main([])
+    assert len(servers) == 1
+
+
+def test_icons_start_the_app_command():
+    pyproject = Path(__file__).resolve().parents[2].joinpath("pyproject.toml")
+    project = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]
+    assert project["gui-scripts"] == {"ocdkit-viewer-gui": "ocdkit.viewer.cli:gui_main"}
+
+
+@pytest.mark.parametrize("command", [cli.main, ocdkit_main])
+def test_version(command, capsys):
+    with pytest.raises(SystemExit) as end:
+        command(["--version"])
+    assert end.value.code == 0
+    assert capsys.readouterr().out.strip() == f"ocdkit {version('ocdkit')}"

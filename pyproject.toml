@@ -71,7 +71,7 @@ ocdkit = "ocdkit.cli.main:main"
 ocdkit-viewer = "ocdkit.viewer.cli:main"
 
 [project.gui-scripts]
-ocdkit-viewer-gui = "ocdkit.viewer.cli:main"
+ocdkit-viewer-gui = "ocdkit.viewer.cli:gui_main"
 
 [project.entry-points."ocdkit.plugins"]
 # Built-in reference plugin — also always-registered at runtime for MVP.

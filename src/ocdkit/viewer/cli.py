@@ -14,7 +14,10 @@ are auto-discovered. Use ``--plugin module:attr`` to load extras.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+
+from ..cli.main import add_version_option
 
 
 def _add_common_plugin_arg(parser: argparse.ArgumentParser) -> None:
@@ -47,6 +50,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         prog="ocdkit.viewer",
         description="Generic image-viewer + segmentation-editor toolkit.",
     )
+    add_version_option(parser)
     sub = parser.add_subparsers(dest="command", metavar="<command>")
 
     # serve
@@ -120,7 +124,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> None:
     args = parse_args(argv)
     if getattr(args, "sample", None):
-        import os
         # the env var reaches the server even when it runs in a reload subprocess
         os.environ["OCDKIT_VIEWER_SAMPLE_IMAGE"] = args.sample
 
@@ -182,3 +185,14 @@ def main(argv: list[str] | None = None) -> None:
             sys.exit(1)
         print(json.dumps(plugin.manifest(), indent=2))
         return
+
+
+def gui_main(argv: list[str] | None = None) -> None:
+    """Entry point of ``ocdkit-viewer-gui``, which the app icons start without
+    arguments: that opens the desktop window. With arguments it is :func:`main`."""
+    for name in ("stdout", "stderr"):
+        if getattr(sys, name) is None:
+            # Windows gives an app without a console no streams, and uvicorn needs them.
+            setattr(sys, name, open(os.devnull, "w", encoding="utf-8"))
+    argv = sys.argv[1:] if argv is None else argv
+    main(argv or ["desktop", "--no-reload"])
