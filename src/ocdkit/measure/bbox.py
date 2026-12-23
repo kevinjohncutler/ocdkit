@@ -41,29 +41,23 @@ def bbox_to_slice(bbox, shape, pad=0, im_pad=0):
 
 
 def make_square(bbox, shape):
-    """Expand *bbox* to be square, clamped to image boundaries.
+    """Expand *bbox* to equal side lengths, clamped to image boundaries.
 
     Parameters
     ----------
     bbox : tuple
-        ``(miny, minx, maxy, maxx)``.
+        All starts, then all stops, e.g. ``(miny, minx, maxy, maxx)`` in 2D.
     shape : tuple
-        Image shape ``(H, W)``.
+        Image shape, e.g. ``(H, W)``.
     """
-    miny, minx, maxy, maxx = bbox
-    height = maxy - miny
-    width = maxx - minx
-    side = max(height, width)
-
-    dy = side - height
-    dx = side - width
-
-    miny = max(miny - dy // 2, 0)
-    maxy = min(maxy + dy - dy // 2, shape[0])
-    minx = max(minx - dx // 2, 0)
-    maxx = min(maxx + dx - dx // 2, shape[1])
-
-    return (miny, minx, maxy, maxx)
+    dim = len(bbox) // 2
+    starts, stops = bbox[:dim], bbox[dim:]
+    side = max(b - a for a, b in zip(starts, stops))
+    grow = [side - (b - a) for a, b in zip(starts, stops)]
+    return (
+        *(max(a - g // 2, 0) for a, g in zip(starts, grow)),
+        *(min(b + g - g // 2, n) for b, g, n in zip(stops, grow, shape)),
+    )
 
 
 def crop_bbox(mask, pad=10, iterations=3, im_pad=0, area_cutoff=0,
@@ -73,9 +67,10 @@ def crop_bbox(mask, pad=10, iterations=3, im_pad=0, area_cutoff=0,
     Parameters
     ----------
     mask : ndarray
-        Label matrix.
+        Label matrix of any dimension.
     pad : int
-        Padding around each bounding box.
+        Padding around each bounding box. Shrinks evenly on all sides where the
+        image border is closer than *pad*.
     iterations : int
         Binary dilation iterations before region detection.
     im_pad : int
@@ -87,40 +82,29 @@ def crop_bbox(mask, pad=10, iterations=3, im_pad=0, area_cutoff=0,
     binary : bool
         If True, merge all regions into a single bounding box.
     square : bool
-        If True, expand bounding boxes to squares.
+        If True, expand bounding boxes to squares (cubes in 3D).
     """
     bw = binary_dilation(mask > 0, iterations=iterations) if iterations > 0 else (mask > 0)
-    clusters = measure.label(bw)
-    regions = measure.regionprops(clusters)
+    regions = measure.regionprops(measure.label(bw))
     sz = mask.shape
     d = mask.ndim
 
-    def adjust_bbox(bbx):
-        minpad = min(pad, bbx[0], bbx[1],
-                     sz[0] - bbx[2], sz[1] - bbx[3])
-        if square:
-            bbx = make_square(bbx, sz)
-        return bbox_to_slice(bbx, sz, pad=minpad, im_pad=im_pad)
+    if get_biggest and regions:
+        boxes = [max(regions, key=lambda r: r.area).bbox]
+    else:
+        boxes = [r.bbox for r in regions if r.area > area_cutoff]
+
+    if binary and boxes:
+        boxes = [(*np.min(boxes, axis=0)[:d], *np.max(boxes, axis=0)[d:])]
 
     slices = []
-    if get_biggest and regions:
-        largest_idx = np.argmax([r.area for r in regions])
-        bbx = regions[largest_idx].bbox
-        slices.append(adjust_bbox(bbx))
-    else:
-        for props in regions:
-            if props.area > area_cutoff:
-                bbx = props.bbox
-                slices.append(adjust_bbox(bbx))
+    for bbx in boxes:
+        minpad = min(pad, *bbx[:d], *(n - stop for n, stop in zip(sz, bbx[d:])))
+        if square:
+            bbx = make_square(bbx, sz)
+        slices.append(bbox_to_slice(bbx, sz, pad=minpad, im_pad=im_pad))
 
-    if binary and slices:
-        start_xy = np.min([[slc[i].start for i in range(d)] for slc in slices], axis=0)
-        stop_xy = np.max([[slc[i].stop for i in range(d)] for slc in slices], axis=0)
-        union_bbox = (start_xy[0], start_xy[1], stop_xy[0], stop_xy[1])
-        merged_slice = adjust_bbox(union_bbox)
-        return merged_slice
-
-    return slices
+    return slices[0] if binary and slices else slices
 
 
 def extract_patches(image, points, box_size, fill_value=0, point_order='yx'):
@@ -173,10 +157,9 @@ def extract_patches(image, points, box_size, fill_value=0, point_order='yx'):
         else:
             raise ValueError("point_order must be 'yx' or 'xy'")
 
-        src_y_start = max(0, y - half_height)
-        src_y_end = min(img_height, y + half_height + 1)
-        src_x_start = max(0, x - half_width)
-        src_x_end = min(img_width, x + half_width + 1)
+        # Clamp both ends, so a patch outside the image is an empty slice.
+        src_y_start, src_y_end = (min(max(v, 0), img_height) for v in (y - half_height, y + half_height + 1))
+        src_x_start, src_x_end = (min(max(v, 0), img_width) for v in (x - half_width, x + half_width + 1))
 
         dst_y_start = half_height - (y - src_y_start)
         dst_y_end = dst_y_start + (src_y_end - src_y_start)

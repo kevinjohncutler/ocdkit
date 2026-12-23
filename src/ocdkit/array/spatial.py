@@ -3,7 +3,7 @@
 from itertools import product
 
 from .imports import *
-from numba import njit, prange
+from numba import njit
 from skimage import measure
 from skimage.morphology import remove_small_objects
 from skimage.segmentation import expand_labels, find_boundaries as _skimage_find_boundaries
@@ -128,28 +128,20 @@ def get_neigh_inds(neighbors, coords, shape, background_reflect=False):
     return indexes, neigh_inds, ind_matrix
 
 
-@njit(cache=True, fastmath=True)
+@njit(cache=True)
 def _get_link_matrix(links_arr, piece_masks, inds, idx, is_link):
     """Mark (i,j) as linked if (a,b) or (b,a) is in links_arr."""
-    max_label = links_arr.max() + 1
+    # The pairs themselves are the keys: a pair packed into one number can
+    # equal the number of another pair when the image has larger labels.
     link_set = set()
-    for r in range(links_arr.shape[0]):
-        a = links_arr[r, 0]
-        b = links_arr[r, 1]
-        if a > b:
-            a, b = b, a
-        link_set.add(a * max_label + b)
+    for a, b in links_arr:
+        link_set.add((min(a, b), max(a, b)))
 
-    for k in prange(len(inds)):
-        i = inds[k]
+    for i in inds:
         for j in range(piece_masks.shape[1]):
-            a = piece_masks[i, j]
-            b = piece_masks[idx, j]
-            if a == b:
-                continue
-            if a > b:
-                a, b = b, a
-            if a * max_label + b in link_set:
+            a = np.int64(piece_masks[i, j])
+            b = np.int64(piece_masks[idx, j])
+            if a != b and (min(a, b), max(a, b)) in link_set:
                 is_link[i, j] = True
     return is_link
 
@@ -229,44 +221,46 @@ def boundary_to_masks(boundaries, binary_mask=None, min_size=9,
     return masks, bounds, inner_mask
 
 
-@njit
+@njit(cache=True)
 def parametrize_contours(steps, labs, unique_L, neigh_inds, step_ok, csum):
     """Sort 2D contour boundaries into cyclic paths."""
-    sign = np.sum(np.abs(steps), axis=1)
     contours = []
     s0 = 4  # center index for 2D (3**2 // 2)
+    # Prefer the step that points most to the right, away from steps[3].
+    cost = np.array([np.sum(s * steps[3]) for s in steps])
+
+    # Group the pixels by label; the stable sort keeps image order in a group.
+    order = np.argsort(labs, kind='mergesort')
+    sorted_labs = labs[order]
+    seen = np.zeros(neigh_inds.shape[1], dtype=np.bool_)
+
     for l in unique_L:
-        sel = labs == l
-        indices = np.argwhere(sel).flatten()
-        index = indices[np.argmin(csum[sel])]
+        indices = order[np.searchsorted(sorted_labs, l):
+                        np.searchsorted(sorted_labs, l, side='right')]
+        index = indices[np.argmin(csum[indices])]
 
-        closed = 0
+        closed = False
         contour = []
-        n_iter = 0
 
-        while not closed and n_iter < len(indices) + 1:
-            contour.append(neigh_inds[s0, index])
-            neighbor_inds = neigh_inds[:, index]
-            step_ok_here = step_ok[:, index]
-            seen = np.array([i in contour for i in neighbor_inds])
-            possible_steps = np.logical_and(step_ok_here, ~seen)
+        # Links can lead the path out of its label, so its length is limited.
+        while not closed and len(contour) < len(indices) + 1:
+            here = neigh_inds[s0, index]
+            contour.append(here)
+            seen[here] = True
 
-            if np.sum(possible_steps) > 0:
-                possible_step_indices = np.nonzero(possible_steps)[0]
-                if len(possible_step_indices) == 1:
-                    select = possible_step_indices[0]
-                else:
-                    consider_steps = steps[possible_step_indices]
-                    best = np.argmin(
-                        np.array([np.sum(s * steps[3]) for s in consider_steps])
-                    )
-                    select = possible_step_indices[best]
-                neighbor_idx = neighbor_inds[select]
-                index = neighbor_idx
-                n_iter += 1
-            else:
+            select = -1
+            for s in range(len(steps)):
+                if (step_ok[s, index] and not seen[neigh_inds[s, index]]
+                        and (select < 0 or cost[s] < cost[select])):
+                    select = s
+            if select < 0:
                 closed = True
                 contours.append(contour)
+            else:
+                index = neigh_inds[select, index]
+
+        for i in contour:
+            seen[i] = False
 
     return contours
 

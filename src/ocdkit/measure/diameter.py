@@ -71,6 +71,8 @@ def diameters(masks, dt=None, dist_threshold=0, pill=False, return_length=False)
     Returns
     -------
     float, or tuple of float
+        0, or ``(0, 0)`` for the two forms that return a pair, if the mask is
+        empty.
     """
     if dist_threshold < 0:
         dist_threshold = 0
@@ -82,22 +84,14 @@ def diameters(masks, dt=None, dist_threshold=0, pill=False, return_length=False)
     else:
         dt_pos = np.abs(dt[dt > dist_threshold])
 
+    if not np.any(dt_pos):
+        return (0, 0) if pill or return_length else 0
+
     A = np.count_nonzero(dt_pos)
-    D = np.sum(dt_pos)
-
-    if np.any(dt_pos):
-        if not pill:
-            diam = dist_to_diam(np.abs(dt_pos), n=masks.ndim)
-            if return_length:
-                return diam, A / diam
-        else:
-            R = np.sqrt((np.sqrt(A ** 2 + 24 * np.pi * D) - A) / (2 * np.pi))
-            L = (3 * D - np.pi * (R ** 4)) / (R ** 3)
-            return R, L
-    else:
-        diam = 0
-
-    return diam
+    if pill:
+        return pill_decomposition(A, np.sum(dt_pos))
+    diam = dist_to_diam(dt_pos, n=masks.ndim)
+    return (diam, A / diam) if return_length else diam
 
 
 def create_pill_mask(R, L, f=1):

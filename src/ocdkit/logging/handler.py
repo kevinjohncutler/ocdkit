@@ -36,7 +36,6 @@ from typing import Dict, Optional
 # immediately log.
 # ---------------------------------------------------------------------------
 _rich_handler: Optional[logging.Handler] = None
-_console = None
 
 # Module-name → hex color.  Populated by ``set_color`` / ``get_logger``.
 _PALETTE: Dict[str, str] = {}
@@ -65,27 +64,22 @@ def set_color(name: str, hex_color: str) -> None:
     at format time, so late registration works fine.
     """
     _PALETTE[name] = hex_color
-    # If the handler is already installed, update the console theme live.
-    if _console is not None:
-        _console.push_theme(_build_theme())
 
 
 def set_colors(mapping: Dict[str, str]) -> None:
     """Bulk-register colors from a ``{name: hex}`` dict."""
     _PALETTE.update(mapping)
-    if _console is not None:
-        _console.push_theme(_build_theme())
+
+
+def _color_for(name: str) -> str:
+    """Color of the longest registered name that is *name* or a prefix of it."""
+    keys = [k for k in _PALETTE if name == k or name.startswith((k + ".", k + ":"))]
+    return _PALETTE[max(keys, key=len)] if keys else _DEFAULT_COLOR
 
 
 # ---------------------------------------------------------------------------
 # Handler setup (idempotent)
 # ---------------------------------------------------------------------------
-
-def _build_theme():
-    from rich.theme import Theme
-    # Module palette overrides level theme if there's a (very unlikely) name clash.
-    return Theme({**_LEVEL_THEME, **_PALETTE}, inherit=True)
-
 
 def _install_jupyter_css() -> None:
     """Zero out the default <pre> margin on Rich's Jupyter output.
@@ -113,41 +107,57 @@ def _install_jupyter_css() -> None:
     ))
 
 
+def _writes_to_console(handler: logging.Handler) -> bool:
+    """True for a stream or Rich handler that prints to stdout or stderr."""
+    stream = getattr(handler, "stream", None) or getattr(getattr(handler, "console", None), "file", None)
+    return stream is not None and stream in (sys.stdout, sys.stderr, sys.__stdout__, sys.__stderr__)
+
+
 def _ensure_handler(level: str | int = "INFO") -> logging.Handler:
     """Install the Rich handler on the root logger exactly once."""
-    global _rich_handler, _console
+    global _rich_handler
 
     if _rich_handler is not None:
         return _rich_handler
 
     from rich.console import Console
     from rich.logging import RichHandler
+    from rich.theme import Theme
 
-    _console = Console(theme=_build_theme(), force_terminal=True)
     _install_jupyter_css()
 
-    class _ColorByModule(logging.Filter):
-        """Wrap each record's message in the module's theme color."""
+    class _AnyTextConsole(Console):
+        """Escape the characters that the output cannot encode.
 
-        def filter(self, record: logging.LogRecord) -> bool:
-            name = record.name
-            # Walk from most-specific to least-specific prefix to find a color.
-            style = _DEFAULT_COLOR
-            best_len = 0
-            for key in _PALETTE:
-                if name == key or name.startswith(key + ".") or name.startswith(key + ":"):
-                    if len(key) > best_len:
-                        style = key
-                        best_len = len(key)
+        Rich keeps text that it could not write, and would fail on it again with
+        every later message. It happens with file names that are not valid UTF-8,
+        and with every traceback when Windows sends the output to a file.
+        """
 
-            txt = record.getMessage()
-            record.msg = f"[{style}]{txt}[/{style}]"
-            record.args = ()  # prevent double %-substitution
-            return True
+        def _render_buffer(self, buffer):
+            text = super()._render_buffer(buffer)
+            return text.encode(self.encoding, "backslashreplace").decode(self.encoding)
 
-    _rich_handler = RichHandler(
-        console=_console,
-        markup=True,
+    class _ModuleColorHandler(RichHandler):
+        """Print each message in the color of its module.
+
+        The color is a style of the rendered text, never markup in the record:
+        other handlers get the same record, and messages may hold brackets.
+        """
+
+        def render_message(self, record, message):
+            text = super().render_message(record, message)
+            text.stylize_before(_color_for(record.name))      # highlights stay on top
+            return text
+
+        def emit(self, record):
+            try:
+                super().emit(record)
+            except Exception:
+                self.handleError(record)      # a log call must not raise
+
+    _rich_handler = _ModuleColorHandler(
+        console=_AnyTextConsole(theme=Theme(_LEVEL_THEME), force_terminal=True),
         rich_tracebacks=True,
         tracebacks_show_locals=True,
         show_time=True,
@@ -155,15 +165,19 @@ def _ensure_handler(level: str | int = "INFO") -> logging.Handler:
         omit_repeated_times=False,        # always show time — the blank time-column was the worst spacing offender
         log_time_format="[%H:%M:%S]",     # short HH:MM:SS instead of locale date+time
     )
-    _rich_handler.addFilter(_ColorByModule())
 
     root = logging.getLogger()
-    root.setLevel(level if isinstance(level, int) else getattr(logging, str(level).upper(), logging.INFO))
+    if not isinstance(level, int):
+        level = getattr(logging, str(level).upper(), logging.INFO)
+    # WARNING is the level of a root logger that nobody has set. A lower one
+    # was chosen by the application, whose log file may need it.
+    if root.level >= logging.WARNING or level < root.level:
+        root.setLevel(level)
 
-    # Remove any existing handlers to avoid duplicate output, but only
-    # if we are the first ocdkit setup.  Other libraries' handlers are
-    # left alone if they were added *after* us.
-    root.handlers.clear()
+    # Replace console handlers, so lines are not printed twice. Log files and
+    # other handlers belong to the application and stay.
+    for handler in [h for h in root.handlers if _writes_to_console(h)]:
+        root.removeHandler(handler)
     root.addHandler(_rich_handler)
 
     return _rich_handler

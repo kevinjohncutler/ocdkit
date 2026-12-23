@@ -67,7 +67,7 @@ def find_boundaries(labels, connectivity=1, use_symmetry=False):
     return boundaries.astype(np.uint8)
 
 
-def skeletonize(labels, dt_thresh=1, dt=None, method='zhang'):
+def skeletonize(labels, dt_thresh=1, dt=None, method=None):
     """Skeletonize labeled instances, preserving label identity.
 
     When *dt* is provided, pixels with ``dt > dt_thresh`` are used as the
@@ -82,8 +82,9 @@ def skeletonize(labels, dt_thresh=1, dt=None, method='zhang'):
         Distance-transform threshold for the fast path.
     dt : ndarray, optional
         Pre-computed distance transform.
-    method : str
-        Skeletonization method (``'zhang'`` or ``'lee'``).
+    method : str, optional
+        Skeletonization method (``'zhang'`` or ``'lee'``). By default
+        scikit-image picks ``'zhang'`` in 2D and ``'lee'`` in 3D.
     """
     if dt is not None:
         inner = dt > dt_thresh
@@ -161,43 +162,35 @@ def masks_to_outlines(masks, omni=False, mode="inner", connectivity=None):
 
 
 def hysteresis_threshold(image, low, high):
-    """PyTorch implementation of ``skimage.filters.apply_hysteresis_threshold``.
+    """Batched ``skimage.filters.apply_hysteresis_threshold`` for tensors.
 
-    Supports 2D and 3D spatial inputs (expects batch+channel dims, i.e.
-    ``(B, 1, *spatial)``). Matches skimage exactly: a pixel above ``low`` is
-    kept only if it connects to a pixel above ``high`` through face neighbors
-    (skimage's default ``ndi.label`` structure).
+    Expects batch and channel axes, i.e. ``(B, C, *spatial)``, and returns a
+    bool tensor on the device of *image*. Matches skimage exactly: a pixel
+    above ``low`` is kept only if it connects to a pixel above ``high`` through
+    face neighbors (skimage's default ``ndi.label`` structure).
 
-    The region grows from ``mask_high``. Growing from ``mask_low`` (as earlier
-    versions did) keeps every low region whether or not it touches a high
-    pixel, which inflated foreground and created spurious small masks.
+    The connected regions are found on the CPU for every device. That takes
+    one pass, while growing the region on a GPU takes one pass per pixel of the
+    longest path.
     """
     import torch
-    from scipy.ndimage import generate_binary_structure
+    from scipy.ndimage import generate_binary_structure, label
 
     if not isinstance(image, torch.Tensor):
         image = torch.tensor(image)
 
-    mask_low = image > low
-    mask_high = image > high
-    thresholded = mask_high.clone()
-
-    spatial_dims = len(image.shape) - 2
-    if spatial_dims not in (2, 3):
+    spatial_dims = image.ndim - 2
+    if spatial_dims < 1:
         raise ValueError(f'Unsupported number of spatial dimensions: {spatial_dims}')
-    # Face connectivity (cross in 2D, 6-neighborhood in 3D), as in skimage.
-    hysteresis_kernel = torch.as_tensor(
-        generate_binary_structure(spatial_dims, 1),
-        device=image.device, dtype=torch.float32,
-    )[None, None]
 
-    thresholded_old = torch.zeros_like(thresholded)
-    while (thresholded_old != thresholded).any():
-        if spatial_dims == 2:
-            hysteresis_magnitude = torch.nn.functional.conv2d(thresholded.float(), hysteresis_kernel, padding=1)
-        else:
-            hysteresis_magnitude = torch.nn.functional.conv3d(thresholded.float(), hysteresis_kernel, padding=1)
-        thresholded_old.copy_(thresholded)
-        thresholded = ((hysteresis_magnitude > 0) & mask_low) | mask_high
+    mask_high = image > high
+    mask_low = (image > low) | mask_high
 
-    return thresholded.bool()
+    # Join spatial face neighbors only, never batch items or channels.
+    structure = np.zeros((3,) * image.ndim, dtype=bool)
+    structure[1, 1] = generate_binary_structure(spatial_dims, 1)
+    regions, n_regions = label(mask_low.cpu().numpy(), structure)
+
+    keep = np.zeros(n_regions + 1, dtype=bool)
+    keep[regions[mask_high.cpu().numpy()]] = True
+    return torch.from_numpy(keep[regions]).to(image.device)

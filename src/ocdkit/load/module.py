@@ -204,12 +204,10 @@ def enable_submodules(
             map_built = True
         owner = name_map.get(name)
         if owner is not None:
-            try:
-                mod = importlib.import_module(f"{pkg_name}.{owner}")
-            except ImportError:
-                mod = None
-            if mod is not None and not (hasattr(mod, "__all__") and name not in mod.__all__) \
-                    and hasattr(mod, name):
+            # An ImportError here says which dependency is missing or broken,
+            # so it is not caught.
+            mod = importlib.import_module(f"{pkg_name}.{owner}")
+            if not (hasattr(mod, "__all__") and name not in mod.__all__) and hasattr(mod, name):
                 attr = getattr(mod, name)
                 setattr(pkg, name, attr)
                 return attr
