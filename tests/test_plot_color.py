@@ -1,5 +1,7 @@
 """Tests for ocdkit.plot.color — verify numpy/torch/dask parity for colorization and flow viz."""
 
+import warnings
+
 import numpy as np
 import pytest
 import torch
@@ -156,6 +158,60 @@ class TestRgbFlow:
         im_unbatched = rgb_flow(dP, transparency=False, norm=False)
         im_batched = rgb_flow(dP.unsqueeze(0), transparency=False, norm=False)
         assert torch.equal(im_unbatched, im_batched.squeeze(0))
+
+    @pytest.mark.parametrize("as_type", [np.asarray, torch.from_numpy], ids=["numpy", "torch"])
+    @pytest.mark.parametrize("spatial", [(8, 9), (5, 8, 9)], ids=["2D", "3D"])
+    @pytest.mark.parametrize("count", [1, 2, 3, 4, 5])
+    @pytest.mark.filterwarnings("ignore:rgb_flow")
+    def test_batch_equals_its_fields(self, count, spatial, as_type):
+        rng = np.random.default_rng(count)
+        fields = rng.normal(size=(count, len(spatial), *spatial)).astype(np.float32)
+        im = rgb_flow(as_type(fields), norm=False)
+        assert im.shape == (count, *spatial, 4)
+        for one, field in zip(im, fields):
+            np.testing.assert_array_equal(one, rgb_flow(as_type(field), norm=False))
+
+    @pytest.mark.parametrize("shape, slices", [((3, 2, 8, 9), (2, 8, 9)), ((4, 3, 5, 8, 9), (3, 5, 8, 9))])
+    def test_a_shape_with_two_meanings(self, shape, slices):
+        """As many fields as a field with one more axis has components."""
+        dP = np.random.default_rng(0).normal(size=shape).astype(np.float32)
+        with pytest.warns(UserWarning, match="batched=False"):
+            guessed = rgb_flow(dP)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            np.testing.assert_array_equal(guessed, rgb_flow(dP, batched=True))
+            assert rgb_flow(dP, batched=False).shape == (*slices, 4)
+
+    @pytest.mark.parametrize("shape, out", [
+        ((2, 8, 9), (8, 9)), ((2, 1, 9), (1, 9)), ((3, 8, 9), (8, 9)),
+        ((3, 5, 8, 9), (5, 8, 9)), ((3, 3, 8, 9), (3, 8, 9)), ((1, 2, 8, 9), (1, 8, 9)),
+        ((2, 3, 8, 9), (2, 8, 9)), ((1, 3, 5, 8, 9), (1, 5, 8, 9)),
+    ])
+    def test_shapes_with_one_meaning(self, shape, out):
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert rgb_flow(np.ones(shape, np.float32)).shape == (*out, 4)
+
+    @pytest.mark.parametrize("as_type", [np.asarray, torch.from_numpy], ids=["numpy", "torch"])
+    @pytest.mark.parametrize("shape", [(2, 8, 9), (4, 2, 8, 9), (3, 5, 8, 9)], ids=["2D", "batch", "3D"])
+    @pytest.mark.parametrize("dtype", [bool, np.uint16])
+    def test_mask_hides_the_pixels_outside(self, as_type, shape, dtype):
+        dP = np.random.default_rng(0).normal(size=shape).astype(np.float32) + 5
+        full, opaque = rgb_flow(dP), rgb_flow(dP, transparency=False)
+        mask = np.zeros(full.shape[:-1], dtype)
+        mask[..., :4] = 7       # labels count as well
+        inside = mask != 0
+        im = np.asarray(rgb_flow(as_type(dP), mask=as_type(mask)))
+        assert (im[~inside][:, 3] == 0).all()
+        np.testing.assert_array_equal(im[inside], full[inside])
+        im = np.asarray(rgb_flow(as_type(dP), mask=as_type(mask), transparency=False))
+        assert (im[~inside] == 0).all()
+        np.testing.assert_array_equal(im[inside], opaque[inside])
+
+    def test_one_mask_for_a_whole_batch(self):
+        mask = np.arange(9) < 4
+        im = rgb_flow(np.ones((2, 2, 8, 9), np.float32), mask=np.tile(mask, (8, 1)), norm=False)
+        assert ((im[..., 3] > 0) == mask).all()
 
 
 # ---------------------------------------------------------------------------
