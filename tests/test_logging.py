@@ -117,3 +117,24 @@ def test_bad_arguments_do_not_raise_in_the_caller(root, capsys):
     root.handlers[:] = []                       # the handler of pytest raises on purpose
     get_logger("demo").info("%d cells", "five")
     assert "five" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("encoding, message, shown", [
+    ("cp1252", "mask \u2192 file", "mask \\u2192 file"),
+    ("utf-8", "read a\udce9.tif", "read a\\udce9.tif"),     # a file name that is not valid UTF-8
+])
+def test_characters_the_console_cannot_encode(root, monkeypatch, encoding, message, shown):
+    raw = io.BytesIO()
+    monkeypatch.setattr(sys, "stdout", io.TextIOWrapper(raw, encoding=encoding))
+    log = get_logger("demo")
+    log.info(message)
+    try:
+        raise ValueError(message)
+    except ValueError:
+        log.exception("failed")
+    log.info("next")
+    sys.stdout.flush()
+    lines = re.sub(r"\x1b\[[0-9;]*m", "", raw.getvalue().decode(encoding))
+    assert f"INFO     {shown}" in lines
+    assert f"ValueError: {shown}" in lines
+    assert "next" in lines

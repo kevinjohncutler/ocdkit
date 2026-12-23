@@ -126,6 +126,18 @@ def _ensure_handler(level: str | int = "INFO") -> logging.Handler:
 
     _install_jupyter_css()
 
+    class _AnyTextConsole(Console):
+        """Escape the characters that the output cannot encode.
+
+        Rich keeps text that it could not write, and would fail on it again with
+        every later message. It happens with file names that are not valid UTF-8,
+        and with every traceback when Windows sends the output to a file.
+        """
+
+        def _render_buffer(self, buffer):
+            text = super()._render_buffer(buffer)
+            return text.encode(self.encoding, "backslashreplace").decode(self.encoding)
+
     class _ModuleColorHandler(RichHandler):
         """Print each message in the color of its module.
 
@@ -145,7 +157,7 @@ def _ensure_handler(level: str | int = "INFO") -> logging.Handler:
                 self.handleError(record)      # a log call must not raise
 
     _rich_handler = _ModuleColorHandler(
-        console=Console(theme=Theme(_LEVEL_THEME), force_terminal=True),
+        console=_AnyTextConsole(theme=Theme(_LEVEL_THEME), force_terminal=True),
         rich_tracebacks=True,
         tracebacks_show_locals=True,
         show_time=True,
