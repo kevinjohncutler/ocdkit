@@ -230,6 +230,33 @@ def test_five_strokes_on_a_large_image_survive_a_reload(page, tmp_path):
     assert _checksum(page) == checksum
 
 
+def test_clear_all_masks_can_be_undone_after_a_reload(page, tmp_path):
+    _images(tmp_path, 600, names=("a",))
+    _open(page, tmp_path / "a.png")
+    painted = [0]
+    for dy in (-100, 0, 100):
+        _stroke(page, dy)
+        painted.append(_painted(page))
+    checksum = _checksum(page)
+    page.locator("#clearMasksButton").click()
+    page.locator(".omni-confirm-primary").click()
+    page.wait_for_function("() => maskValues.every((v) => !v)")
+    _wait_until_saved(page)
+    _reload(page, "a.png")
+    assert _painted(page) == 0
+
+    page.locator("#undoButton").click()
+    assert _painted(page) == painted[3]
+    labels, _, outlines = _checksum(page)
+    assert [labels, outlines] == checksum[::2]
+    for count in painted[2::-1]:
+        page.locator("#undoButton").click()
+        assert _painted(page) == count
+    for count in [*painted[1:], 0]:
+        page.locator("#redoButton").click()
+        assert _painted(page) == count
+
+
 def test_a_zoom_step_is_kept_without_saving_the_labels_again(page, tmp_path):
     _images(tmp_path, 600, names=("a",))
     _open(page, tmp_path / "a.png")

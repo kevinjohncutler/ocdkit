@@ -1,8 +1,12 @@
 (function initViewerHistory(global) {
   'use strict';
 
+  // A step is { indices, before, after }: the pixels that it has changed, and their labels
+  // before and after it. Without indices it has changed the whole image. The step to undo or
+  // to redo next is the last one of its list. A save has both lists as they are.
   const state = {
     limit: 200,
+    byteLimit: 256 * 1024 * 1024,
     undo: [],
     redo: [],
   };
@@ -14,6 +18,9 @@
     if (typeof options.limit === 'number' && options.limit > 0) {
       state.limit = options.limit | 0;
     }
+    if (options.byteLimit > 0) {
+      state.byteLimit = options.byteLimit;
+    }
   }
 
   function push(indices, before, after) {
@@ -22,11 +29,22 @@
       before: before || null,
       after: after || null,
     });
-    if (state.limit > 0 && state.undo.length > state.limit) {
-      state.undo.shift();
-    }
     state.redo.length = 0;
+    dropOldest();
     return state.undo.length;
+  }
+
+  // Only the newest step may be larger than the limit. It has to be possible to undo that one.
+  function dropOldest() {
+    let bytes = 0;
+    let first = state.undo.length;
+    while (first > 0 && state.undo.length - first < state.limit) {
+      bytes += Object.values(state.undo[first - 1])
+        .reduce((sum, value) => sum + (value ? value.byteLength : 0), 0);
+      if (bytes > state.byteLimit && first < state.undo.length) break;
+      first -= 1;
+    }
+    state.undo.splice(0, first);
   }
 
   function undo() {
@@ -52,55 +70,20 @@
     state.redo.length = 0;
   }
 
-  function serialize(encoder) {
-    const encode = typeof encoder === 'function'
-      ? encoder
-      : (value) => value;
-    return {
-      undo: serializeStack(state.undo, encode),
-      redo: serializeStack(state.redo, encode),
-    };
+  // Take over the lists { undo, redo } of a save, for an image of so many pixels. A step can
+  // only be used after the ones that follow it in its list, so one that does not fit ends it.
+  function restore(saved, pixels) {
+    ['undo', 'redo'].forEach((name) => {
+      const steps = saved[name] || [];
+      const bad = steps.findLastIndex((step) => !fits(step, pixels));
+      state[name].splice(0, state[name].length, ...steps.slice(bad + 1));
+    });
+    dropOldest();
   }
 
-  function serializeStack(stack, encode) {
-    const result = [];
-    const start = Math.max(0, stack.length - state.limit);
-    for (let i = start; i < stack.length; i += 1) {
-      const entry = stack[i] || {};
-      result.push({
-        indices: encode(entry.indices || new Uint32Array()),
-        before: encode(entry.before || new Uint32Array()),
-        after: encode(entry.after || new Uint32Array()),
-      });
-    }
-    return result;
-  }
-
-  function restore(serialized, decoder) {
-    clear();
-    if (!serialized || typeof serialized !== 'object') {
-      return;
-    }
-    const decode = typeof decoder === 'function'
-      ? decoder
-      : (value) => value;
-    fillStack(state.undo, serialized.undo, decode);
-    fillStack(state.redo, serialized.redo, decode);
-  }
-
-  function fillStack(target, serialized, decode) {
-    if (!Array.isArray(serialized)) {
-      return;
-    }
-    const start = Math.max(0, serialized.length - state.limit);
-    for (let i = start; i < serialized.length; i += 1) {
-      const entry = serialized[i] || {};
-      target.push({
-        indices: decode(entry.indices),
-        before: decode(entry.before),
-        after: decode(entry.after),
-      });
-    }
+  function fits({ indices, before, after }, pixels) {
+    const count = indices ? indices.length : pixels;
+    return Boolean(before && after) && before.length === count && after.length === count;
   }
 
   function getUndoCount() {
@@ -125,7 +108,6 @@
     undo,
     redo,
     clear,
-    serialize,
     restore,
     getUndoCount,
     getRedoCount,

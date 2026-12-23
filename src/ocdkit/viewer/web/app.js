@@ -4376,44 +4376,16 @@ function redrawMaskCanvas() {
 }
 
 
-function serializeHistoryState() {
-  if (typeof ViewerHistory.serialize === 'function') {
-    try {
-      return ViewerHistory.serialize();
-    } catch (err) {
-      console.warn('serializeHistoryState failed', err);
-    }
-  }
-  return { undo: [], redo: [] };
-}
-
-function restoreHistoryState(serialized) {
-  if (typeof ViewerHistory.restore === 'function') {
-    try {
-      ViewerHistory.restore(serialized || {});
-      updateHistoryButtons();
-      return;
-    } catch (err) {
-      console.warn('restoreHistoryState failed', err);
-    }
-  }
-  if (typeof ViewerHistory.clear === 'function') {
-    ViewerHistory.clear();
-  }
-  updateHistoryButtons();
-}
-
 // What is drawn on the image, and the steps to undo it. Saved on the server. What follows
 // from it, such as the outlines, is computed again (see the end of restoreViewerState).
 function collectLabels() {
-  const historyState = serializeHistoryState();
   return {
     width: imgWidth,
     height: imgHeight,
     mask: maskValues,
     maskHasNonZero: Boolean(maskHasNonZero),
-    undoStack: historyState.undo,
-    redoStack: historyState.redo,
+    undoStack,
+    redoStack,
     affinityGraph: modelAffinityGraph,
     nColorActive,
     nColorInstanceMask,
@@ -4502,7 +4474,8 @@ function restoreViewerState(saved) {
       console.warn('debug grid reapply after restore failed', err);
     }
   }
-  restoreHistoryState({ undo: saved.undoStack, redo: saved.redoStack });
+  ViewerHistory.restore({ undo: saved.undoStack, redo: saved.redoStack }, maskValues.length);
+  updateHistoryButtons();
   if (typeof saved.currentLabel === 'number') {
     currentLabel = saved.currentLabel;
   }

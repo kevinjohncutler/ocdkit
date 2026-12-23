@@ -1,6 +1,5 @@
-/* Node tests for saving the viewer state (viewer/web/js/state-persistence.js,
- * state-worker.js, and history.js): a stroke costs the same in every save, and a
- * change counts as saved only when the server has it.
+/* Node tests for saving the viewer state (viewer/web/js/state-persistence.js and
+ * state-worker.js): a change counts as saved only when the server has it.
  * Run: node tests/js/history_state.test.mjs
  */
 import assert from "node:assert/strict";
@@ -30,11 +29,10 @@ globalThis.Worker = class {
     this.postMessage = (data) => self.onmessage({ data: structuredClone(data) });
   }
 };
-require(js("history.js"));
 require(js("state-codec.js"));
 require(js("worker-calls.js"));
 require(js("state-persistence.js"));
-const { ViewerHistory: H, ViewerState: S, ViewerStateCodec: codec } = globalThis;
+const { ViewerState: S, ViewerStateCodec: codec } = globalThis;
 
 let n = 0;
 const test = async (name, fn) => { await fn(); n++; console.log("ok -", name); };
@@ -62,16 +60,6 @@ const nextRequest = async () => {
   answered += 1;
   return requests[answered - 1];
 };
-
-await test("a stroke is as large in the second save as in the first", async () => {
-  const indices = Uint32Array.from({ length: 100 }, (_, i) => 5000 + i);
-  H.push(indices, new Uint32Array(100), new Uint32Array(100).fill(7));
-  const save = () => new Blob(codec.pack(H.serialize()));
-  const first = save();
-  H.restore(codec.unpack(await first.arrayBuffer()));
-  assert.deepEqual(H.getUndoStack()[0].indices, indices);
-  assert.equal(save().size, first.size);
-});
 
 let stroke = 0;
 let view = 1;
@@ -248,18 +236,22 @@ await test("edits that cannot be loaded are not replaced by the next save", asyn
 
 await test("labels that an earlier version kept in the browser go to the server", async () => {
   const base64 = (array) => S.base64FromUint8(new Uint8Array(array.buffer));
+  const step = (...arrays) => ({ indices: arrays[0], before: arrays[1], after: arrays[2] });
+  const stroke = [Uint32Array.of(1), Uint32Array.of(0), Uint32Array.of(3)];
   const old = {
     timestamp: 1, width: 4, height: 2, mask: base64(mask(3, 3)), outline: "AAAAAAAAAAA=", nColorInstanceMask: null,
     affinityGraph: { width: 4, height: 2, steps: [[0, 1]], encoded: base64(new Uint8Array(8).fill(1)) },
-    undoStack: [{ indices: base64(Uint32Array.of(1)), before: base64(Uint32Array.of(0)), after: base64(Uint32Array.of(3)) }],
-    redoStack: [],
+    // A reload filled up the list of a stroke with zeros. A step of the whole image has none.
+    undoStack: [stroke, [mask(1), ...stroke.slice(1)]].map((arrays) => step(...arrays.map(base64))),
+    redoStack: ["", base64(mask())].map((indices) => step(indices, base64(mask(3, 3)), base64(mask()))),
   };
   kept.set("VIEWER_STATE:a", JSON.stringify(old));
   const opened = await open(a);
   assert.deepEqual(opened.mask, mask(3, 3));
   assert.equal(opened.timestamp, 1);
   assert.deepEqual(opened.affinityGraph, { width: 4, height: 2, steps: [[0, 1]], values: new Uint8Array(8).fill(1) });
-  assert.deepEqual(opened.undoStack, [{ indices: Uint32Array.of(1), before: Uint32Array.of(0), after: Uint32Array.of(3) }]);
+  assert.deepEqual(opened.undoStack, [step(...stroke), step(...stroke)]);
+  assert.deepEqual(opened.redoStack, [step(null, mask(3, 3), mask()), step(null, mask(3, 3), mask())]);
   assert.equal(S.isStateDirty(), true);
   S.scheduleSettingsSave();
   S.saveNow();
