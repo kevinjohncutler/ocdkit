@@ -35,7 +35,7 @@ import numpy as np
 import wgpu
 
 from .core import (
-    ShadeConfig,
+    POINT_SHADER_HEADER,
     _BGL_HIST,
     _BGL_REDUCE,
     _BGL_REDUCE_MAX_MIN,
@@ -44,38 +44,32 @@ from .core import (
     _REDUCE_MAX_MIN_SHADER,
     _REDUCE_MAX_SHADER,
     _SCAN_SHADER,
+    dispatch_items,
+    get_cmap_lut_buffer,
     get_device,
     get_pipeline,
+    prepare_points,
     readback_rgba,
+    upload_points,
 )
 
 
 # ─────────────────────────── categorical (by / count_cat) ───────────────────
-_POINT_BY_SHADER = """
-struct Uniforms {
-    x_min: f32, x_max: f32, y_min: f32, y_max: f32,
-    width: u32, height: u32, n_points: u32, n_categories: u32,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var<storage, read> points: array<vec2<f32>>;
+_POINT_BY_SHADER = POINT_SHADER_HEADER + """
 @group(0) @binding(2) var<storage, read> categories: array<u32>;
 @group(0) @binding(3) var<storage, read_write> bins: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn cs_main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let i = gid.x + gid.y * groups.x * 64u;
     if (i >= u.n_points) { return; }
-    let p = points[i];
-    let nx = (p.x - u.x_min) / (u.x_max - u.x_min);
-    let ny = (p.y - u.y_min) / (u.y_max - u.y_min);
-    if (nx < 0.0 || nx >= 1.0 || ny < 0.0 || ny >= 1.0) { return; }
-    let px = u32(nx * f32(u.width));
-    let py = u32(ny * f32(u.height));
     let cat = categories[i];
     if (cat >= u.n_categories) { return; }
     let plane = u.width * u.height;
-    atomicAdd(&bins[cat * plane + py * u.width + px], 1u);
+    atomicAdd(&bins[cat * plane + pixel_index(i)], 1u);
 }
 """
 
@@ -181,58 +175,37 @@ fn cs_cat_colormap(@builtin(global_invocation_id) gid: vec3<u32>) {
 # WGSL has no f32 atomics.  For non-negative floats, atomicMax<u32> on the bit
 # pattern preserves order (IEEE 754 monotonicity), so atomicMax<u32>(bitcast<u32>(v))
 # is exact and lock-free.  For sum/mean we use the standard CAS loop.
-_POINT_VAL_MAX_SHADER = """
-struct Uniforms {
-    x_min: f32, x_max: f32, y_min: f32, y_max: f32,
-    width: u32, height: u32, n_points: u32, pad: u32,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var<storage, read> points: array<vec2<f32>>;
+_POINT_VAL_MAX_SHADER = POINT_SHADER_HEADER + """
 @group(0) @binding(2) var<storage, read> values: array<f32>;
 @group(0) @binding(3) var<storage, read_write> bins: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn cs_main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let i = gid.x + gid.y * groups.x * 64u;
     if (i >= u.n_points) { return; }
-    let p = points[i];
-    let nx = (p.x - u.x_min) / (u.x_max - u.x_min);
-    let ny = (p.y - u.y_min) / (u.y_max - u.y_min);
-    if (nx < 0.0 || nx >= 1.0 || ny < 0.0 || ny >= 1.0) { return; }
-    let px = u32(nx * f32(u.width));
-    let py = u32(ny * f32(u.height));
     let v = values[i];
-    if (v < 0.0) { return; }
-    atomicMax(&bins[py * u.width + px], bitcast<u32>(v));
+    atomicMax(&bins[pixel_index(i)], bitcast<u32>(v));
 }
 """
 
 # Sum aggregator via float CAS loop on bitcast<u32>(f32).
-_POINT_VAL_SUM_SHADER = """
-struct Uniforms {
-    x_min: f32, x_max: f32, y_min: f32, y_max: f32,
-    width: u32, height: u32, n_points: u32, pad: u32,
-};
-
-@group(0) @binding(0) var<uniform> u: Uniforms;
-@group(0) @binding(1) var<storage, read> points: array<vec2<f32>>;
+_POINT_VAL_SUM_SHADER = POINT_SHADER_HEADER + """
 @group(0) @binding(2) var<storage, read> values: array<f32>;
 @group(0) @binding(3) var<storage, read_write> bins: array<atomic<u32>>;
 @group(0) @binding(4) var<storage, read_write> counts: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn cs_main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let i = gid.x + gid.y * groups.x * 64u;
     if (i >= u.n_points) { return; }
-    let p = points[i];
-    let nx = (p.x - u.x_min) / (u.x_max - u.x_min);
-    let ny = (p.y - u.y_min) / (u.y_max - u.y_min);
-    if (nx < 0.0 || nx >= 1.0 || ny < 0.0 || ny >= 1.0) { return; }
-    let px = u32(nx * f32(u.width));
-    let py = u32(ny * f32(u.height));
     let v = values[i];
-    let idx = py * u.width + px;
+    let idx = pixel_index(i);
     atomicAdd(&counts[idx], 1u);
     // CAS loop to do float sum on bitcast<u32>.
     var old_bits: u32 = atomicLoad(&bins[idx]);
@@ -317,13 +290,15 @@ var<workgroup> wg_max: atomic<u32>;
 fn cs_reduce(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
 ) {
+    let i = gid.x + gid.y * groups.x * 256u;
     if (lid.x == 0u) { atomicStore(&wg_max, 0u); }
     workgroupBarrier();
-    if (gid.x < u.n) {
-        let n_pts = counts[gid.x];
+    if (i < u.n) {
+        let n_pts = counts[i];
         if (n_pts > 0u) {
-            var v: f32 = bitcast<f32>(bins[gid.x]);
+            var v: f32 = bitcast<f32>(bins[i]);
             if (u.mode == 1u) { v = v / f32(n_pts); }
             // bitcast monotonic for non-negative floats
             atomicMax(&wg_max, bitcast<u32>(v));
@@ -351,16 +326,18 @@ var<workgroup> wg_min: atomic<u32>;
 fn cs_reduce_max_min(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
 ) {
+    let i = gid.x + gid.y * groups.x * 256u;
     if (lid.x == 0u) {
         atomicStore(&wg_max, 0u);
         atomicStore(&wg_min, 0xFFFFFFFFu);
     }
     workgroupBarrier();
-    if (gid.x < u.n) {
-        let n_pts = counts[gid.x];
+    if (i < u.n) {
+        let n_pts = counts[i];
         if (n_pts > 0u) {
-            var v: f32 = bitcast<f32>(bins[gid.x]);
+            var v: f32 = bitcast<f32>(bins[i]);
             if (u.mode == 1u) { v = v / f32(n_pts); }
             let bits = bitcast<u32>(v);
             atomicMax(&wg_max, bits);
@@ -478,31 +455,21 @@ def render_scatter_by(
     if transfer_mode is None:
         raise ValueError(f"unknown transfer: {transfer}")
 
-    n = len(x)
     n_cat = len(color_key)
     cat = np.ascontiguousarray(np.asarray(category_ids, np.uint32))
     if cat.size and int(cat.max()) >= n_cat:
         raise ValueError("category id out of range for color_key length")
 
-    if x_range is None:
-        x_range = (float(np.min(x)), float(np.max(x)))
-    if y_range is None:
-        y_range = (float(np.min(y)), float(np.max(y)))
+    points, keep = prepare_points(x, y, x_range, y_range)
+    if not len(points):
+        return np.zeros((plot_height, plot_width, 4), dtype=np.uint8)
+    cat = cat[keep]
 
     device = get_device()
     n_bins = plot_width * plot_height
 
-    pts = np.ascontiguousarray(np.column_stack(
-        [np.asarray(x, np.float32), np.asarray(y, np.float32)]))
-    points_buf = device.create_buffer_with_data(
-        data=pts.tobytes(), usage=wgpu.BufferUsage.STORAGE)
     cats_buf = device.create_buffer_with_data(
         data=cat.tobytes(), usage=wgpu.BufferUsage.STORAGE)
-    raster_uniforms = np.zeros(8, dtype=np.float32)
-    raster_uniforms[:4] = [x_range[0], x_range[1], y_range[0], y_range[1]]
-    raster_uniforms.view(np.uint32)[4:8] = [plot_width, plot_height, n, n_cat]
-    raster_ubo = device.create_buffer_with_data(
-        data=raster_uniforms.tobytes(), usage=wgpu.BufferUsage.UNIFORM)
     bins_buf = device.create_buffer(
         size=n_bins * n_cat * 4,
         usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC,
@@ -513,14 +480,13 @@ def render_scatter_by(
     # Pass A: rasterize per (point, category).
     pipe, bgl = get_pipeline(_POINT_BY_SHADER, "cs_main", _BGL_BY_RASTER)
     bg = device.create_bind_group(layout=bgl, entries=[
-        {"binding": 0, "resource": {"buffer": raster_ubo, "offset": 0, "size": raster_uniforms.nbytes}},
-        {"binding": 1, "resource": {"buffer": points_buf, "offset": 0, "size": pts.nbytes}},
+        *upload_points(points, plot_width, plot_height, n_cat),
         {"binding": 2, "resource": {"buffer": cats_buf,   "offset": 0, "size": cat.nbytes}},
         {"binding": 3, "resource": {"buffer": bins_buf,   "offset": 0, "size": n_bins * n_cat * 4}},
     ])
     p = encoder.begin_compute_pass()
     p.set_pipeline(pipe); p.set_bind_group(0, bg)
-    p.dispatch_workgroups((n + 63) // 64)
+    dispatch_items(p, len(points), 64)
     p.end()
 
     # Pass B: collapse K planes -> totals grid.
@@ -575,7 +541,7 @@ def render_scatter_by(
         ])
     p = encoder.begin_compute_pass()
     p.set_pipeline(pipe_r); p.set_bind_group(0, bg_r)
-    p.dispatch_workgroups((n_bins + 255) // 256)
+    dispatch_items(p, n_bins, 256)
     p.end()
 
     # Pass D (eq_hist only): histogram + scan on totals.
@@ -683,31 +649,23 @@ def render_scatter_value(
         raise ValueError(f"transfer {transfer!r} not supported for value aggregators "
                          "(use linear, log, or cbrt)")
 
-    n = len(x)
-    if x_range is None:
-        x_range = (float(np.min(x)), float(np.max(x)))
-    if y_range is None:
-        y_range = (float(np.min(y)), float(np.max(y)))
-
-    device = get_device()
-    n_bins = plot_width * plot_height
-
-    pts = np.ascontiguousarray(np.column_stack(
-        [np.asarray(x, np.float32), np.asarray(y, np.float32)]))
     vals = np.ascontiguousarray(np.asarray(values, np.float32))
-    if vals.min(initial=0.0) < 0.0:
+    if (vals < 0.0).any():
         raise ValueError("render_scatter_value requires values >= 0 "
                          "(WGSL atomic float trick assumes IEEE-754 non-negative monotonicity)")
 
-    points_buf = device.create_buffer_with_data(
-        data=pts.tobytes(), usage=wgpu.BufferUsage.STORAGE)
+    points, keep = prepare_points(
+        np.where(np.isfinite(vals), x, np.nan), y, x_range, y_range)
+    if not len(points):
+        return np.zeros((plot_height, plot_width, 4), dtype=np.uint8)
+    vals = vals[keep]
+
+    device = get_device()
+    n_bins = plot_width * plot_height
+    point_entries = upload_points(points, plot_width, plot_height)
+
     vals_buf = device.create_buffer_with_data(
         data=vals.tobytes(), usage=wgpu.BufferUsage.STORAGE)
-    raster_uniforms = np.zeros(8, dtype=np.float32)
-    raster_uniforms[:4] = [x_range[0], x_range[1], y_range[0], y_range[1]]
-    raster_uniforms.view(np.uint32)[4:7] = [plot_width, plot_height, n]
-    raster_ubo = device.create_buffer_with_data(
-        data=raster_uniforms.tobytes(), usage=wgpu.BufferUsage.UNIFORM)
     bins_buf = device.create_buffer(
         size=n_bins * 4,
         usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC,
@@ -725,38 +683,35 @@ def render_scatter_value(
         from .scatter import _BGL_RASTER, _POINT_SHADER  # local to avoid circular at module load
         pipe_c, bgl_c = get_pipeline(_POINT_SHADER, "cs_main", _BGL_RASTER)
         bg_c = device.create_bind_group(layout=bgl_c, entries=[
-            {"binding": 0, "resource": {"buffer": raster_ubo, "offset": 0, "size": raster_uniforms.nbytes}},
-            {"binding": 1, "resource": {"buffer": points_buf, "offset": 0, "size": pts.nbytes}},
+            *point_entries,
             {"binding": 2, "resource": {"buffer": counts_buf, "offset": 0, "size": n_bins * 4}},
         ])
         p = encoder.begin_compute_pass()
         p.set_pipeline(pipe_c); p.set_bind_group(0, bg_c)
-        p.dispatch_workgroups((n + 63) // 64)
+        dispatch_items(p, len(points), 64)
         p.end()
 
         bg = device.create_bind_group(layout=bgl, entries=[
-            {"binding": 0, "resource": {"buffer": raster_ubo, "offset": 0, "size": raster_uniforms.nbytes}},
-            {"binding": 1, "resource": {"buffer": points_buf, "offset": 0, "size": pts.nbytes}},
+            *point_entries,
             {"binding": 2, "resource": {"buffer": vals_buf,   "offset": 0, "size": vals.nbytes}},
             {"binding": 3, "resource": {"buffer": bins_buf,   "offset": 0, "size": n_bins * 4}},
         ])
         p = encoder.begin_compute_pass()
         p.set_pipeline(pipe); p.set_bind_group(0, bg)
-        p.dispatch_workgroups((n + 63) // 64)
+        dispatch_items(p, len(points), 64)
         p.end()
         cmap_mode = 0  # bins is f32-as-u32, no divide
     else:  # sum or mean: same kernel; mean divides at shade time
         pipe, bgl = get_pipeline(_POINT_VAL_SUM_SHADER, "cs_main", _BGL_VAL_RASTER_SUM)
         bg = device.create_bind_group(layout=bgl, entries=[
-            {"binding": 0, "resource": {"buffer": raster_ubo, "offset": 0, "size": raster_uniforms.nbytes}},
-            {"binding": 1, "resource": {"buffer": points_buf, "offset": 0, "size": pts.nbytes}},
+            *point_entries,
             {"binding": 2, "resource": {"buffer": vals_buf,   "offset": 0, "size": vals.nbytes}},
             {"binding": 3, "resource": {"buffer": bins_buf,   "offset": 0, "size": n_bins * 4}},
             {"binding": 4, "resource": {"buffer": counts_buf, "offset": 0, "size": n_bins * 4}},
         ])
         p = encoder.begin_compute_pass()
         p.set_pipeline(pipe); p.set_bind_group(0, bg)
-        p.dispatch_workgroups((n + 63) // 64)
+        dispatch_items(p, len(points), 64)
         p.end()
         cmap_mode = 1 if op == "mean" else 0
 
@@ -795,11 +750,10 @@ def render_scatter_value(
         ])
     p = encoder.begin_compute_pass()
     p.set_pipeline(pipe_r); p.set_bind_group(0, bg_r)
-    p.dispatch_workgroups((n_bins + 255) // 256)
+    dispatch_items(p, n_bins, 256)
     p.end()
 
     # Colormap-apply.
-    from .core import get_cmap_lut_buffer
     lut_buf = get_cmap_lut_buffer(cmap_name)
 
     auto_flags = (1 if auto_vmin else 0) | (2 if auto_vmax else 0)

@@ -9,8 +9,7 @@ Split into two tiers:
   wavelengths — keeps the module spectroscopy-agnostic).
 - **GPU** tests are gated on a real wgpu adapter and skipped otherwise (e.g.
   headless CI runners with no Vulkan/Metal). They exercise the actual
-  rasterizers and guard the buffer-size clamp that keeps allocations within
-  the adapter's limits (the fix for Vulkan's 256 MB maxBufferSize).
+  rasterizers; ``test_wgpu_scatter.py`` and ``test_wgpu_lines.py`` go further.
 """
 import numpy as np
 import pytest
@@ -124,20 +123,6 @@ def test_rasterize_spectra_shape_and_deposit():
     assert dens.shape == (40, 80)
     assert dens.dtype == np.float32
     assert dens.sum() > 0
-
-
-@gpu
-def test_density_renderer_buffer_clamp_within_limits():
-    """The x/y value buffers must fit the adapter's limits — guards the
-    fix for adapters (e.g. Vulkan) that cap maxBufferSize below 400 MB."""
-    from ocdkit.wgpu.lines import DensityLineRenderer
-    r = DensityLineRenderer(64, 64)
-    lim = r.device.limits
-    cap = min(int(lim["max-buffer-size"]),
-              int(lim["max-storage-buffer-binding-size"]))
-    assert r.x_buffer.size <= cap
-    assert r.y_buffer.size <= cap
-    assert r.x_buffer.size == r.y_buffer.size
 
 
 @gpu

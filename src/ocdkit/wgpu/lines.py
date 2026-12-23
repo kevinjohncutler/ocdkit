@@ -10,13 +10,46 @@ V9's 4 shaders → 1 template (2 passes) + 1 scatter kernel.
 """
 
 import argparse
+import functools
+import logging
 import math
+import threading
 import time
+from collections import OrderedDict
+
 import numpy as np
 
 import wgpu
 
-_RENDERER_CACHE = {}
+from .core import dispatch_items
+
+_log = logging.getLogger(__name__)
+
+
+class _RendererCache(OrderedDict):
+    """The renderers used last, by ``(width, height)``.
+
+    Every renderer holds GPU buffers the size of its canvas, and resizing a
+    figure asks for many sizes. A dropped renderer frees its buffers as soon as
+    nobody else holds it, so a caller in the middle of a render is not affected.
+    """
+    LIMIT = 4
+
+    def get(self, key, default=None):
+        try:
+            self.move_to_end(key)
+        except KeyError:
+            return default
+        return super().get(key, default)
+
+    def __setitem__(self, key, renderer):
+        super().__setitem__(key, renderer)
+        self.move_to_end(key)
+        while len(self) > self.LIMIT:
+            self.popitem(last=False)
+
+
+_RENDERER_CACHE = _RendererCache()
 _LUT_CACHE = {}
 
 
@@ -245,8 +278,11 @@ struct Uniforms {
 @group(0) @binding(5) var<storage, read> segment_valid: array<u32>;
 
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let i = gid.x + gid.y * groups.x * 256u;
     if (i >= uniforms.num_points) { return; }
 
     let px = x_values[i];
@@ -280,142 +316,6 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
             let ext_int = u32(ext_cov * scale);
             if (ext_int > 0u) {
                 atomicMax(&extent[idx], ext_int);
-            }
-        }
-    }
-}
-"""
-
-VERTEX_FIX_SHADER = """
-struct Params {
-    width: u32,
-    height: u32,
-    num_lines: u32,
-    num_points: u32,
-    half_width: f32,
-    scale: u32,
-    _pad1: u32,
-    _pad2: u32,
-}
-@group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage, read> x_values: array<f32>;
-@group(0) @binding(2) var<storage, read> y_values: array<f32>;
-@group(0) @binding(3) var<storage, read_write> density: array<atomic<u32>>;
-@group(0) @binding(4) var<storage, read> segment_valid: array<u32>;
-
-@compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (params.num_points < 3u) { return; }
-    let num_segs = params.num_points - 1u;
-    let verts_per_line = params.num_points - 2u;
-    let total = params.num_lines * verts_per_line;
-    let idx = gid.x;
-    if (idx >= total) { return; }
-
-    let line = idx / verts_per_line;
-    let j = (idx % verts_per_line) + 1u;
-    if (segment_valid[j - 1u] == 0u || segment_valid[j] == 0u) { return; }
-
-    let base = line * params.num_points;
-    let x0 = x_values[base + j - 1u];
-    let y0 = y_values[base + j - 1u];
-    let x1 = x_values[base + j];
-    let y1 = y_values[base + j];
-    let x2 = x_values[base + j + 1u];
-    let y2 = y_values[base + j + 1u];
-
-    let dx_a = x1 - x0; let dy_a = y1 - y0;
-    let dx_b = x2 - x1; let dy_b = y2 - y1;
-
-    // Pass eligibility (matching raster DEN_COND):
-    //   Col pass deposits when abs(dx) >= abs(dy)
-    //   Row pass deposits when abs(dy) > abs(dx)
-    let a_col = abs(dx_a) >= abs(dy_a);
-    let b_col = abs(dx_b) >= abs(dy_b);
-
-    // Only fix cross-pass junctions (adjacent segments in different passes)
-    if (a_col == b_col) { return; }
-
-    let hw = params.half_width;
-    let hw_sq = hw * hw;
-    let scan_r = i32(ceil(hw + 1.0));
-    let vx = i32(x1);
-    let vy = i32(y1);
-
-    let len_sq_a = max(dx_a * dx_a + dy_a * dy_a, 0.0001);
-    let len_sq_b = max(dx_b * dx_b + dy_b * dy_b, 0.0001);
-    let is_last_seg = (j == num_segs - 1u);
-
-    for (var dpy: i32 = -scan_r; dpy <= scan_r; dpy = dpy + 1) {
-        let py = vy + dpy;
-        if (py < 0 || py >= i32(params.height)) { continue; }
-        for (var dpx: i32 = -scan_r; dpx <= scan_r; dpx = dpx + 1) {
-            let px = vx + dpx;
-            if (px < 0 || px >= i32(params.width)) { continue; }
-
-            let pxf = f32(px) + 0.5;
-            let pyf = f32(py) + 0.5;
-
-            // Distance to segment A (seg j-1)
-            let ax_a = pxf - x0; let ay_a = pyf - y0;
-            let t_a = clamp((ax_a * dx_a + ay_a * dy_a) / len_sq_a, 0.0, 1.0);
-            let qx_a = ax_a - t_a * dx_a;
-            let qy_a = ay_a - t_a * dy_a;
-            let d_sq_a = qx_a * qx_a + qy_a * qy_a;
-            if (d_sq_a > hw_sq) { continue; }
-
-            // Distance to segment B (seg j)
-            let ax_b = pxf - x1; let ay_b = pyf - y1;
-            let t_b = clamp((ax_b * dx_b + ay_b * dy_b) / len_sq_b, 0.0, 1.0);
-            let qx_b = ax_b - t_b * dx_b;
-            let qy_b = ay_b - t_b * dy_b;
-            let d_sq_b = qx_b * qx_b + qy_b * qy_b;
-            if (d_sq_b > hw_sq) { continue; }
-
-            // Both within half_width — verify major-axis ranges (direction-dependent)
-            var col_in_range = false;
-            var row_in_range = false;
-            if (a_col) {
-                // Seg A is col-eligible (seg j-1, never the last segment)
-                if (dx_a >= 0.0) {
-                    col_in_range = pxf >= min(x0, x1) && pxf < max(x0, x1);
-                } else {
-                    col_in_range = pxf > min(x0, x1) && pxf <= max(x0, x1);
-                }
-                // Seg B is row-eligible (seg j)
-                if (is_last_seg) {
-                    row_in_range = pyf >= min(y1, y2) && pyf <= max(y1, y2);
-                } else if (dy_b >= 0.0) {
-                    row_in_range = pyf >= min(y1, y2) && pyf < max(y1, y2);
-                } else {
-                    row_in_range = pyf > min(y1, y2) && pyf <= max(y1, y2);
-                }
-            } else {
-                // Seg A is row-eligible (seg j-1, never the last segment)
-                if (dy_a >= 0.0) {
-                    row_in_range = pyf >= min(y0, y1) && pyf < max(y0, y1);
-                } else {
-                    row_in_range = pyf > min(y0, y1) && pyf <= max(y0, y1);
-                }
-                // Seg B is col-eligible (seg j)
-                if (is_last_seg) {
-                    col_in_range = pxf >= min(x1, x2) && pxf <= max(x1, x2);
-                } else if (dx_b >= 0.0) {
-                    col_in_range = pxf >= min(x1, x2) && pxf < max(x1, x2);
-                } else {
-                    col_in_range = pxf > min(x1, x2) && pxf <= max(x1, x2);
-                }
-            }
-
-            if (col_in_range && row_in_range) {
-                let didx = u32(py) * params.width + u32(px);
-                var cur = atomicLoad(&density[didx]);
-                loop {
-                    let next = select(cur - params.scale, 0u, cur <= params.scale);
-                    let res = atomicCompareExchangeWeak(&density[didx], cur, next);
-                    if (res.exchanged || res.old_value == cur) { break; }
-                    cur = res.old_value;
-                }
             }
         }
     }
@@ -457,8 +357,11 @@ struct Params { width: u32, height: u32, }
 @group(0) @binding(2) var<storage, read_write> min_val: atomic<u32>;
 @group(0) @binding(3) var<storage, read_write> max_val: atomic<u32>;
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let idx = gid.x + gid.y * groups.x * 256u;
     if (idx >= params.width * params.height) { return; }
     let d = density[idx];
     if (d > 0u) {
@@ -476,8 +379,11 @@ struct Params { width: u32, height: u32, num_bins: u32, _p0: u32, _p1: u32, _p2:
 @group(0) @binding(3) var<storage, read> min_val: array<u32>;
 @group(0) @binding(4) var<storage, read> max_val: array<u32>;
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let idx = gid.x + gid.y * groups.x * 256u;
     if (idx >= params.width * params.height) { return; }
     let d = density[idx];
     if (d == 0u) { return; }
@@ -522,8 +428,11 @@ struct Params {
 @group(0) @binding(7) var<storage, read> max_val: array<u32>;
 
 @compute @workgroup_size(256)
-fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let idx = gid.x;
+fn main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let idx = gid.x + gid.y * groups.x * 256u;
     if (idx >= params.width * params.height) { return; }
 
     let d0 = original[idx];
@@ -677,7 +586,7 @@ def generate_point_data(num_sine_lines, num_cosine_lines, num_points, width, hei
     x_row = np.linspace(0, width, num_points, dtype=np.float32)
     x_pixels = np.broadcast_to(x_row[np.newaxis, :], (num_lines, num_points)).copy()
 
-    print(f"Generated {num_lines:,} lines x {num_points} pts in {(time.time()-t0)*1000:.0f}ms")
+    _log.debug("Generated %d lines x %d pts in %.0fms", num_lines, num_points, (time.time() - t0) * 1000)
     return x_pixels, y_pixels, num_lines
 
 
@@ -791,11 +700,7 @@ def render_spectra_wgpu(
 
     own_renderer = renderer is None
     if own_renderer:
-        cache_key = (render_width, render_height)
-        renderer = _RENDERER_CACHE.get(cache_key)
-        if renderer is None:
-            renderer = DensityLineRenderer(render_width, render_height)
-            _RENDERER_CACHE[cache_key] = renderer
+        renderer = get_renderer(render_width, render_height)
     elif renderer.width != render_width or renderer.height != render_height:
         raise ValueError(
             f"Provided renderer size ({renderer.width}, {renderer.height}) does not match "
@@ -948,11 +853,7 @@ def rasterize_spectra(
 
     own_renderer = renderer is None
     if own_renderer:
-        cache_key = (int(plot_width), int(plot_height))
-        renderer = _RENDERER_CACHE.get(cache_key)
-        if renderer is None:
-            renderer = DensityLineRenderer(int(plot_width), int(plot_height))
-            _RENDERER_CACHE[cache_key] = renderer
+        renderer = get_renderer(plot_width, plot_height)
     elif renderer.width != plot_width or renderer.height != plot_height:
         raise ValueError(
             f"Provided renderer size ({renderer.width}, {renderer.height}) does not match "
@@ -1433,10 +1334,8 @@ _COL_LOOP_BREAK_TEMPLATE = """\
 def _build_raster_shader(is_col_pass, shared_size):
     """Generate raster shader for col or row pass from the unified template.
 
-    Free function (was ``DensityLineRenderer._make_raster_shader``) so the
-    output is independent of any particular renderer instance — let
-    ``_GpuContext`` compile pipelines once with ``shared_size=_RASTER_MAX_DIM``
-    and share them across renderers of any canvas size up to that max.
+    ``shared_size`` is the canvas size along the minor dimension: the height for
+    the column pass, the width for the row pass.
     """
     ANALYTICAL_PATH = """\
         if (uniforms.x_step > 0.0) {{
@@ -1662,7 +1561,7 @@ def _build_raster_shader(is_col_pass, shared_size):
 class _GpuContext:
     """Process-wide GPU state: shared adapter, device, layouts, and
     size-independent pipelines (scatter, color, hist, prefix, minmax,
-    downsample, vertex_fix) — built once on first renderer creation.
+    downsample) — built once on first renderer creation.
 
     The two raster pipelines (col-pass + row-pass) compile WGSL with
     workgroup-shared atomic arrays sized at compile time to the canvas's
@@ -1676,7 +1575,7 @@ class _GpuContext:
 
     def __init__(self):
         self.adapter = wgpu.gpu.request_adapter_sync(power_preference="high-performance")
-        print(f"GPU: {self.adapter.summary}")
+        _log.debug("GPU: %s", self.adapter.summary)
         self.device = self.adapter.request_device_sync()
         self._raster_cache = {}
         self._build_size_independent_pipelines()
@@ -1740,12 +1639,6 @@ class _GpuContext:
               {"binding": 6, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
               {"binding": 7, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}}]
         self.color_pipeline, self.color_bind_layout = make(COLORMAP_SHADER, ce)
-        ve = [{"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
-              {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 3, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}},
-              {"binding": 4, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}}]
-        self.vertex_fix_pipeline, self.vertex_fix_bind_layout = make(VERTEX_FIX_SHADER, ve)
         de = [{"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
               {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
               {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}}]
@@ -1784,6 +1677,32 @@ def _get_gpu_context():
     return _GPU_CONTEXT
 
 
+def get_renderer(width, height):
+    """The cached ``DensityLineRenderer`` for this canvas size."""
+    key = (int(width), int(height))
+    renderer = _RENDERER_CACHE.get(key)
+    if renderer is None:
+        renderer = DensityLineRenderer(*key)
+        _RENDERER_CACHE[key] = renderer
+    return renderer
+
+
+def _max_storage_bytes(device):
+    """Largest storage buffer the shaders can read on this device."""
+    limits = device.limits
+    return min(limits["max-buffer-size"], limits["max-storage-buffer-binding-size"])
+
+
+def _one_at_a_time(render):
+    """Let threads that share a renderer take turns. They share its buffers, and
+    the GPU library ends Python if one of them is submitted while it is mapped."""
+    @functools.wraps(render)
+    def wrapper(self, *args, **kwargs):
+        with self._lock:
+            return render(self, *args, **kwargs)
+    return wrapper
+
+
 class DensityLineRenderer:
     NUM_BINS = 1024
     COVERAGE_SCALE = 256.0
@@ -1804,6 +1723,7 @@ class DensityLineRenderer:
         self.adapter = ctx.adapter
         self.device = ctx.device
         self._ctx = ctx
+        self._lock = threading.Lock()
         self._create_resources()
 
     def _create_resources(self):
@@ -1832,37 +1752,13 @@ class DensityLineRenderer:
         self.hist_buffer2 = self.device.create_buffer(
             size=self.NUM_BINS * 4, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_SRC | wgpu.BufferUsage.COPY_DST)
 
-        # Over-allocate the x/y value buffers, but stay within the adapter's
-        # limits. Metal reports a 4 GB maxBufferSize so 100 M floats (400 MB)
-        # is fine there, but Vulkan adapters (e.g. NVIDIA TITAN RTX) cap
-        # maxBufferSize at 256 MB and maxStorageBufferBindingSize at 128 MB,
-        # so a fixed 400 MB allocation fails validation. Clamp to whichever
-        # limit is smaller. The shader only ever binds the used range
-        # (num_lines*num_points) so the smaller buffer is not a problem in
-        # practice for spectral line counts.
-        try:
-            limits = self.device.limits
-            max_buf = int(limits.get("max-buffer-size", 1 << 28))
-            max_bind = int(limits.get("max-storage-buffer-binding-size", max_buf))
-            buf_cap = min(max_buf, max_bind)
-        except Exception:
-            buf_cap = 1 << 27  # 128 MB fallback
-        MAX_VALUES = min(100_000_000, buf_cap // 4)
-        xy_bytes = MAX_VALUES * 4
-        self.x_buffer = self.device.create_buffer(
-            size=xy_bytes, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
-        self.y_buffer = self.device.create_buffer(
-            size=xy_bytes, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
-
         self.raster_uniforms_buffer = self.device.create_buffer(
             size=32, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
         self.color_lut_buffer = self.device.create_buffer(
             size=256 * 4, usage=wgpu.BufferUsage.STORAGE | wgpu.BufferUsage.COPY_DST)
         self.color_uniforms_buffer = self.device.create_buffer(
             size=64, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
-        self.vertex_fix_uniforms_buffer = self.device.create_buffer(
-            size=32, usage=wgpu.BufferUsage.UNIFORM | wgpu.BufferUsage.COPY_DST)
-        self.segment_valid_dummy_buffer = self.device.create_buffer_with_data(
+        self.unused_input_buffer = self.device.create_buffer_with_data(
             data=np.array([1], dtype=np.uint32).tobytes(),
             usage=wgpu.BufferUsage.STORAGE,
         )
@@ -1886,535 +1782,27 @@ class DensityLineRenderer:
         self.prefix_bind_layout    = ctx.prefix_bind_layout
         self.color_pipeline        = ctx.color_pipeline
         self.color_bind_layout     = ctx.color_bind_layout
-        self.vertex_fix_pipeline   = ctx.vertex_fix_pipeline
-        self.vertex_fix_bind_layout = ctx.vertex_fix_bind_layout
         self.downsample_pipeline   = ctx.downsample_pipeline
         self.downsample_bind_layout = ctx.downsample_bind_layout
 
     def _make_raster_shader(self, is_col_pass):
-        """Generate raster shader for col or row pass from the unified template."""
+        """Raster shader text for this canvas size, for callers that run the
+        shader elsewhere. Reads only ``width`` and ``height``."""
+        return _build_raster_shader(
+            is_col_pass, shared_size=self.height if is_col_pass else self.width)
 
-        # --- Analytical fast path (col pass only) ---
-        # Injected at top of line loop. When x_step > 0, computes segment
-        # analytically from x_first/x_step (O(1), no x_values reads).
-        # Includes adjacent-segment extent checks for exact V9 match.
-        ANALYTICAL_PATH = """\
-        if (uniforms.x_step > 0.0) {{
-            let x_first = uniforms.x_first;
-            let x_step = uniforms.x_step;
-            let col_x = major_pos;
+    def _upload_values(self, values):
+        """Coordinates as a storage buffer that lives for one render, so the
+        renderer keeps nothing the size of the data."""
+        data = np.ascontiguousarray(values, dtype=np.float32)
+        limit = _max_storage_bytes(self.device)
+        if data.nbytes > limit:
+            raise ValueError(
+                f"{data.size:,} values per axis need {data.nbytes:,} bytes, but this GPU "
+                f"reads at most {limit:,} bytes at once. Draw fewer lines per call.")
+        return self.device.create_buffer_with_data(data=data, usage=wgpu.BufferUsage.STORAGE)
 
-            let seg_f = (col_x - x_first) / x_step;
-            let seg = clamp(u32(seg_f), 0u, num_segs - 1u);
-            let ax1 = x_first + f32(seg) * x_step;
-            let ax2 = ax1 + x_step;
-            let t_col = clamp((col_x - ax1) / x_step, 0.0, 1.0);
-
-            let ay1 = y_values[base + seg];
-            let ay2 = y_values[base + seg + 1u];
-            let ady = ay2 - ay1;
-            let y_at_col = ay1 + t_col * ady;
-
-            var in_range = col_x >= ax1 && col_x < ax2;
-            if (seg == num_segs - 1u) {{
-                in_range = col_x >= ax1 && col_x <= ax2;
-            }}
-            if (!in_range) {{ continue; }}
-
-            let aseg_len_sq = x_step * x_step + ady * ady;
-            let aseg_len = sqrt(aseg_len_sq);
-
-            // Density: angle-corrected fill + perpendicular check + miter clip
-            let a_fill_hw = half_width * aseg_len / x_step;
-            let a_mi_lo = i32(floor(y_at_col - a_fill_hw + 0.5));
-            let a_n_fill = max(1, i32(ceil(2.0 * a_fill_hw)));
-            let hw_sq_a = half_width * half_width;
-
-            // Precompute neighbor directions for miter clip
-            // (all segments have dx = x_step in uniform-x).
-            // Skip cross-block (invalid) neighbors so the miter doesn't pull
-            // the brush toward a y-value across the gap.
-            var a_ndy_v: f32 = 0.0; var a_nlen_sq_v: f32 = 0.0;
-            if (seg < num_segs - 1u && segment_valid[seg + 1u] != 0u) {{
-                a_ndy_v = y_values[base + seg + 2u] - ay2;
-                a_nlen_sq_v = x_step * x_step + a_ndy_v * a_ndy_v;
-            }}
-            var a_pdy_v: f32 = 0.0; var a_plen_sq_v: f32 = 0.0;
-            if (seg > 0u && segment_valid[seg - 1u] != 0u) {{
-                a_pdy_v = ay1 - y_values[base + seg - 1u];
-                a_plen_sq_v = x_step * x_step + a_pdy_v * a_pdy_v;
-            }}
-
-            for (var k = 0; k < a_n_fill; k++) {{
-                let apy = a_mi_lo + k;
-                if (apy < 0 || apy >= i32(MINOR_DIM)) {{ continue; }}
-                let apy_f = f32(apy) + 0.5;
-                // Perpendicular check: pixel=(col_x, apy_f), seg dir=(x_step, ady)
-                let dax_a = col_x - ax1;
-                let day_a = apy_f - ay1;
-                let cross_a = dax_a * ady - day_a * x_step;
-                if (cross_a * cross_a <= hw_sq_a * aseg_len_sq) {{
-                    // Miter clip at endpoints
-                    let dot_seg_a = dax_a * x_step + day_a * ady;
-                    var clip_a = false;
-                    if (dot_seg_a > aseg_len_sq) {{
-                        if (a_nlen_sq_v > 0.01) {{
-                            let dpx_n = col_x - ax2;
-                            let dpy_n = apy_f - ay2;
-                            let cross_n = dpx_n * a_ndy_v - dpy_n * x_step;
-                            if (cross_n * cross_n > hw_sq_a * a_nlen_sq_v) {{
-                                clip_a = true;
-                            }}
-                            // Miter limit: cap spike at acute junctions
-                            if (dpx_n * dpx_n + dpy_n * dpy_n > hw_sq_a * 9.0) {{
-                                clip_a = true;
-                            }}
-                        }} else {{
-                            clip_a = true;  // flat endcap: no neighbor
-                        }}
-                    }}
-                    if (dot_seg_a < 0.0) {{
-                        if (a_plen_sq_v > 0.01) {{
-                            let cross_p = dax_a * a_pdy_v - day_a * x_step;
-                            if (cross_p * cross_p > hw_sq_a * a_plen_sq_v) {{
-                                clip_a = true;
-                            }}
-                            // Miter limit: cap spike at acute junctions
-                            if (dax_a * dax_a + day_a * day_a > hw_sq_a * 9.0) {{
-                                clip_a = true;
-                            }}
-                        }} else {{
-                            clip_a = true;  // flat endcap: no neighbor
-                        }}
-                    }}
-                    if (!clip_a) {{
-                        atomicAdd(&s_den[u32(apy)], u32(scale));
-                    }}
-                }}
-            }}
-
-            // Extent: clamped-t + slope-adaptive ext_r
-            let asec_theta = aseg_len / x_step;
-            let aext_r = i32(ceil((half_width + 0.5) * asec_theta + 0.5));
-            let aax = col_x - ax1;
-            for (var dpy = -aext_r; dpy <= aext_r; dpy++) {{
-                let epy = i32(y_at_col) + dpy;
-                if (epy < 0 || epy >= i32(MINOR_DIM)) {{ continue; }}
-                let epy_f = f32(epy) + 0.5;
-                let eay = epy_f - ay1;
-                let et_proj = clamp((aax * x_step + eay * ady) / aseg_len_sq, 0.0, 1.0);
-                let eqx = aax - et_proj * x_step;
-                let eqy = eay - et_proj * ady;
-                let ed_dist = sqrt(eqx * eqx + eqy * eqy);
-                let eext_cov = clamp(half_width + 0.5 - ed_dist, 0.0, 1.0);
-                let eext_int = u32(eext_cov * scale);
-                if (eext_int > 0u) {{
-                    atomicMax(&s_ext[u32(epy)], eext_int);
-                }}
-            }}
-
-            // Adjacent segment extent: check NEXT segment near right vertex
-            // Skip when seg+1 is invalid — it's a cross-block boundary; pulling
-            // its endpoint y here draws a bridge across the gap.
-            let vtx_reach = half_width + 1.0;
-            if (seg < num_segs - 1u && segment_valid[seg + 1u] != 0u) {{
-                if (ax2 - col_x < vtx_reach) {{
-                    let ny3 = y_values[base + seg + 2u];
-                    let nndy = ny3 - ay2;
-                    let nnlen_sq = x_step * x_step + nndy * nndy;
-                    let nnsec = sqrt(nnlen_sq) / x_step;
-                    let nner = i32(ceil((half_width + 0.5) * nnsec + 0.5));
-                    let nnbx = col_x - ax2;
-                    for (var dpy = -nner; dpy <= nner; dpy++) {{
-                        let npy = i32(ay2) + dpy;
-                        if (npy < 0 || npy >= i32(MINOR_DIM)) {{ continue; }}
-                        let npy_f = f32(npy) + 0.5;
-                        let nnby = npy_f - ay2;
-                        let nnt = clamp((nnbx * x_step + nnby * nndy) / nnlen_sq, 0.0, 1.0);
-                        let nnqx = nnbx - nnt * x_step;
-                        let nnqy = nnby - nnt * nndy;
-                        let nnd = sqrt(nnqx * nnqx + nnqy * nnqy);
-                        let nne = clamp(half_width + 0.5 - nnd, 0.0, 1.0);
-                        let nnei = u32(nne * scale);
-                        if (nnei > 0u) {{
-                            atomicMax(&s_ext[u32(npy)], nnei);
-                        }}
-                    }}
-                }}
-            }}
-
-            // Adjacent segment extent: check PREVIOUS segment near left vertex
-            // Skip when seg-1 is invalid (cross-block boundary).
-            if (seg > 0u && segment_valid[seg - 1u] != 0u) {{
-                if (col_x - ax1 < vtx_reach) {{
-                    let py0 = y_values[base + seg - 1u];
-                    let ppdy = ay1 - py0;
-                    let pplen_sq = x_step * x_step + ppdy * ppdy;
-                    let ppsec = sqrt(pplen_sq) / x_step;
-                    let pper = i32(ceil((half_width + 0.5) * ppsec + 0.5));
-                    let ppx1 = ax1 - x_step;
-                    let ppbx = col_x - ppx1;
-                    for (var dpy = -pper; dpy <= pper; dpy++) {{
-                        let ppy = i32(ay1) + dpy;
-                        if (ppy < 0 || ppy >= i32(MINOR_DIM)) {{ continue; }}
-                        let ppy_f = f32(ppy) + 0.5;
-                        let ppby = ppy_f - py0;
-                        let ppt = clamp((ppbx * x_step + ppby * ppdy) / pplen_sq, 0.0, 1.0);
-                        let ppqx = ppbx - ppt * x_step;
-                        let ppqy = ppby - ppt * ppdy;
-                        let ppd = sqrt(ppqx * ppqx + ppqy * ppqy);
-                        let ppe = clamp(half_width + 0.5 - ppd, 0.0, 1.0);
-                        let ppei = u32(ppe * scale);
-                        if (ppei > 0u) {{
-                            atomicMax(&s_ext[u32(ppy)], ppei);
-                        }}
-                    }}
-                }}
-            }}
-
-            continue;
-        }}"""
-
-        # --- Col pass density: v11 half-open dedup + perp check + miter clip ---
-        # Angle-corrected fill band with perpendicular distance ≤ hw.
-        # Cross product for infinite-line SDF (no cutouts at straight boundaries).
-        # Miter clip: pixels projecting past an endpoint are also checked against
-        # the neighbor segment's infinite line — clips bevel at direction changes
-        # while preserving full width on straight/parallel sections.
-        COL_DEN_DEPOSIT = """\
-            if (den_eligible) {{
-                var in_range = major_pos >= maj_lo && major_pos < maj_hi;
-                if (seg == num_segs - 1u) {{
-                    in_range = major_pos >= maj_lo && major_pos <= maj_hi;
-                }}
-                if (in_range) {{
-                    let sec_den = seg_len / max(abs(d_major), 0.01);
-                    let fill_hw = half_width * sec_den;
-                    let den_tc = clamp((major_pos - maj1) / d_major, 0.0, 1.0);
-                    let minor_at = min1 + den_tc * d_minor;
-                    let mi_lo = i32(floor(minor_at - fill_hw + 0.5));
-                    let n_fill_seg = max(1, i32(ceil(2.0 * fill_hw)));
-                    let hw_sq = half_width * half_width;
-
-                    // Precompute neighbor segment directions for miter clip
-                    var ndx_v: f32 = 0.0; var ndy_v: f32 = 0.0; var nlen_sq_v: f32 = 0.0;
-                    if (seg < num_segs - 1u) {{
-                        if (segment_valid[seg + 1u] != 0u) {{
-                            ndx_v = x_values[base + seg + 2u] - x2;
-                            ndy_v = y_values[base + seg + 2u] - y2;
-                            nlen_sq_v = ndx_v * ndx_v + ndy_v * ndy_v;
-                        }}
-                    }}
-                    var pdx_v: f32 = 0.0; var pdy_v: f32 = 0.0; var plen_sq_v: f32 = 0.0;
-                    if (seg > 0u) {{
-                        if (segment_valid[seg - 1u] != 0u) {{
-                            pdx_v = x1 - x_values[base + seg - 1u];
-                            pdy_v = y1 - y_values[base + seg - 1u];
-                            plen_sq_v = pdx_v * pdx_v + pdy_v * pdy_v;
-                        }}
-                    }}
-
-                    for (var k = 0; k < n_fill_seg; k++) {{
-                        let mi = mi_lo + k;
-                        if (mi < 0 || mi >= i32(MINOR_DIM)) {{ continue; }}
-                        let minor_f = f32(mi) + 0.5;
-                        // Col pass pixel: px = major_pos, py = minor_f
-                        let dax_c = major_pos - x1;
-                        let day_c = minor_f - y1;
-                        let cross_c = dax_c * dy - day_c * dx;
-                        if (cross_c * cross_c <= hw_sq * seg_len_sq) {{
-                            // Miter clip: reject bevel overshoot at direction changes
-                            let dot_seg_c = dax_c * dx + day_c * dy;
-                            var clip_c = false;
-                            if (dot_seg_c > seg_len_sq) {{
-                                if (nlen_sq_v > 0.01) {{
-                                    let dpx_n = major_pos - x2;
-                                    let dpy_n = minor_f - y2;
-                                    let cross_n = dpx_n * ndy_v - dpy_n * ndx_v;
-                                    if (cross_n * cross_n > hw_sq * nlen_sq_v) {{
-                                        clip_c = true;
-                                    }}
-                                    // Miter limit: cap spike at acute junctions
-                                    if (dpx_n * dpx_n + dpy_n * dpy_n > hw_sq * 9.0) {{
-                                        clip_c = true;
-                                    }}
-                                }} else {{
-                                    clip_c = true;  // flat endcap: no neighbor
-                                }}
-                            }}
-                            if (dot_seg_c < 0.0) {{
-                                if (plen_sq_v > 0.01) {{
-                                    let cross_p = dax_c * pdy_v - day_c * pdx_v;
-                                    if (cross_p * cross_p > hw_sq * plen_sq_v) {{
-                                        clip_c = true;
-                                    }}
-                                    // Miter limit: cap spike at acute junctions
-                                    if (dax_c * dax_c + day_c * day_c > hw_sq * 9.0) {{
-                                        clip_c = true;
-                                    }}
-                                }} else {{
-                                    clip_c = true;  // flat endcap: no neighbor
-                                }}
-                            }}
-                            if (!clip_c) {{
-                                atomicAdd(&s_den[u32(mi)], u32(scale));
-                            }}
-                        }}
-                    }}
-                }}
-            }}"""
-
-        # --- Row pass density: v11 last_den_major dedup + perp check + miter clip ---
-        ROW_DEN_DEPOSIT = """\
-            if (den_eligible) {{
-                let maj_lo_i = i32(floor(maj_lo));
-                let maj_hi_i = i32(floor(maj_hi));
-                if (i32(major_idx) >= maj_lo_i && i32(major_idx) <= maj_hi_i) {{
-                    var skip_den = i32(major_idx) == last_den_major;
-                    if (!skip_den && seg < num_segs - 1u) {{
-                        let next_dx = x_values[base + seg + 2u] - x_values[base + seg + 1u];
-                        if (abs(next_dx) >= 1.0 && i32(major_idx) == i32(floor(maj2))) {{
-                            skip_den = true;
-                        }}
-                    }}
-                    if (!skip_den) {{
-                        let sec_den = seg_len / max(abs(d_major), 0.01);
-                        let fill_hw = half_width * sec_den;
-                        let den_tc = clamp((major_pos - maj1) / d_major, 0.0, 1.0);
-                        let minor_at = min1 + den_tc * d_minor;
-                        let mi_lo_d = i32(floor(minor_at - fill_hw + 0.5));
-                        let n_fill_seg = max(1, i32(ceil(2.0 * fill_hw)));
-                        let hw_sq = half_width * half_width;
-
-                        // Precompute neighbor segment directions for miter clip
-                        var ndx_v: f32 = 0.0; var ndy_v: f32 = 0.0; var nlen_sq_v: f32 = 0.0;
-                        if (seg < num_segs - 1u) {{
-                            if (segment_valid[seg + 1u] != 0u) {{
-                                ndx_v = x_values[base + seg + 2u] - x2;
-                                ndy_v = y_values[base + seg + 2u] - y2;
-                                nlen_sq_v = ndx_v * ndx_v + ndy_v * ndy_v;
-                            }}
-                        }}
-                        var pdx_v: f32 = 0.0; var pdy_v: f32 = 0.0; var plen_sq_v: f32 = 0.0;
-                        if (seg > 0u) {{
-                            if (segment_valid[seg - 1u] != 0u) {{
-                                pdx_v = x1 - x_values[base + seg - 1u];
-                                pdy_v = y1 - y_values[base + seg - 1u];
-                                plen_sq_v = pdx_v * pdx_v + pdy_v * pdy_v;
-                            }}
-                        }}
-
-                        for (var k = 0; k < n_fill_seg; k++) {{
-                            let mi = mi_lo_d + k;
-                            if (mi < 0 || mi >= i32(MINOR_DIM)) {{ continue; }}
-                            let minor_f = f32(mi) + 0.5;
-                            // Row pass pixel: px = minor_f, py = major_pos
-                            let dax_r = minor_f - x1;
-                            let day_r = major_pos - y1;
-                            let cross_r = dax_r * dy - day_r * dx;
-                            if (cross_r * cross_r <= hw_sq * seg_len_sq) {{
-                                // Miter clip
-                                let dot_seg_r = dax_r * dx + day_r * dy;
-                                var clip_r = false;
-                                if (dot_seg_r > seg_len_sq) {{
-                                    if (nlen_sq_v > 0.01) {{
-                                        let dpx_n = minor_f - x2;
-                                        let dpy_n = major_pos - y2;
-                                        let cross_n = dpx_n * ndy_v - dpy_n * ndx_v;
-                                        if (cross_n * cross_n > hw_sq * nlen_sq_v) {{
-                                            clip_r = true;
-                                        }}
-                                        // Miter limit: cap spike at acute junctions
-                                        if (dpx_n * dpx_n + dpy_n * dpy_n > hw_sq * 9.0) {{
-                                            clip_r = true;
-                                        }}
-                                    }} else {{
-                                        clip_r = true;  // flat endcap: no neighbor
-                                    }}
-                                }}
-                                if (dot_seg_r < 0.0) {{
-                                    if (plen_sq_v > 0.01) {{
-                                        let cross_p = dax_r * pdy_v - day_r * pdx_v;
-                                        if (cross_p * cross_p > hw_sq * plen_sq_v) {{
-                                            clip_r = true;
-                                        }}
-                                        // Miter limit: cap spike at acute junctions
-                                        if (dax_r * dax_r + day_r * day_r > hw_sq * 9.0) {{
-                                            clip_r = true;
-                                        }}
-                                    }} else {{
-                                        clip_r = true;  // flat endcap: no neighbor
-                                    }}
-                                }}
-                                if (!clip_r) {{
-                                    atomicAdd(&s_den[u32(mi)], u32(scale));
-                                }}
-                            }}
-                        }}
-                    }}
-                }}
-                last_den_major = i32(floor(maj2));
-            }} else {{
-                last_den_major = -999;
-            }}"""
-
-        # --- Col pass binary search ---
-        COL_LOOP_SETUP = """\
-        let maj_first = x_values[base];
-            let maj_last = x_values[base + num_segs];
-            var mono_dir: i32 = 0;
-            if (maj_first < maj_last) {{
-                mono_dir = 1;
-                var bslo = 0u; var bshi = num_segs;
-                while (bshi > bslo + 1u) {{
-                    let mid = (bslo + bshi) >> 1u;
-                    if (x_values[base + mid + 1u] < major_pos - reach) {{ bslo = mid; }}
-                    else {{ bshi = mid; }}
-                }}
-                start_seg = bslo;
-            }} else if (maj_first > maj_last) {{
-                mono_dir = -1;
-                var bslo = 0u; var bshi = num_segs;
-                while (bshi > bslo + 1u) {{
-                    let mid = (bslo + bshi) >> 1u;
-                    if (x_values[base + mid] > major_pos + reach) {{ bslo = mid; }}
-                    else {{ bshi = mid; }}
-                }}
-                start_seg = bslo;
-            }}"""
-
-        COL_LOOP_BREAK = """\
-                if ((mono_dir == 1 && maj_lo > major_pos + reach) ||
-                        (mono_dir == -1 && maj_hi < major_pos - reach)) {{ break; }}"""
-
-        # Row pass processes steep segments; no heuristic skip to avoid missing
-        # localized steep transitions (e.g., square-wave edges).
-        ROW_LOOP_SETUP = ""
-
-        if is_col_pass:
-            params = {
-                'SHARED_SIZE': self.height,
-                'MAJOR_DIM': 'uniforms.width',
-                'MINOR_DIM': 'uniforms.height',
-                'MAJ1': 'x1', 'MAJ2': 'x2',
-                'MIN1': 'y1', 'MIN2': 'y2',
-                # Col pass handles segments spanning >= 1 pixel in x.
-                'DEN_COND': 'abs(d_major) >= 1.0',
-                'DEN_RANGE_INIT': '',
-                'DEN_FAR_SKIP': '',
-                'DEN_DEPOSIT': COL_DEN_DEPOSIT,
-                'LOOP_SETUP': COL_LOOP_SETUP,
-                'LOOP_BREAK': COL_LOOP_BREAK,
-                'ANALYTICAL_PATH': ANALYTICAL_PATH,
-                'PX_F': 'major_pos',
-                'PY_F': 'minor_f',
-                'GLOBAL_IDX': 'u32(mi) * uniforms.width + major_idx',
-            }
-        else:
-            params = {
-                'SHARED_SIZE': self.width,
-                'MAJOR_DIM': 'uniforms.height',
-                'MINOR_DIM': 'uniforms.width',
-                'MAJ1': 'y1', 'MAJ2': 'y2',
-                'MIN1': 'x1', 'MIN2': 'x2',
-                # Row pass handles sub-pixel-dx segments (steep / vertical).
-                'DEN_COND': 'abs(d_minor) < 1.0 && abs(d_major) >= 1.0',
-                'DEN_RANGE_INIT': 'var last_den_major: i32 = -999;',
-                'DEN_FAR_SKIP': 'last_den_major = -999;',
-                'DEN_DEPOSIT': ROW_DEN_DEPOSIT,
-                'LOOP_SETUP': ROW_LOOP_SETUP,
-                'LOOP_BREAK': '',
-                'ANALYTICAL_PATH': '',  # Row pass never uses analytical
-                'PX_F': 'minor_f',
-                'PY_F': 'major_pos',
-                'GLOBAL_IDX': 'major_idx * uniforms.width + u32(mi)',
-            }
-        return RASTER_TEMPLATE.format(**params)
-
-    def _create_pipelines(self):
-        # 6-binding layout: uniforms, x_values, y_values, density, extent, segment_valid
-        self.raster_bind_layout = self.device.create_bind_group_layout(entries=[
-            {"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE,
-             "buffer": {"type": wgpu.BufferBindingType.uniform}},
-            {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE,
-             "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-            {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE,
-             "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-            {"binding": 3, "visibility": wgpu.ShaderStage.COMPUTE,
-             "buffer": {"type": wgpu.BufferBindingType.storage}},
-            {"binding": 4, "visibility": wgpu.ShaderStage.COMPUTE,
-             "buffer": {"type": wgpu.BufferBindingType.storage}},
-            {"binding": 5, "visibility": wgpu.ShaderStage.COMPUTE,
-             "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-        ])
-        raster_layout = self.device.create_pipeline_layout(
-            bind_group_layouts=[self.raster_bind_layout])
-
-        # Col pass (dispatch per column, shared mem = height)
-        col_code = self._make_raster_shader(is_col_pass=True)
-        col_shader = self.device.create_shader_module(code=col_code)
-        self.col_pipeline = self.device.create_compute_pipeline(
-            layout=raster_layout,
-            compute={"module": col_shader, "entry_point": "main"})
-
-        # Row pass (dispatch per row, shared mem = width)
-        row_code = self._make_raster_shader(is_col_pass=False)
-        row_shader = self.device.create_shader_module(code=row_code)
-        self.row_pipeline = self.device.create_compute_pipeline(
-            layout=raster_layout,
-            compute={"module": row_shader, "entry_point": "main"})
-
-        # Scatter pipeline
-        scatter_shader = self.device.create_shader_module(code=SCATTER_SHADER)
-        self.scatter_pipeline = self.device.create_compute_pipeline(
-            layout=raster_layout,
-            compute={"module": scatter_shader, "entry_point": "main"})
-
-        # Utility pipelines (identical to V9/V10)
-        def make(code, entries):
-            s = self.device.create_shader_module(code=code)
-            l = self.device.create_bind_group_layout(entries=entries)
-            p = self.device.create_compute_pipeline(
-                layout=self.device.create_pipeline_layout(bind_group_layouts=[l]),
-                compute={"module": s, "entry_point": "main"})
-            return p, l
-
-        se = [{"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
-              {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}}]
-        self.hist_blur_pipeline, self.hist_blur_bind_layout = make(HISTOGRAM_BLUR_SHADER, se)
-        mm = [{"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
-              {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}},
-              {"binding": 3, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}}]
-        self.minmax_pipeline, self.minmax_bind_layout = make(MINMAX_FIND_SHADER, mm)
-        he = [{"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
-              {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}},
-              {"binding": 3, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 4, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}}]
-        self.hist_pipeline, self.hist_bind_layout = make(HISTOGRAM_SHADER, he)
-        self.prefix_pipeline, self.prefix_bind_layout = make(PREFIX_SUM_SHADER, se)
-        ce = [{"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
-              {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 3, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}},
-              {"binding": 4, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 5, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 6, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 7, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}}]
-        self.color_pipeline, self.color_bind_layout = make(COLORMAP_SHADER, ce)
-        ve = [{"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
-              {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 3, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}},
-              {"binding": 4, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}}]
-        self.vertex_fix_pipeline, self.vertex_fix_bind_layout = make(VERTEX_FIX_SHADER, ve)
-        de = [{"binding": 0, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.uniform}},
-              {"binding": 1, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.read_only_storage}},
-              {"binding": 2, "visibility": wgpu.ShaderStage.COMPUTE, "buffer": {"type": wgpu.BufferBindingType.storage}}]
-        self.downsample_pipeline, self.downsample_bind_layout = make(DOWNSAMPLE_SHADER, de)
-
+    @_one_at_a_time
     def render(self, x_pixels, y_pixels, num_lines, num_points, half_width,
                transfer_fn="eq_hist", color_scale=1.0, mode='lines', return_density=False,
                cmap_name="magma", core_floor_idx=None, core_floor_lightness=0.2,
@@ -2436,8 +1824,7 @@ class DensityLineRenderer:
                                         core_alpha=core_alpha, downsample_factor=downsample_factor)
 
         # --- Line rendering ---
-        flat_y = np.ascontiguousarray(y_pixels.ravel())
-        self.device.queue.write_buffer(self.y_buffer, 0, flat_y)
+        y_buffer = self._upload_values(y_pixels)
 
         n_segs = max(num_points - 1, 0)
         if segment_valid is not None:
@@ -2450,7 +1837,7 @@ class DensityLineRenderer:
         else:
             seg_arr = np.ones(n_segs, dtype=np.uint32)
         all_segments_valid = True
-        seg_valid_buffer = self.segment_valid_dummy_buffer
+        seg_valid_buffer = self.unused_input_buffer
         if seg_arr.size > 0:
             all_segments_valid = bool(np.all(seg_arr != 0))
             seg_valid_buffer = self.device.create_buffer_with_data(
@@ -2473,6 +1860,7 @@ class DensityLineRenderer:
             # Analytical uniform-x path assumes all segments are connected.
             is_uniform_x = False
 
+        x_buffer = self.unused_input_buffer   # not read when x_step > 0
         if is_uniform_x:
             x_first = float(x_row0[0])
             x_step = float(x_diffs[0])
@@ -2480,15 +1868,13 @@ class DensityLineRenderer:
             max_abs_dy = float(np.max(np.abs(np.diff(y_pixels, axis=1)))) if num_points > 1 else 0.0
             needs_row_pass = max_abs_dy > abs(x_step)
             if needs_row_pass:
-                flat_x = np.ascontiguousarray(x_pixels.ravel())
-                self.device.queue.write_buffer(self.x_buffer, 0, flat_x)
+                x_buffer = self._upload_values(x_pixels)
                 # Disable analytical col path when row pass is active to avoid
                 # double-deposit at steep transitions.
                 x_step = 0.0
                 x_first = 0.0
         else:
-            flat_x = np.ascontiguousarray(x_pixels.ravel())
-            self.device.queue.write_buffer(self.x_buffer, 0, flat_x)
+            x_buffer = self._upload_values(x_pixels)
             x_first = 0.0
             x_step = 0.0
             needs_row_pass = True
@@ -2510,15 +1896,10 @@ class DensityLineRenderer:
 
         encoder = self.device.create_command_encoder()
 
-        # Bind only the USED range of the (over-allocated, 400 MB) x/y buffers — the
-        # full binding exceeds the 128 MB max-storage-buffer-binding-size on adapters
-        # like lavapipe (Metal's 4 GB limit hid this). Shader reads index up to
-        # num_lines*num_points, so that's the range it needs.
-        _xy_sz = max(4, int(num_lines) * int(num_points) * 4)
         raster_bind = self.device.create_bind_group(layout=self.raster_bind_layout, entries=[
             {"binding": 0, "resource": {"buffer": self.raster_uniforms_buffer}},
-            {"binding": 1, "resource": {"buffer": self.x_buffer, "offset": 0, "size": _xy_sz}},
-            {"binding": 2, "resource": {"buffer": self.y_buffer, "offset": 0, "size": _xy_sz}},
+            {"binding": 1, "resource": {"buffer": x_buffer}},
+            {"binding": 2, "resource": {"buffer": y_buffer}},
             {"binding": 3, "resource": {"buffer": self.density_buffer}},
             {"binding": 4, "resource": {"buffer": self.extent_buffer}},
             {"binding": 5, "resource": {"buffer": seg_valid_buffer}},
@@ -2539,34 +1920,6 @@ class DensityLineRenderer:
             cp.dispatch_workgroups(self.height)
             cp.end()
 
-        # Vertex fix: disabled — v11 deposit logic handles junctions cleanly.
-        if False and needs_row_pass and num_points >= 3:
-            vf_params = np.zeros(8, dtype=np.uint32)
-            vf_params[0] = self.width
-            vf_params[1] = self.height
-            vf_params[2] = num_lines
-            vf_params[3] = num_points
-            vf_params[4] = np.array([half_width], dtype=np.float32).view(np.uint32)[0]
-            vf_params[5] = int(self.COVERAGE_SCALE)
-            vf_buf = self.device.create_buffer_with_data(
-                data=vf_params.tobytes(),
-                usage=wgpu.BufferUsage.UNIFORM,
-            )
-            _vf_xy_sz = max(4, int(num_lines) * int(num_points) * 4)
-            vf_bind = self.device.create_bind_group(layout=self.vertex_fix_bind_layout, entries=[
-                {"binding": 0, "resource": {"buffer": vf_buf}},
-                {"binding": 1, "resource": {"buffer": self.x_buffer, "offset": 0, "size": _vf_xy_sz}},
-                {"binding": 2, "resource": {"buffer": self.y_buffer, "offset": 0, "size": _vf_xy_sz}},
-                {"binding": 3, "resource": {"buffer": self.density_buffer}},
-                {"binding": 4, "resource": {"buffer": seg_valid_buffer}},
-            ])
-            total_verts = num_lines * (num_points - 2)
-            cp = encoder.begin_compute_pass()
-            cp.set_pipeline(self.vertex_fix_pipeline)
-            cp.set_bind_group(0, vf_bind)
-            cp.dispatch_workgroups((total_verts + 255) // 256)
-            cp.end()
-
         if return_density:
             return self._read_density_extent(encoder, t_start, t_upload)
         return self._colormap(
@@ -2582,10 +1935,8 @@ class DensityLineRenderer:
                         edge_alpha_scale=1.0, edge_alpha_gamma=1.0, core_alpha=1.0,
                         downsample_factor=1):
         """Render scatter points."""
-        flat_x = np.ascontiguousarray(x_pixels.ravel()[:num_points].astype(np.float32))
-        flat_y = np.ascontiguousarray(y_pixels.ravel()[:num_points].astype(np.float32))
-        self.device.queue.write_buffer(self.x_buffer, 0, flat_x)
-        self.device.queue.write_buffer(self.y_buffer, 0, flat_y)
+        x_buffer = self._upload_values(x_pixels.ravel()[:num_points])
+        y_buffer = self._upload_values(y_pixels.ravel()[:num_points])
 
         uniforms = np.zeros(8, dtype=np.float32)
         uniforms[0] = np.array([self.width], dtype=np.uint32).view(np.float32)[0]
@@ -2604,20 +1955,19 @@ class DensityLineRenderer:
 
         encoder = self.device.create_command_encoder()
 
-        _sc_xy_sz = max(4, int(num_points) * 4)   # scatter writes num_points floats
         scatter_bind = self.device.create_bind_group(layout=self.raster_bind_layout, entries=[
             {"binding": 0, "resource": {"buffer": self.raster_uniforms_buffer}},
-            {"binding": 1, "resource": {"buffer": self.x_buffer, "offset": 0, "size": _sc_xy_sz}},
-            {"binding": 2, "resource": {"buffer": self.y_buffer, "offset": 0, "size": _sc_xy_sz}},
+            {"binding": 1, "resource": {"buffer": x_buffer}},
+            {"binding": 2, "resource": {"buffer": y_buffer}},
             {"binding": 3, "resource": {"buffer": self.density_buffer}},
             {"binding": 4, "resource": {"buffer": self.extent_buffer}},
-            {"binding": 5, "resource": {"buffer": self.segment_valid_dummy_buffer}},
+            {"binding": 5, "resource": {"buffer": self.unused_input_buffer}},
         ])
 
         cp = encoder.begin_compute_pass()
         cp.set_pipeline(self.scatter_pipeline)
         cp.set_bind_group(0, scatter_bind)
-        cp.dispatch_workgroups((num_points + 255) // 256)
+        dispatch_items(cp, num_points, 256)
         cp.end()
 
         if return_density:
@@ -2643,7 +1993,8 @@ class DensityLineRenderer:
         self.staging_extent_buffer.unmap()
 
         t_end = time.time()
-        print(f"  Upload: {(t_upload-t_start)*1000:.0f}ms | Raster(readback): {(t_end-t_upload)*1000:.0f}ms | Total: {(t_end-t_start)*1000:.0f}ms")
+        _log.debug("Upload: %.0fms | Raster(readback): %.0fms | Total: %.0fms",
+                   (t_upload - t_start) * 1000, (t_end - t_upload) * 1000, (t_end - t_start) * 1000)
         return density, extent
 
     def _colormap(self, encoder, half_width, transfer_fn, color_scale, t_start, t_upload,
@@ -2668,7 +2019,7 @@ class DensityLineRenderer:
         cp = encoder.begin_compute_pass()
         cp.set_pipeline(self.minmax_pipeline)
         cp.set_bind_group(0, mb)
-        cp.dispatch_workgroups((self.num_pixels + 255) // 256)
+        dispatch_items(cp, self.num_pixels, 256)
         cp.end()
 
         # Histogram — reads min/max from GPU storage buffers (no CPU readback)
@@ -2685,7 +2036,7 @@ class DensityLineRenderer:
         cp = encoder.begin_compute_pass()
         cp.set_pipeline(self.hist_pipeline)
         cp.set_bind_group(0, hb)
-        cp.dispatch_workgroups((self.num_pixels + 255) // 256)
+        dispatch_items(cp, self.num_pixels, 256)
         cp.end()
 
         # Blur
@@ -2767,7 +2118,7 @@ class DensityLineRenderer:
         cp = encoder.begin_compute_pass()
         cp.set_pipeline(self.color_pipeline)
         cp.set_bind_group(0, cbg)
-        cp.dispatch_workgroups((self.num_pixels + 255) // 256)
+        dispatch_items(cp, self.num_pixels, 256)
         cp.end()
         read_stage = self.staging_buffer
         out_w = self.width
@@ -2825,7 +2176,8 @@ class DensityLineRenderer:
         read_stage.unmap()
 
         t_end = time.time()
-        print(f"  Upload: {(t_upload-t_start)*1000:.0f}ms | GPU+readback: {(t_end-t_upload)*1000:.0f}ms | Total: {(t_end-t_start)*1000:.0f}ms")
+        _log.debug("Upload: %.0fms | GPU+readback: %.0fms | Total: %.0fms",
+                   (t_upload - t_start) * 1000, (t_end - t_upload) * 1000, (t_end - t_start) * 1000)
         return rgba
 
 
@@ -3042,7 +2394,7 @@ def render_spectral_rgb(
     read_buf.unmap()
 
     t_total = (time.time() - t0) * 1000
-    print(f"  Spectral→RGB GPU: {t_total:.1f}ms ({W}x{H}, {C} channels, {n_exc} excitations)")
+    _log.debug("Spectral to RGB: %.1fms (%dx%d, %d channels, %d excitations)", t_total, W, H, C, n_exc)
     return rgba
 
 
@@ -3067,6 +2419,6 @@ if __name__ == '__main__':
     rgba = renderer.render(x_data, y_data, num_lines, args.num_points, args.line_width / 2.0,
                           transfer_fn=args.transfer_fn, color_scale=args.color_scale)
 
-    from PIL import Image
-    Image.fromarray(rgba, 'RGBA').save(args.output)
+    from ..io import imwrite
+    imwrite(args.output, rgba)
     print(f"Saved {args.output}")
