@@ -1,11 +1,11 @@
 <!DOCTYPE html>
 <!--
   HDR image-colormap prototype — now a thin DEMO of the shared utility:
-    /plot/web/hdr_colormap.js  → HdrColormap.HdrColormapRenderer + the lift
-    /plot/web/hdr_headroom.js  → HdrHeadroom (live display headroom)
+    src/ocdkit/plot/web/hdr_colormap.js  → HdrColormap.HdrColormapRenderer + the lift
+    src/ocdkit/plot/web/hdr_headroom.js  → HdrHeadroom (live display headroom)
 
-  Serve from src/ocdkit (so /plot/web/ resolves), or via scripts/hdr_harness.py
-  which also pumps the real NSScreen EDR headroom into the page.
+  Serve the repository root and open /scripts/hdr_cmap_prototype.html, or run
+  scripts/hdr_harness.py, which also pumps the real NSScreen EDR headroom into the page.
 -->
 <html lang="en">
 <head>
@@ -51,8 +51,8 @@
 
   <div class="status" id="status">Initialising…</div>
 
-  <script src="/plot/web/hdr_headroom.js"></script>
-  <script src="/plot/web/hdr_colormap.js"></script>
+  <script src="../src/ocdkit/plot/web/hdr_headroom.js"></script>
+  <script src="../src/ocdkit/plot/web/hdr_colormap.js"></script>
   <script>
   (async function () {
     'use strict';
@@ -60,7 +60,7 @@
     const statusEl = document.getElementById('status');
     if (!HC || !HdrHeadroom) {
       statusEl.innerHTML = '<b style="color:#ff8a8a">Shared modules failed to load.</b> '
-        + 'Serve from <code>src/ocdkit</code> so <code>/plot/web/*.js</code> resolves (or use scripts/hdr_harness.py).';
+        + 'Serve the repository root so <code>src/ocdkit/plot/web/*.js</code> resolves (or use scripts/hdr_harness.py).';
       return;
     }
     if (!navigator.gpu) {
