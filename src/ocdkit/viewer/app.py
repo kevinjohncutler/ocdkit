@@ -38,6 +38,7 @@ from .middleware import (
 from .plugins.base import SegmentationPlugin
 from .plugins.registry import REGISTRY
 from .segmentation import ACTIVE_PLUGIN
+from .uploads import remove_uploads, upload_dir
 
 logger = logging.getLogger("ocdkit.viewer")
 
@@ -230,6 +231,7 @@ def create_app() -> "Any":
             except Exception:
                 logger.exception("plugin warmup failed during lifespan startup")
         yield
+        remove_uploads()
 
     app = FastAPI(title=viewer_title(), lifespan=lifespan)
 
@@ -482,6 +484,7 @@ def run_server(
     # per watched dir per cycle) and only enabled when --reload is on.
     if reload:
         os.environ.setdefault("WATCHFILES_FORCE_POLLING", "true")
+        upload_dir()  # made here, so that uploads outlive the processes a reload starts
 
     # Use current() (which auto-selects a default), not name() — name() returns
     # the raw stored value which is None at startup before discovery has set
@@ -698,6 +701,7 @@ def run_desktop(
             ]
             if WEB_DIR.exists():
                 args.extend(["--reload-dir", str(WEB_DIR)])
+            upload_dir()  # made here, so that uploads outlive the processes a reload starts
             if ssl_cert and ssl_key:
                 args.extend(["--ssl-certfile", ssl_cert, "--ssl-keyfile", ssl_key])
             srv["proc"] = subprocess.Popen(args, stdout=sys.stdout, stderr=sys.stderr)

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import base64
 import sys
-import tempfile
 from pathlib import Path
 from typing import Optional
 
@@ -23,13 +22,9 @@ from ..schemas import (
     SessionPayload,
 )
 from ..session import SESSION_MANAGER, SessionState
+from ..uploads import save_upload
 
 router = APIRouter(prefix="/api")
-
-# Per-process scratch directory for uploaded images. Lives until the process
-# exits (uvicorn reload re-creates one). Avoids shipping client-side bytes
-# to a permanent location.
-_UPLOAD_DIR = Path(tempfile.mkdtemp(prefix="ocdkit_upload_"))
 
 
 # ----- helpers ------------------------------------------------------------
@@ -135,19 +130,22 @@ def api_select_image_file(
 
 
 @router.post("/upload_image")
-async def api_upload_image(
+def api_upload_image(
     sessionId: str = Form(...),
     file: UploadFile = File(...),
+    batch: str = Form(""),
 ) -> dict:
     """Accept a browser-uploaded image, save it to scratch, open it as the
     current image. Used by the client-side file picker so remote viewers
-    work without a server-side native dialog (which needs a display)."""
+    work without a server-side native dialog (which needs a display).
+
+    Each upload gets its own folder, so that images with the same name, and the
+    cells saved for them, stay apart. The images of one picked folder come with the
+    same ``batch`` and share a folder, which prev and next step through."""
     state = SESSION_MANAGER.get_or_create(sessionId)
-    suffix = Path(file.filename or "upload.tif").suffix or ".tif"
-    safe_stem = Path(file.filename or "upload").stem.replace("/", "_")
-    target = _UPLOAD_DIR / f"{safe_stem}{suffix}"
-    data = await file.read()
-    target.write_bytes(data)
+    name = Path(file.filename or "upload.tif")
+    target = save_upload(file.file, f"{name.stem}{name.suffix or '.tif'}",
+                         batch=f"{state.session_id}/{batch}" if batch else "")
     SESSION_MANAGER.set_image(state, target)
     config = SESSION_MANAGER.build_config(state, embed_image=False)
     return {"ok": True, "config": config}
