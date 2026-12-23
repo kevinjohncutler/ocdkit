@@ -224,7 +224,11 @@ def _imshow_svg(imgs, *, figsize, titles, title_size, textcolor,
             return it
         if cmap is not None and it.ndim == 2:
             return _apply_cmap_item(it, cmap, hdr=hdr, vmin=vmin, vmax=vmax)
-        return _coerce_to_rgb(it)
+        rgb = _coerce_to_rgb(it)
+        if not hdr and rgb.dtype != np.uint8:
+            # hdr=False: values in [0, 1] are screen (display-encoded) values, not linear light
+            rgb = np.clip(np.nan_to_num(rgb) * 255.0 + 0.5, 0, 255).astype(np.uint8)
+        return rgb
 
     items = [_prep(it) for it in raw_items]
     n_panels = len(items)
@@ -393,7 +397,9 @@ def imshow(
         :mod:`ocdkit.plot.hdr_cmap`) and emit a float linear-P3 tile —
         Safari / Chrome decode the resulting jxl-hdr-pq natively, tone-
         mapping to SDR on non-EDR displays. Set ``False`` to emit a
-        uint8 SDR tile instead. Ignored when ``cmap`` is ``None``.
+        uint8 SDR tile instead. Without ``cmap``, float images are
+        treated as linear light by default; ``hdr=False`` treats their
+        [0, 1] values as screen values instead (as matplotlib does).
     vmin, vmax : float, optional
         Colormap normalization range; defaults to per-image min/max.
 
