@@ -2187,7 +2187,9 @@ async function warmPyramid(){
       for(const [lbl,l] of work){
         if(_warmStop) return;                          // interaction → bail
         const p=await fetchTile(lbl,l);
-        if(p){ uploadTile(p); uploaded=true; await new Promise(r=>requestAnimationFrame(r)); }
+        // Repaint after each upload: refine() finds this level loaded and skips its
+        // own repaint, which left the figure blurry until the next interaction.
+        if(p){ uploadTile(p); render(); uploaded=true; await new Promise(r=>requestAnimationFrame(r)); }
         else { pending=true; }                          // not projected yet
       }
       if(!pending){ _warmDone=true; break; }
