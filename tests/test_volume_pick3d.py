@@ -4,6 +4,11 @@ A world-space ray (from the camera) is marched through the label volume with the
 SAME coordinate math as the render shader, so the picked cell is the one drawn
 under the cursor. fill_label then deletes / merges that whole cell.
 """
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
 import numpy as np
 import pytest
 
@@ -43,6 +48,23 @@ def test_pick_ray_misses_empty_space(tmp_path):
     # ray through a corner column that has no labels
     lab, grp, vc = SESSION_MANAGER.pick_ray(state, [-9, -9, 30], [0, 0, -1], BOX_MIN, BOX_MAX)
     assert lab == 0 and vc is None
+
+
+@pytest.mark.skipif(not shutil.which("node"), reason="needs Node")
+@pytest.mark.parametrize("z_step", [1, 5, 0.3])
+def test_page_and_server_pick_the_same_voxel(z_step):
+    """The brush of the 3D view lands where the server's ray march does, whatever the z step."""
+    script = Path(__file__).parent / "js" / "emit_picks.mjs"
+    out = json.loads(subprocess.run(["node", str(script), str(z_step)],
+                                    capture_output=True, check=True, timeout=60).stdout)
+    state = SESSION_MANAGER.get_or_create(None)
+    state.current_mask_volume = np.array(out["mask"], np.uint8).reshape(out["shape"])
+    page = [pick["voxel"] and tuple(pick["voxel"][::-1]) for pick in out["picks"]]
+    server = [SESSION_MANAGER._march_ray(state, pick["ro"], pick["rd"], pick["boxMin"], pick["boxMax"])
+              for pick in out["picks"]]
+    assert page == server
+    assert sum(voxel is not None for voxel in server) > 100
+    assert out["picks"][0]["boxMax"][2] == out["shape"][0] * z_step / 2
 
 
 def test_pick_ray_then_fill_label_deletes(tmp_path):

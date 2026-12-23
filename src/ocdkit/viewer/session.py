@@ -47,6 +47,7 @@ from .sample_image import (
     get_preload_image_path,
     load_image_uint8,
 )
+from .voxel_size import voxel_size
 
 SUPPORTED_IMAGE_EXTS = {
     ".png",
@@ -552,6 +553,7 @@ class SessionManager:
             config["isVolume"] = True
             config["volumeDepth"] = int(state.current_volume.shape[0])
             config["volumeShape"] = [int(s) for s in state.current_volume.shape]  # [D, H, W]
+            config["voxelSize"] = voxel_size(state.current_path)   # [z, y, x] or None
             config["currentSlice"] = int(state.volume_slice)
             config["hasVolumeMask"] = state.current_mask_volume is not None
         else:

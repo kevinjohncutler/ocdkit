@@ -146,6 +146,13 @@
               </div>
             </div>
           </div>
+          <div class="control view-dim-row" id="zStepRow" hidden
+               title="Z step: the distance between slices, in pixel widths. The file's voxel size gives it (1 if the file has none). Type another one to stretch or flatten the volume; clear the field to use the file's again">
+            <span class="control-heading control-heading--lower control-heading--icon view-dim-icon" title="Z step"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16M4 20h16M12 7.5v9M9.2 10.3 12 7.5l2.8 2.8M9.2 13.7 12 16.5l2.8-2.8"/></svg></span>
+            <div class="number-field" data-number-id="zStepInput">
+              <input type="number" id="zStepInput" min="0.01" max="100" step="0.1" value="1" aria-label="Z step" />
+            </div>
+          </div>
           <div class="control label-style-row" id="levelFramesRow" hidden>
             <span class="control-heading control-heading--lower" title="Level frames: divide each z slice (each frame of a time-lapse) by its median background before display, so illumination that drifts along z does not light up the brightest frames as a textured top or bottom face">level frames</span>
             <label class="toggle toggle-left" title="Level frames: divide each z slice by its median background">

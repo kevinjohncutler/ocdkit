@@ -161,7 +161,7 @@
       try {
         const camera = (vgpu && vgpu.getCamera) ? vgpu.getCamera() : camState;
         localStorage.setItem(volStateKey(), JSON.stringify(
-          { mode, axis: curAxis, slice, style2d: saved2dMode, style3d: saved3dMode, camera, eaAbsorption: curDensity, midaOpacity: curMidaOpacity, classify: curClassify, eaVoxDensity: curEaVox, midaVoxDensity: curMidaVox, amipBlock: curAmipBlock, amipDepth: curAmipDepth, amipSelfDim: curAmipSelf, levelFrames: curLevel, fadeZEnds: curFadeZ, depthCue: curDepthCue, proj: curProj, spinAxis: curSpinAxis, facesMix: curFacesMix }));
+          { mode, axis: curAxis, slice, style2d: saved2dMode, style3d: saved3dMode, camera, eaAbsorption: curDensity, midaOpacity: curMidaOpacity, classify: curClassify, eaVoxDensity: curEaVox, midaVoxDensity: curMidaVox, amipBlock: curAmipBlock, amipDepth: curAmipDepth, amipSelfDim: curAmipSelf, levelFrames: curLevel, fadeZEnds: curFadeZ, depthCue: curDepthCue, zStep: curZStep === FILE_Z_STEP ? undefined : curZStep, proj: curProj, spinAxis: curSpinAxis, facesMix: curFacesMix }));
       } catch (e) {}
     }
     const _vs = loadVolState();
@@ -207,6 +207,11 @@
     let curFadeZ = SHOW_LEVEL_FADE && _vs.fadeZEnds === true;
     // Depth cue (every 3D mode): 0 = off
     let curDepthCue = typeof _vs.depthCue === "number" ? Math.min(0.95, Math.max(0, _vs.depthCue)) : 0;
+    // Z step (every 3D mode): the distance between slices in pixel widths. The file's
+    // voxel size gives it (cubes if the file has none), unless one was typed for this volume.
+    const [voxelZ, voxelY, voxelX] = cfg.voxelSize || [1, 1, 1];
+    const FILE_Z_STEP = voxelZ / voxelX;
+    let curZStep = _vs.zStep > 0 ? _vs.zStep : FILE_Z_STEP;
     const densityMode = () => curProj === 0 || curProj === 3;   // modes with a density slider (AMIP has its own)
     const activeDensity = () => (curProj === 3 ? (curClassify ? curMidaVox : curMidaOpacity)
                                : (curClassify ? curEaVox : curDensity));
@@ -711,6 +716,7 @@
           amipSelfDim: curAmipSelf,
           amipDepth: curAmipDepth,
           depthCue: curDepthCue,
+          scale: [1, voxelY / voxelX, curZStep],
           levelFrames: curLevel,
           fadeZEnds: curFadeZ,
           window: window.__viewerGetWindow ? window.__viewerGetWindow() : null,   // 2D histogram bounds
@@ -1054,6 +1060,25 @@
       }
     }
 
+    // ── Z step (3D, every mode): a number, or nothing for the file's ──
+    const zRow = document.getElementById("zStepRow");
+    const zNum = document.getElementById("zStepInput");
+    const showZStep = () => { zNum.value = String(+curZStep.toPrecision(3)); };
+    function setZStep(v) {
+      v = Number(v);
+      curZStep = v > 0 ? Math.min(Number(zNum.max), Math.max(Number(zNum.min), v)) : FILE_Z_STEP;
+      showZStep();
+      if (vgpu) vgpu.setZScale(curZStep);
+      saveVolState();
+    }
+    if (zNum) {
+      showZStep();
+      zNum.addEventListener("change", () => setZStep(zNum.value));
+      if (window.ViewerUI && ViewerUI.attachNumberInputStepper) {
+        ViewerUI.attachNumberInputStepper(zNum, (d) => setZStep(Math.max(Number(zNum.min), curZStep + d)));
+      }
+    }
+
     // ── AMIP depth slider (AMIP only; voxels) ──
     const bmRow = document.getElementById("amipDepthRow");
     const bmRange = document.getElementById("amipDepthSlider");
@@ -1140,6 +1165,7 @@
       syncSpinRow();
       if (lvRow) lvRow.hidden = !SHOW_LEVEL_FADE || mode !== "3d";
       if (fzRow) fzRow.hidden = !SHOW_LEVEL_FADE || mode !== "3d";
+      if (zRow) zRow.hidden = mode !== "3d";
       if (ssRow) ssRow.hidden = true;                   // self dimming: in the view panel's right-click menu (AMIP)
       if (bmRow) {
         const showBm = mode === "3d" && curProj === 4;

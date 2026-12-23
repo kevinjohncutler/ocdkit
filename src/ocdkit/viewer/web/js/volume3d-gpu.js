@@ -373,7 +373,7 @@
         } catch (e) { /* no probe; keep the 4× fallback */ }
       }
       this.ambient = 0.4; this.specular = 0.0; this.shininess = 24.0; this.headlight = 1.0;
-      this.zScale = opts.zScale != null ? opts.zScale : 1.0;
+      this.scale = (opts.scale || [1, 1, 1]).slice();   // world size of one of the volume's voxels, x, y, z
       // Adaptive resolution while moving: a ray-march costs O(pixels·steps), so
       // zoomed-in orbit (most pixels hit the volume) is the slow case. Render at a
       // dynamic fraction of native pixels chosen to hold the interactive frame
@@ -680,13 +680,13 @@
 
     _box() {
       // Centred, right-handed (no axis reflection -> orbit rotation stays correct).
-      const [sx, sy] = this.size, sz = this.size[2] * this.zScale;
+      const [sx, sy, sz] = this.size.map((n, a) => n * this.scale[a]);
       return { min: [-sx / 2, -sy / 2, -sz / 2], max: [sx / 2, sy / 2, sz / 2],
                diag: Math.hypot(sx, sy, sz) };
     }
 
     /** The world size of one of the textures' voxels. */
-    _voxelSize() { return [this.step[0], this.step[1], this.step[2] * this.zScale]; }
+    _voxelSize() { return this.step.map((k, a) => k * this.scale[a]); }
 
     // Quaternion arcball: free rotation in any orientation — no gimbal lock /
     // pole limit, no three.js. orient = camera orientation; eye = target +
@@ -1567,7 +1567,16 @@
     setDensity(d) { this.density = +d; this._requestRender(); }
     setLabelOpacity(o) { this.labelOpacity = +o; this._requestRender(); }
     setShowLabels(on) { this.showLabels = on ? 1 : 0; this._requestRender(); }
-    setZScale(z) { this.zScale = +z; this._requestRender(); }
+    /** The world size of a voxel along z. The camera keeps turning about the same voxel,
+     *  and the volume keeps its size on the screen. */
+    setZScale(z) {
+      const { diag } = this._box(), stretch = z / this.scale[2];
+      this.scale[2] = +z;
+      const grown = this._box().diag / diag;
+      for (const view of [this, this._home]) { view.radius *= grown; view.target[2] *= stretch; }
+      this._updateCueBox();
+      this._scheduleExposure();                      // (EA sums the light over world lengths; it draws, too)
+    }
 
     /** End this view: everything it has running in the page (listeners, animation
      *  frames, timers), then its GPU resources. The canvas is left for the next view. */

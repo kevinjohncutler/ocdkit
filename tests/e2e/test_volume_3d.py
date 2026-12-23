@@ -16,9 +16,9 @@ iio = pytest.importorskip("imageio.v3")
 from ocdkit.viewer.session import SESSION_MANAGER
 
 
-def _write_cells(folder, shape=(40, 48, 48), step=9, size=8):
+def _write_cells(folder, shape=(40, 48, 48), step=9, size=8, **tags):
     """A volume of cube-shaped cells in rows (another cell is behind every cell), and
-    its masks. Returns the two paths."""
+    its masks; ``tags`` go to the volume's file. Returns the two paths."""
     img = np.random.default_rng(0).integers(0, 300, shape).astype(np.uint16)
     masks = np.zeros(shape, np.uint16)
     corners = np.stack(np.meshgrid(*(np.arange(2, n - size, step) for n in shape), indexing="ij"), -1)
@@ -26,7 +26,7 @@ def _write_cells(folder, shape=(40, 48, 48), step=9, size=8):
         cell = np.s_[z:z + size, y:y + size, x:x + size]
         masks[cell] = label
         img[cell] += 2000
-    tifffile.imwrite(folder / "cells.tif", img)
+    tifffile.imwrite(folder / "cells.tif", img, **tags)
     tifffile.imwrite(folder / "cells_masks.tif", masks)
     return folder / "cells.tif", folder / "cells_masks.tif"
 
@@ -222,6 +222,36 @@ def test_volume_wider_than_a_texture(gpu_browser, viewer_server, tmp_path):
         assert before[k, j, i] > 0 and np.unique(before[changed]).tolist() == [before[k, j, i]]
         assert _cells(pg) == np.unique(before).size - 2
         assert _colored(pg) < colored                       # (gone from the view as well)
+
+
+def test_z_step_of_the_file(gpu_browser, viewer_server, tmp_path):
+    """The 3D view stretches along z by the file's z step, which the View pane shows. The
+    user can change it, and it stays with the volume."""
+    path, _ = _write_cells(tmp_path, (12, 48, 48), imagej=True, resolution=(10, 10),
+                           metadata={"axes": "ZYX", "spacing": 0.5, "unit": "um"})
+    with _volume_page(gpu_browser, viewer_server, path) as pg:
+        x, y = _center(pg)
+        field = pg.locator("#zStepInput")
+        depth = lambda: pg.evaluate("(({ min, max }) => (max[2] - min[2]) / 12)(window.__volumeMode.gpu()._box())")
+        assert not field.is_visible()                       # (slices are not stretched)
+        _show(pg, "3d")
+        assert field.is_visible()
+        assert float(field.input_value()) == depth() == 5
+        # a click changes the cell under the cursor
+        i, j, k = pg.evaluate("([x, y]) => window.__volumeMode.gpu().pickBrush(x, y).voxel", [x, y])
+        before = pg.volume.current_mask_volume.copy()
+        _delete_at(pg, x, y)
+        assert np.unique(before[before != pg.volume.current_mask_volume]).tolist() == [before[k, j, i]]
+        # typed, remembered, and cleared: the file's value again
+        field.fill("2.5")
+        field.press("Enter")
+        assert depth() == 2.5
+        pg.reload(wait_until="networkidle")
+        pg.wait_for_function("window.__volumeMode && window.__volumeMode.gpu()")
+        assert float(field.input_value()) == depth() == 2.5
+        field.fill("")
+        field.press("Enter")
+        assert float(field.input_value()) == depth() == 5
 
 
 def test_c_key_leaves_the_3d_view_alone(gpu_browser, viewer_server, tmp_path):

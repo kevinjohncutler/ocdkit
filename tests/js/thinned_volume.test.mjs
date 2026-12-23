@@ -10,13 +10,13 @@ const test = async (name, fn) => { await fn(); n++; console.log("ok -", name); }
 
 // 47 x 20 x 12 voxels (x, y, z) in blocks of one value: the same picture from every
 // voxel as from one per block (the last block along x is cut off by the volume's end)
-const SHAPE = [12, 20, 47], STEP = [4, 3, 1];
+const SHAPE = [12, 20, 47], STEP = [4, 3, 1], scale = [1, 1, 1.5];
 const blocks = (some) => (x, y, z) => {
   const s = Math.sin((x - x % STEP[0]) * 12.9 + (y - y % STEP[1]) * 78.2 + z * 37.7) * 43758.5;
   return s - Math.floor(s) < some ? 1 : 0;
 };
 const view = async (step, some = 0.05) => {
-  const g = await VolumeGPU.create(makeCanvas(), volume(SHAPE, blocks(some), step));
+  const g = await VolumeGPU.create(makeCanvas(), volume(SHAPE, blocks(some), step), { scale });
   g.setWindow(254, 255);                                       // (only the labels show)
   g.setCamera({ orient: [0.3, 0.5, 0.1, 0.8].map((v) => v / Math.hypot(0.3, 0.5, 0.1, 0.8)), radius: 60 });
   return g;
@@ -70,7 +70,7 @@ await test("the glow of a ray does not depend on how many of its voxels are held
 await test("the depth cue's box ends with the volume", async () => {
   const g = await view(STEP, 0.5);
   g.setWindow(0, 255);
-  assert.deepEqual(g._cueBox, { min: [-23.5, -10, -6], max: [23.5, 10, 6] });
+  assert.deepEqual(g._cueBox, { min: [-23.5, -10, -9], max: [23.5, 10, 9] });
 });
 
 await test("the volume is asked for once the device can say what it holds", async () => {
