@@ -732,12 +732,33 @@ def run_desktop(
             serve_host, serve_port, timeout=_startup_timeout(), proc=srv["proc"]
         )
 
+    def _stop_server() -> None:
+        server, server_thread, server_proc = srv["server"], srv["thread"], srv["proc"]
+        if server is not None:
+            server.should_exit = True
+        if server_proc is not None:
+            try:
+                server_proc.terminate()
+                try:
+                    server_proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    server_proc.kill()
+                    server_proc.wait(timeout=2)
+            except Exception as exc:
+                print(f"[viewer] server_proc shutdown error: {exc}", file=sys.stderr)
+        if server_thread is not None:
+            server_thread.join(timeout=5)
+            if server_thread.is_alive():
+                print("[viewer] uvicorn thread did not exit cleanly", file=sys.stderr)
+        remove_uploads()
+
     # ?ui=desktop tells the index renderer to swap body to translucent so the
     # OS-native vibrancy / blur shows through.
     window_url = f"{scheme}://{serve_host}:{serve_port}/?ui=desktop"
     # macOS: the page draws the title bar as a pill like the panels, with the
     # traffic lights moved into it (see mac_chrome).
     from . import mac_chrome
+    mac_chrome.on_quit(_stop_server)
     inset_titlebar = mac_chrome.supported()
     if inset_titlebar:
         from urllib.parse import quote
@@ -890,23 +911,7 @@ def run_desktop(
     try:
         webview.start(on_start)
     finally:
-        server, server_thread, server_proc = srv["server"], srv["thread"], srv["proc"]
-        if server is not None:
-            server.should_exit = True
-        if server_proc is not None:
-            try:
-                server_proc.terminate()
-                try:
-                    server_proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    server_proc.kill()
-                    server_proc.wait(timeout=2)
-            except Exception as exc:
-                print(f"[viewer] server_proc shutdown error: {exc}", file=sys.stderr)
-        if server_thread is not None:
-            server_thread.join(timeout=5)
-            if server_thread.is_alive():
-                print("[viewer] uvicorn thread did not exit cleanly", file=sys.stderr)
+        _stop_server()
 
 
 def _collect_reload_dirs() -> list[str]:

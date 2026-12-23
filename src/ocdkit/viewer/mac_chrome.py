@@ -311,3 +311,13 @@ def _drag_strip_class():
 
     _DRAG_STRIP_CLASS = OcdkitTitlebarDragStrip
     return _DRAG_STRIP_CLASS
+
+
+def on_quit(callback) -> None:
+    """Call ``callback`` when the user quits the app (Command-Q). Cocoa then ends the
+    process: ``webview.start()`` does not return, and Python runs none of its exit code."""
+    if sys.platform != "darwin":
+        return
+    import AppKit
+    AppKit.NSNotificationCenter.defaultCenter().addObserverForName_object_queue_usingBlock_(
+        AppKit.NSApplicationWillTerminateNotification, None, None, lambda _note: callback())
