@@ -1,5 +1,9 @@
 """Tests for ocdkit.io.LiveFigure — the generic lazy live-figure handle."""
-from ocdkit.io import LiveFigure
+import pytest
+
+from ocdkit.io import LiveFigure, SvgFigure
+
+SVG = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 9 9"><rect width="5" height="5"/></svg>'
 
 
 class TestLiveFigure:
@@ -64,3 +68,59 @@ class TestLiveFigure:
         lf = LiveFigure(render=lambda **k: None, title="A", foo=1, bar=2)
         assert lf.meta == {"foo": 1, "bar": 2}
         assert "A" in repr(lf)
+
+
+class TestNotebookOutput:
+    """What a cell that ends with the handle shows."""
+
+    def _show(self, handle):
+        """The output bundle, built by IPython exactly as for a cell."""
+        formatters = pytest.importorskip("IPython.core.formatters")
+        return formatters.DisplayFormatter().format(handle)[0]
+
+    @pytest.mark.parametrize("interactive", [True, False])
+    def test_static_svg_figure(self, interactive):
+        lf = LiveFigure(render=lambda *, as_svg, out: SvgFigure(SVG, interactive=interactive))
+        assert "<rect" in self._show(lf)["text/html"]
+        assert "<rect" in lf._repr_html_()
+
+    @pytest.mark.parametrize("interactive", [True, False])
+    def test_live_view_is_an_svg_figure(self, interactive):
+        built = []
+
+        def display():
+            built.append(1)
+            return SvgFigure(SVG, interactive=interactive)
+
+        lf = LiveFigure(render=None, display=display)
+        assert "<rect" in self._show(lf)["text/html"]
+        assert built == [1]                 # one live view for each time it is shown
+        assert "<rect" in lf._repr_html_()
+
+    @pytest.mark.parametrize("metadata", [None, {"view": {"height": 5}}])
+    def test_live_view_is_a_widget(self, metadata):
+        """A widget has its own output type and no HTML."""
+        built = []
+
+        class Widget:
+            def __init__(self):
+                built.append(1)
+
+            def _repr_mimebundle_(self, include=None, exclude=None):
+                data = {"view": {"model_id": "a"}, "text/plain": "Widget()"}
+                return (data, metadata) if metadata else data
+
+        lf = LiveFigure(render=None, display=Widget, title="A")
+        shown = self._show(lf)
+        assert shown["view"] == {"model_id": "a"}
+        assert shown["text/plain"] == "Widget()"
+        assert built == [1]
+        if metadata:
+            assert lf._repr_mimebundle_()[1] == metadata
+
+    @pytest.mark.parametrize("display", [None, lambda: object()])
+    def test_text_is_escaped(self, display):
+        """With nothing to draw, the text that takes its place has to be readable, and never run."""
+        lf = LiveFigure(render=lambda *, as_svg, out: object(), display=display, title="<img src=x onerror=alert(1)>")
+        for html in (self._show(lf)["text/html"], lf._repr_html_()):
+            assert html.startswith("&lt;") and "<" not in html

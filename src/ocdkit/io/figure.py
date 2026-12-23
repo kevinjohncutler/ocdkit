@@ -115,16 +115,18 @@ class SvgFigure:
     """
 
     def __init__(self, payload, *, interactive: bool = True):
-        if isinstance(payload, Path):
-            text = payload.read_text()
-        elif isinstance(payload, bytes):
-            text = payload.decode("utf-8")
-        elif isinstance(payload, str):
-            if payload.lstrip().startswith("<"):
-                text = payload  # SVG/XML content
+        encoding = None  # for bytes: whatever the file itself says
+        if isinstance(payload, str):
+            text = payload.lstrip("\ufeff").lstrip()
+            if text.startswith("<"):
+                # lxml refuses text with an encoding declaration, which the
+                # files of Matplotlib, Inkscape, and Illustrator start with.
+                payload, encoding = text.encode("utf-8"), "utf-8"
             else:
-                text = Path(payload).read_text()  # treat as path
-        else:
+                payload = Path(payload)
+        if isinstance(payload, Path):
+            payload = payload.read_bytes()
+        if not isinstance(payload, bytes):
             raise TypeError(
                 f"SvgFigure expects str / bytes / Path (SVG payload); "
                 f"got {type(payload).__name__}.  For matplotlib figures, "
@@ -134,8 +136,8 @@ class SvgFigure:
         # (native-res linked tiles, big FOVs), exceeding libxml2's default
         # ~10 MB per-text-node limit. Without this, ET.fromstring raises
         # "Buffer size limit exceeded, try XML_PARSE_HUGE" on big figures.
-        _svg_parser = ET.XMLParser(huge_tree=True)
-        self._tree = ET.ElementTree(ET.fromstring(text, parser=_svg_parser))
+        _svg_parser = ET.XMLParser(huge_tree=True, encoding=encoding)
+        self._tree = ET.ElementTree(ET.fromstring(payload, parser=_svg_parser))
         # SVG is resolution-independent; this is the render-to-raster default.
         self._dpi = 96
         # When True (default), ``_repr_mimebundle_`` wraps the SVG in an
@@ -321,7 +323,7 @@ class SvgFigure:
         path = Path(path)
         format = (format or path.suffix.lstrip(".") or "svg").lower()
         if format == "svg":
-            path.write_text(self.to_string())
+            path.write_text(self.to_string(), encoding="utf-8")
             return
         if format not in ("png", "jpg", "jpeg"):
             raise ValueError(

@@ -9,9 +9,10 @@ supplies that knowledge as closures:
   ``as_svg=True, out=None`` to get an :class:`ocdkit.io.SvgFigure` for export
   (this is what :func:`ocdkit.io.pptx.figs_to_deck` consumes), or with
   ``out=<path>`` to write a file (``.pptx`` / ``.svg`` / ``.png``).
-* ``display()`` — the *interactive* materializer, returning an object with a
-  ``_repr_html_`` (e.g. the live tile-server grid). Optional; when omitted the
-  notebook repr falls back to a static SVG preview.
+* ``display()``: the *interactive* materializer, returning an object that shows
+  itself in a notebook through ``_repr_mimebundle_`` or ``_repr_html_`` (e.g. the
+  live tile-server grid). Optional; when omitted the notebook repr falls back to a
+  static SVG preview.
 
 It is lazy: constructing one is free, so many can be queued cheaply
 (``[scene.plot_key_slices(backend='live', hold=True) for scene in scenes]``)
@@ -20,6 +21,7 @@ don't double-render.
 """
 from __future__ import annotations
 
+from html import escape
 from typing import Any, Callable, Optional
 
 
@@ -56,17 +58,30 @@ class LiveFigure:
         return self._render(as_svg=as_svg, out=p)
 
     # ── notebook display ────────────────────────────────────────────────────
-    def _repr_html_(self):
+    def _repr_mimebundle_(self, include=None, exclude=None):
+        """The output of the live view, or of the static SVG when there is none."""
         if self._display is not None:
-            obj = self._display()
-            rh = getattr(obj, "_repr_html_", None)
-            if rh is not None:
-                return rh()
-            return repr(obj)
-        # no live display supplied → static SVG preview
-        svg = self.to_svg()
-        rh = getattr(svg, "_repr_html_", None)
-        return rh() if rh is not None else f"<LiveFigure {self.title or ''}>"
+            shown = self._display()
+            text = repr(shown)
+        else:
+            shown = self.to_svg()
+            text = f"<LiveFigure {self.title or ''}>"
+        bundle, metadata = {}, None
+        if hasattr(shown, "_repr_mimebundle_"):
+            bundle = shown._repr_mimebundle_(include=include, exclude=exclude) or {}
+            if isinstance(bundle, tuple):
+                bundle, metadata = bundle
+        html = bundle.get("text/html")
+        if not html and hasattr(shown, "_repr_html_"):
+            html = shown._repr_html_()
+        # An SVG is also valid HTML. Without any HTML here, IPython would go on to
+        # call _repr_html_, which builds a second live view.
+        bundle = {**bundle, "text/html": html or bundle.get("image/svg+xml") or escape(text)}
+        return (bundle, metadata) if metadata else bundle
+
+    def _repr_html_(self):
+        bundle = self._repr_mimebundle_()
+        return (bundle[0] if isinstance(bundle, tuple) else bundle)["text/html"]
 
     def __repr__(self) -> str:
         return f"LiveFigure(title={self.title!r})"
