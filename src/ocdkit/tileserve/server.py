@@ -27,6 +27,7 @@ from functools import cache, cached_property
 import numpy as np
 
 from ._layers import as_layer, plain_values
+from ._ports import listening_socket
 from ._pyramid import image_pyramid, pyramid_dims
 
 
@@ -733,40 +734,34 @@ def make_app():
     return app
 
 
-def _free_port() -> int:
-    import socket
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+def start_server():
+    """Serve the app on a daemon thread; return ``(server, thread, port)``.
 
-
-# Per-user stable ports (same origin across kernel restarts, same ports on every
-# machine sharing the uid); see _ports.
-from ._ports import stable_ports  # noqa: E402
-
-
-def _pick_port() -> int:
-    import socket
-    for port in stable_ports():
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            s.bind(("127.0.0.1", port))
-            s.close()
-            return port
-        except OSError:
-            s.close()
-            continue
-    return _free_port()
+    Returns when the server accepts requests: a cold first uvicorn import can take
+    seconds, and pages fetch immediately.
+    """
+    import time
+    import uvicorn
+    server = uvicorn.Server(uvicorn.Config(make_app(), log_level="warning"))
+    sock = listening_socket()
+    port = sock.getsockname()[1]
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True,
+                              name="ocdkit-tileserve")
+    thread.start()
+    deadline = time.time() + 20.0
+    while not server.started and time.time() < deadline:
+        if not thread.is_alive():
+            sock.close()
+            raise RuntimeError("the tile server stopped while starting")
+        time.sleep(0.01)
+    return server, thread, port
 
 
 def ensure_server() -> str:
     """Lazily start the server on a daemon thread; return its base URL.
 
-    Started once and reused for the life of the kernel. Blocks until the port
-    actually accepts connections (a cold first uvicorn import can take seconds,
-    and clients fetch immediately), so the first fetch never hits a dead socket.
+    Started once and reused for the life of the kernel, always on the same few ports
+    of this user (see :mod:`._ports`).
     """
     global _SERVER, _OOP_CLIENT
     with _SERVER_LOCK:
@@ -774,11 +769,10 @@ def ensure_server() -> str:
             return _SERVER["url"]
         if os.environ.get("OCDKIT_TILESERVE_OOP"):
             from . import _proc
-            _port = _pick_port()
             _exts = sorted({getattr(fn, "__module__", "") for fn in _EXTENSIONS} - {""})
             try:
-                _OOP_CLIENT = _proc.spawn(_port, _exts)
-                _url = _public_url(_port, _OOP_CLIENT.url)
+                _OOP_CLIENT = _proc.spawn(_exts)
+                _url = _public_url(_OOP_CLIENT.port, _OOP_CLIENT.url)
                 _SERVER = {"oop": _OOP_CLIENT, "url": _url, "local_url": _OOP_CLIENT.url}
                 _install_transport(_OOP_CLIENT.url)
                 return _url
@@ -789,9 +783,6 @@ def ensure_server() -> str:
                     "falling back to the in-process server", RuntimeWarning)
                 _OOP_CLIENT = None                   # population fns route in-process again
         import sys
-        import time
-        import socket
-        import uvicorn
 
         # The server runs in a daemon THREAD of this (usually a Jupyter kernel)
         # process, so it shares the GIL with the main thread. At the default 5 ms
@@ -813,26 +804,11 @@ def ensure_server() -> str:
         except Exception:
             pass
 
-        # Bind host: 127.0.0.1 (default, local-only) or 0.0.0.0 to also accept
-        # connections from OTHER machines — needed when the notebook is opened on a
-        # different host than the kernel (the iframe then targets the kernel host).
-        # Opt in via OCDKIT_TILESERVE_HOST=0.0.0.0 (no auth on this server, so only
-        # expose it on a trusted network).
-        host = os.environ.get("OCDKIT_TILESERVE_HOST", "127.0.0.1")
-        port = _pick_port()
-        config = uvicorn.Config(make_app(), host=host, port=port,
-                                log_level="warning")
-        server = uvicorn.Server(config)
-        thread = threading.Thread(target=server.run, daemon=True,
-                                  name="ocdkit-tileserve")
-        thread.start()
-        deadline = time.time() + 20.0
-        while time.time() < deadline:
-            try:
-                with socket.create_connection(("127.0.0.1", port), timeout=0.5):
-                    break
-            except OSError:
-                time.sleep(0.03)
+        # OCDKIT_TILESERVE_HOST=0.0.0.0 also accepts connections from OTHER machines —
+        # needed when the notebook is opened on a different host than the kernel (the
+        # iframe then targets the kernel host). There is no auth on this server, so only
+        # expose it on a trusted network.
+        server, thread, port = start_server()
         local_url = f"http://127.0.0.1:{port}"
         url = _public_url(port, local_url)
         _SERVER = {"thread": thread, "server": server, "url": url, "local_url": local_url}
@@ -884,10 +860,8 @@ def reset_server():
                 pass
             _OOP_CLIENT = None
         else:
-            try:
-                srv["server"].should_exit = True
-            except Exception:
-                pass
+            srv["server"].should_exit = True
+            srv["thread"].join(timeout=2)            # frees the port for the next server
     _OOP_KNOWN.clear()
     with _LOCK:
         _SOURCES.clear()
