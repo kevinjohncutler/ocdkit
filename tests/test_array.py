@@ -222,9 +222,9 @@ class TestNormalize99:
         r = normalize99(x.to(device), dim=dim)
         np.testing.assert_allclose(r.cpu().numpy(), normalize99(x.numpy(), dim=dim), atol=1e-4)
 
-    def test_refuses_integers(self):
-        with pytest.raises(RuntimeError, match="dtype"):
-            normalize99(torch.zeros(20, dtype=torch.int32))
+    def test_integers(self):
+        x = torch.arange(20, dtype=torch.int32)
+        np.testing.assert_allclose(normalize99(x).numpy(), normalize99(x.numpy()), atol=1e-6)
 
     def test_kwargs_ignored(self):
         """Extra kwargs (like omni=True) should not raise."""
@@ -670,7 +670,7 @@ class TestQnorm:
             density_quantile=0.5,
             density_cutoff=0.5,
         )
-        assert r.shape == (4, 4, 4)
+        assert r.shape == Y.shape
         assert imin <= imax
 
 
