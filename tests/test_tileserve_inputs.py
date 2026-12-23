@@ -215,3 +215,12 @@ def test_content_id_covers_everything_that_changes_the_tile(client):
     assert server.register_array(zeros.copy(), meta=same)[0] == sids[0]
     assert tile(client, sids[1], "scalar")[0].shape == (100, 40, 1)
     assert tile(client, sids[3], "scalar")[3] == 6 and tile(client, sids[4], "other")[3] == 5
+
+
+def test_changing_a_registered_array_does_not_change_its_tile(client):
+    array = np.zeros((H, W), np.float32)
+    first, label = server.register_array(array)
+    array += 1
+    assert tile(client, first, label)[0].max() == 0
+    again, _ = server.register_array(np.zeros((H, W), np.float32))
+    assert tile(client, again, label)[0].max() == 0

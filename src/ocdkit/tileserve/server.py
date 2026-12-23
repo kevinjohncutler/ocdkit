@@ -393,7 +393,8 @@ def register_array(arr: np.ndarray, *, meta: dict | None = None,
     h, w = (*a.shape, 1)[:2]
     src = TileSource(w, h, n_levels=n_levels)
     src.declare(label, single_level=single_level)
-    src.add_layer(label, a, meta)
+    # A copy: when the caller changes its array in place, the key no longer fits it.
+    src.add_layer(label, a.copy(), meta)
     src.evictable, src.content_key = True, key
     sid = _add_source(src)
     _make_room(sid)
