@@ -261,9 +261,10 @@ class SessionManager:
 
     def _store_load(self) -> dict:
         try:
-            return json.loads(_session_store_path().read_text(encoding="utf-8"))
+            data = json.loads(_session_store_path().read_text(encoding="utf-8"))
         except Exception:
             return {}
+        return data if isinstance(data, dict) else {}
 
     def _store_save(self, session_id: str, path: Optional[Path]) -> None:
         with self._store_lock:

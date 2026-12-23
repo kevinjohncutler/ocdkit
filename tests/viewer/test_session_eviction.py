@@ -95,3 +95,9 @@ def test_the_opened_images_are_kept_in_a_private_file(tmp_path, monkeypatch):
         assert stat.S_IMODE(file.stat().st_mode) == 0o600
         assert stat.S_IMODE(file.parent.stat().st_mode) == 0o700
     assert SessionManager().get_or_create(a.session_id).current_path == image  # after a restart
+
+    file.write_text("null", encoding="utf-8")   # damaged: it is written anew
+    mgr = SessionManager()
+    a = mgr.get_or_create(a.session_id)
+    mgr.set_image(a, image)
+    assert SessionManager().get_or_create(a.session_id).current_path == image
