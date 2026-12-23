@@ -442,7 +442,9 @@ class SessionManager:
         cells = np.unique(labels)
         result: dict[str, Any] = {"cells": int(cells.size - (cells[:1] == 0).sum())}
         mask = self._auto_mask_path(image)
-        if mask is None or mask.parent != image.parent:
+        # (OCDKIT_VIEWER_SAMPLE_MASKS can name the masks of another image)
+        if (mask is None or mask.parent != image.parent
+                or mask.stem.removeprefix(image.stem) not in _SIDECAR_SUFFIXES):
             mask = image.with_name(image.stem + "_masks" + image.suffix)
         dest = self._edited_mask_path(mask)
         reason = "This image has no folder on the server."

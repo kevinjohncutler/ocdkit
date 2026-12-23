@@ -99,6 +99,16 @@ def test_the_original_masks_stay_as_they_are(client, folder, mask):
     assert len(list(folder.iterdir())) == 3
 
 
+def test_the_masks_of_the_sample_are_not_those_of_its_neighbor(client, folder, monkeypatch):
+    sample, neighbor = _image(folder), _image(folder, "b.png")
+    tifffile.imwrite(folder / "a_masks.tif", _labels())
+    monkeypatch.setenv("OCDKIT_VIEWER_SAMPLE_MASKS", str(folder / "a_masks.tif"))
+    for image, top in ((sample, 7), (neighbor, 9)):
+        assert _save(client, _open(image), _labels(top)).json()["ok"]
+    assert np.array_equal(tifffile.imread(folder / "a_masks_edited.tif"), _labels(7))
+    assert np.array_equal(tifffile.imread(folder / "b_masks_edited.tif"), _labels(9))
+
+
 def test_an_edited_mask_of_another_program_still_loads(folder):
     path = _image(folder)
     imageio.imwrite(folder / "a_masks.png", _labels(9).astype(np.uint8))
