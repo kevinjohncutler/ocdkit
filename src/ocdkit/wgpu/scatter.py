@@ -25,6 +25,7 @@ from .core import (
     POINT_SHADER_HEADER,
     ShadeConfig,
     data_ranges,
+    dispatch_items,
     get_device,
     get_pipeline,
     prepare_points,
@@ -39,8 +40,11 @@ _POINT_SHADER = POINT_SHADER_HEADER + """
 @group(0) @binding(2) var<storage, read_write> bins: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn cs_main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let i = gid.x + gid.y * groups.x * 64u;
     if (i >= u.n_points) { return; }
     atomicAdd(&bins[pixel_index(i)], 1u);
 }
@@ -168,7 +172,7 @@ def _rasterize_to_buffer(
     p = encoder.begin_compute_pass()
     p.set_pipeline(pipe)
     p.set_bind_group(0, bg)
-    p.dispatch_workgroups((len(points) + 63) // 64)
+    dispatch_items(p, len(points), 64)
     p.end()
 
     # Spread (optional, add-pool).

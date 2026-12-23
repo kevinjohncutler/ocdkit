@@ -44,6 +44,7 @@ from .core import (
     _REDUCE_MAX_MIN_SHADER,
     _REDUCE_MAX_SHADER,
     _SCAN_SHADER,
+    dispatch_items,
     get_cmap_lut_buffer,
     get_device,
     get_pipeline,
@@ -59,8 +60,11 @@ _POINT_BY_SHADER = POINT_SHADER_HEADER + """
 @group(0) @binding(3) var<storage, read_write> bins: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn cs_main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let i = gid.x + gid.y * groups.x * 64u;
     if (i >= u.n_points) { return; }
     let cat = categories[i];
     if (cat >= u.n_categories) { return; }
@@ -176,8 +180,11 @@ _POINT_VAL_MAX_SHADER = POINT_SHADER_HEADER + """
 @group(0) @binding(3) var<storage, read_write> bins: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn cs_main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let i = gid.x + gid.y * groups.x * 64u;
     if (i >= u.n_points) { return; }
     let v = values[i];
     atomicMax(&bins[pixel_index(i)], bitcast<u32>(v));
@@ -191,8 +198,11 @@ _POINT_VAL_SUM_SHADER = POINT_SHADER_HEADER + """
 @group(0) @binding(4) var<storage, read_write> counts: array<atomic<u32>>;
 
 @compute @workgroup_size(64)
-fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let i = gid.x;
+fn cs_main(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
+) {
+    let i = gid.x + gid.y * groups.x * 64u;
     if (i >= u.n_points) { return; }
     let v = values[i];
     let idx = pixel_index(i);
@@ -280,13 +290,15 @@ var<workgroup> wg_max: atomic<u32>;
 fn cs_reduce(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
 ) {
+    let i = gid.x + gid.y * groups.x * 256u;
     if (lid.x == 0u) { atomicStore(&wg_max, 0u); }
     workgroupBarrier();
-    if (gid.x < u.n) {
-        let n_pts = counts[gid.x];
+    if (i < u.n) {
+        let n_pts = counts[i];
         if (n_pts > 0u) {
-            var v: f32 = bitcast<f32>(bins[gid.x]);
+            var v: f32 = bitcast<f32>(bins[i]);
             if (u.mode == 1u) { v = v / f32(n_pts); }
             // bitcast monotonic for non-negative floats
             atomicMax(&wg_max, bitcast<u32>(v));
@@ -314,16 +326,18 @@ var<workgroup> wg_min: atomic<u32>;
 fn cs_reduce_max_min(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
 ) {
+    let i = gid.x + gid.y * groups.x * 256u;
     if (lid.x == 0u) {
         atomicStore(&wg_max, 0u);
         atomicStore(&wg_min, 0xFFFFFFFFu);
     }
     workgroupBarrier();
-    if (gid.x < u.n) {
-        let n_pts = counts[gid.x];
+    if (i < u.n) {
+        let n_pts = counts[i];
         if (n_pts > 0u) {
-            var v: f32 = bitcast<f32>(bins[gid.x]);
+            var v: f32 = bitcast<f32>(bins[i]);
             if (u.mode == 1u) { v = v / f32(n_pts); }
             let bits = bitcast<u32>(v);
             atomicMax(&wg_max, bits);
@@ -472,7 +486,7 @@ def render_scatter_by(
     ])
     p = encoder.begin_compute_pass()
     p.set_pipeline(pipe); p.set_bind_group(0, bg)
-    p.dispatch_workgroups((len(points) + 63) // 64)
+    dispatch_items(p, len(points), 64)
     p.end()
 
     # Pass B: collapse K planes -> totals grid.
@@ -527,7 +541,7 @@ def render_scatter_by(
         ])
     p = encoder.begin_compute_pass()
     p.set_pipeline(pipe_r); p.set_bind_group(0, bg_r)
-    p.dispatch_workgroups((n_bins + 255) // 256)
+    dispatch_items(p, n_bins, 256)
     p.end()
 
     # Pass D (eq_hist only): histogram + scan on totals.
@@ -674,7 +688,7 @@ def render_scatter_value(
         ])
         p = encoder.begin_compute_pass()
         p.set_pipeline(pipe_c); p.set_bind_group(0, bg_c)
-        p.dispatch_workgroups((len(points) + 63) // 64)
+        dispatch_items(p, len(points), 64)
         p.end()
 
         bg = device.create_bind_group(layout=bgl, entries=[
@@ -684,7 +698,7 @@ def render_scatter_value(
         ])
         p = encoder.begin_compute_pass()
         p.set_pipeline(pipe); p.set_bind_group(0, bg)
-        p.dispatch_workgroups((len(points) + 63) // 64)
+        dispatch_items(p, len(points), 64)
         p.end()
         cmap_mode = 0  # bins is f32-as-u32, no divide
     else:  # sum or mean: same kernel; mean divides at shade time
@@ -697,7 +711,7 @@ def render_scatter_value(
         ])
         p = encoder.begin_compute_pass()
         p.set_pipeline(pipe); p.set_bind_group(0, bg)
-        p.dispatch_workgroups((len(points) + 63) // 64)
+        dispatch_items(p, len(points), 64)
         p.end()
         cmap_mode = 1 if op == "mean" else 0
 
@@ -736,7 +750,7 @@ def render_scatter_value(
         ])
     p = encoder.begin_compute_pass()
     p.set_pipeline(pipe_r); p.set_bind_group(0, bg_r)
-    p.dispatch_workgroups((n_bins + 255) // 256)
+    dispatch_items(p, n_bins, 256)
     p.end()
 
     # Colormap-apply.

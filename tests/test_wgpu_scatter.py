@@ -173,3 +173,50 @@ def test_custom_colormaps_keep_their_own_colors():
         image = render_scatter_gpu(x, y, plot_width=1, plot_height=1, transfer="linear",
                                    cmap_name=ListedColormap([color]))
         assert image[0, 0, :3].tolist() == [255 * c for c in color]
+
+
+# ---------------------------------------------------------------------------
+# More work than one dispatch dimension holds (65,535 groups)
+# ---------------------------------------------------------------------------
+
+def test_five_million_points():
+    x, y = np.random.default_rng(5).random((2, 5_000_000))
+    ranges = dict(x_range=(0, 1), y_range=(0, 1))
+    counts = rasterize_points(x, y, plot_width=200, plot_height=100, **ranges)
+    expected = _histogram(x, y, 200, 100, **ranges)
+    assert counts.sum() == 5_000_000
+    assert np.abs(counts - expected).max() <= 2
+
+    # A point past the first 65,535 groups must keep its own category and value.
+    x[-1] = y[-1] = 1.0
+    x[:-1] *= 0.5
+    last = np.zeros(len(x), dtype=int)
+    last[-1] = 1
+    by = render_scatter_by(x, y, last, color_key=["red", "blue"],
+                           plot_width=200, plot_height=100, **ranges)
+    assert by[-1, -1, :3].tolist() == [0, 0, 255]
+    assert by[:, :100, 2].max() == 0
+    for op in ("max", "sum", "mean"):
+        value = render_scatter_value(x, y, last, op=op, cmap_name="gray", vmin=0, vmax=1,
+                                     plot_width=200, plot_height=100, **ranges)
+        assert value[-1, -1].tolist() == [255] * 4, op
+        assert value[:, :100, 0].max() == 0, op
+
+
+@pytest.mark.parametrize("name", ["count", "by", "max", "mean"])
+def test_canvas_of_4096_by_4096(name):
+    # The densest pixel sits in the last row, which the reduction reaches only
+    # through the second dispatch dimension.
+    x = np.array([0.0, 1.0, 1.0, 1.0])
+    y = np.array([0.0, 1.0, 1.0, 1.0])
+    values = np.array([1.0, 3.0, 3.0, 3.0])
+    kwargs = dict(plot_width=4096, plot_height=4096, transfer="linear", vmin=0)
+    image = {
+        "count": lambda: render_scatter_gpu(x, y, cmap_name="gray", **kwargs),
+        "by": lambda: render_scatter_by(x, y, [0] * 4, color_key=["white"], **kwargs),
+        "max": lambda: render_scatter_value(x, y, values, op="max", cmap_name="gray", **kwargs),
+        "mean": lambda: render_scatter_value(x, y, values, op="mean", cmap_name="gray", **kwargs),
+    }[name]()
+    assert np.count_nonzero(image[..., 3]) == 2
+    assert image[-1, -1].tolist() == [255] * 4
+    assert image[0, 0, 3] == 85

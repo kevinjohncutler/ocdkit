@@ -13,6 +13,7 @@ implements its own rasterization (point splat vs line rasterize vs ...).
 
 Public surface
 --------------
+- :func:`dispatch_items`        workgroups for any number of items
 - :func:`data_ranges`           axis ranges from the finite points
 - :func:`prepare_points`        drop undrawable points, scale the rest to 0..1
 - :func:`upload_points`         points + uniforms for ``POINT_SHADER_HEADER``
@@ -78,6 +79,23 @@ def get_pipeline(shader_src: str, entry_point: str, bgl_entries: list):
     )
     _PIPELINE_CACHE[key] = (pipeline, bgl)
     return pipeline, bgl
+
+
+# WebGPU guarantees this many workgroups per dispatch dimension, not more.
+_MAX_GROUPS = 65535
+
+
+def dispatch_items(compute_pass, n_items: int, group_size: int) -> None:
+    """Dispatch enough workgroups for ``n_items`` items, in two dimensions if
+    one cannot hold them. The shader finds its item with::
+
+        gid.x + gid.y * num_workgroups.x * group_size
+
+    and must skip indices past the last item.
+    """
+    groups = -(-n_items // group_size)
+    rows = max(1, -(-groups // _MAX_GROUPS))
+    compute_pass.dispatch_workgroups(-(-groups // rows), rows)
 
 
 # ─────────────────────────── Colormap LUT cache ─────────────────────────────
@@ -205,10 +223,12 @@ var<workgroup> wg_max: atomic<u32>;
 fn cs_reduce(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
 ) {
+    let i = gid.x + gid.y * groups.x * 256u;
     if (lid.x == 0u) { atomicStore(&wg_max, 0u); }
     workgroupBarrier();
-    if (gid.x < u.n) { atomicMax(&wg_max, bins[gid.x]); }
+    if (i < u.n) { atomicMax(&wg_max, bins[i]); }
     workgroupBarrier();
     if (lid.x == 0u) { atomicMax(&max_out, atomicLoad(&wg_max)); }
 }
@@ -233,14 +253,16 @@ var<workgroup> wg_min: atomic<u32>;
 fn cs_reduce_max_min(
     @builtin(global_invocation_id) gid: vec3<u32>,
     @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(num_workgroups) groups: vec3<u32>,
 ) {
+    let i = gid.x + gid.y * groups.x * 256u;
     if (lid.x == 0u) {
         atomicStore(&wg_max, 0u);
         atomicStore(&wg_min, 0xFFFFFFFFu);
     }
     workgroupBarrier();
-    if (gid.x < u.n) {
-        let v = bins[gid.x];
+    if (i < u.n) {
+        let v = bins[i];
         atomicMax(&wg_max, v);
         if (v > 0u) { atomicMin(&wg_min, v); }
     }
@@ -474,7 +496,7 @@ def shade_count_buffer(
         ])
     p = encoder.begin_compute_pass()
     p.set_pipeline(pipe_r); p.set_bind_group(0, bg_r)
-    p.dispatch_workgroups((n_bins + 255) // 256)
+    dispatch_items(p, n_bins, 256)
     p.end()
 
     # Passes B + C (eq_hist only): histogram + Hillis-Steele scan.
