@@ -48,10 +48,11 @@ from imageio import v2 as imageio
 from .masks import color_new_cells
 from .sample_image import (
     _ensure_spatial_last,
-    _normalize_uint8,
     get_instance_color_table,
     get_preload_image_path,
     load_image_uint8,
+    normalize,
+    value_range,
 )
 
 logger = logging.getLogger("ocdkit.viewer")
@@ -70,17 +71,6 @@ SESSION_COOKIE_NAME = "OCDSESSION"
 
 # files that belong to an image (<stem><suffix>.ext), longest first
 _SIDECAR_SUFFIXES = ("_cp_masks_edited", "_masks_edited", "_cp_masks", "_masks", "_flows")
-
-
-def _to_u16(arr) -> tuple:
-    """``(uint16, (min, max))``: *arr* normalized to its own min..max over the
-    full 16-bit range (a constant image is all 0), and that range in its units."""
-    a = np.asarray(arr)
-    lo, hi = float(np.nanmin(a)), float(np.nanmax(a))
-    if not hi > lo:
-        return np.zeros(a.shape, np.uint16), (lo, hi)
-    u = (np.nan_to_num(a.astype(np.float64), nan=lo) - lo) * (65535.0 / (hi - lo))
-    return np.clip(np.rint(u), 0, 65535).astype(np.uint16), (lo, hi)
 
 
 def _absolute(path) -> Path:
@@ -154,8 +144,11 @@ def _encode_array(arr: np.ndarray, *, level: int = 1) -> dict[str, Any]:
 
 
 def _narrow_labels(arr: np.ndarray) -> np.ndarray:
-    """Downcast a label volume to the smallest uint that holds its max label."""
+    """Downcast labels to the smallest uint that holds the highest one. Negative labels
+    and NaN are background, which some programs write as -1."""
     arr = np.asarray(arr)
+    if arr.dtype.kind in "if" and arr.size and not arr.min() >= 0:
+        arr = np.where(arr > 0, arr, 0)
     m = int(arr.max()) if arr.size else 0
     dt = np.uint8 if m <= 0xFF else (np.uint16 if m <= 0xFFFF else np.uint32)
     return arr.astype(dt, copy=False)
@@ -482,14 +475,14 @@ class SessionManager:
         and ``(3, Y, X)`` channels-first stay 2-D images.
         """
         arr = np.asarray(imageio.imread(path))
+        ends = value_range(arr)          # of the whole stack
         if (arr.ndim == 3 and arr.shape[0] not in (1, 3, 4)
                 and arr.shape[-1] not in (1, 2, 3, 4)):
-            vol = _normalize_uint8(arr)  # global normalize across the whole stack
-            return vol, False, True, _to_u16(arr)
+            return normalize(arr, np.uint8, ends), False, True, (normalize(arr, np.uint16, ends), ends)
         arr = _ensure_spatial_last(arr)
         gray = arr[..., 0] if (arr.ndim == 3 and arr.shape[-1] == 1) else arr
-        source = _to_u16(gray) if gray.ndim == 2 else None
-        arr = _normalize_uint8(arr)
+        source = (normalize(gray, np.uint16, ends), ends) if gray.ndim == 2 else None
+        arr = normalize(arr, np.uint8, ends)
         is_rgb = arr.ndim == 3 and arr.shape[-1] >= 3
         return arr, is_rgb, False, (None if is_rgb else source)
 
@@ -607,7 +600,7 @@ class SessionManager:
             return None
         if arr.shape != tuple(state.current_image.shape[:2]):
             return None
-        return arr
+        return _narrow_labels(arr)
 
     def _maybe_auto_mask(self, state: SessionState) -> None:
         """Auto-attach a sidecar/env mask to a freshly loaded volume (best effort).
