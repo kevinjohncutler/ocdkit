@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import errno
 import gc
+import gzip
 import json
 import os
 import stat
@@ -82,6 +83,15 @@ def test_edits_come_back_after_a_restart(client, image):
     stored = client.get(f"/api/state/{config['savedState']['key']}")
     assert stored.content == b"edits"
     assert stored.headers["X-Revision"] == "1"
+
+
+def test_the_browser_is_told_about_compressed_edits(client, image):
+    key = open_image(client, image)["savedState"]["key"]
+    for revision, body in enumerate((gzip.compress(b"edits"), b"edits")):
+        put(client, key, body, base=revision)
+        stored = client.get(f"/api/state/{key}")
+        assert stored.content == b"edits"
+        assert stored.headers.get("Content-Encoding") == (None if body == b"edits" else "gzip")
 
 
 def test_edits_come_back_after_an_idle_hour(client, image):

@@ -31,6 +31,7 @@ INTERACTIONS_JS = WEB_DIR / "js" / "interactions.js"
 NCOLOR_JS = WEB_DIR / "js" / "ncolor.js"
 COLORMAP_JS = WEB_DIR / "js" / "colormap.js"
 UI_UTILS_JS = WEB_DIR / "js" / "ui-utils.js"
+WORKER_CALLS_JS = WEB_DIR / "js" / "worker-calls.js"
 STATE_PERSISTENCE_JS = WEB_DIR / "js" / "state-persistence.js"
 FILE_NAVIGATION_JS = WEB_DIR / "js" / "file-navigation.js"
 CONTROLS_JS = WEB_DIR / "js" / "controls.js"
@@ -83,6 +84,7 @@ JS_FILES = [
     HISTORY_JS,
     COLORMAP_JS,
     UI_UTILS_JS,
+    WORKER_CALLS_JS,
     STATE_PERSISTENCE_JS,
     FILE_NAVIGATION_JS,
     CONTROLS_JS,
@@ -115,6 +117,7 @@ JS_STATIC_PATHS = (
     "/static/js/history.js",
     "/static/js/colormap.js",
     "/static/js/ui-utils.js",
+    "/static/js/worker-calls.js",
     "/static/js/state-persistence.js",
     "/static/js/file-navigation.js",
     "/static/js/controls.js",

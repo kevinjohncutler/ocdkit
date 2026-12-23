@@ -10,7 +10,7 @@ import pytest
 
 from ocdkit.viewer.exceptions import APIError
 from ocdkit.viewer.session import SESSION_MANAGER
-from ocdkit.viewer.state_store import STATE_STORE
+from ocdkit.viewer.state_store import STATE_STORE, state_dir
 
 NOTICE = "[data-notice='unsaved-edits']"
 
@@ -55,11 +55,16 @@ def _reload(page, name):
     _wait_for_image(page, name)
 
 
+def _file(path):
+    """The saved edits of an image."""
+    return state_dir() / "edits" / STATE_STORE.key(str(path.resolve()))
+
+
 def _checksum(page):
-    """Of the labels on the page, and of the cell labels behind their colors."""
+    """Of the labels on the page, the cell labels behind their colors, and the outlines."""
     return page.evaluate("""async () => {
       const sums = [];
-      for (const labels of [maskValues, nColorInstanceMask || new Uint32Array(0)]) {
+      for (const labels of [maskValues, nColorInstanceMask || new Uint32Array(0), outlineState]) {
         const digest = await crypto.subtle.digest('SHA-256', labels);
         sums.push(new Uint8Array(digest).join());
       }
@@ -139,9 +144,58 @@ def test_five_strokes_on_a_large_image_survive_a_reload(page, tmp_path):
         _stroke(page, 50 * n - 100)
     painted, checksum = _painted(page), _checksum(page)
     _wait_until_saved(page)
+    assert _file(tmp_path / "a.png").stat().st_size < 1_000_000   # 33 MB of labels
     _reload(page, "a.png")
     assert _painted(page) == painted > 0
     assert _checksum(page) == checksum
+
+
+def test_a_zoom_step_is_kept_without_saving_the_labels_again(page, tmp_path):
+    _images(tmp_path, 600, names=("a",))
+    _open(page, tmp_path / "a.png")
+    _stroke(page)
+    _wait_until_saved(page)
+    saved_at = _file(tmp_path / "a.png").stat().st_mtime_ns
+    asked = []
+    page.on("dialog", lambda dialog: (asked.append(dialog.type), dialog.accept()))
+    page.mouse.wheel(0, -240)
+    scale = page.evaluate("() => viewState.scale")
+    _reload(page, "a.png")   # at once
+    assert page.evaluate("() => viewState.scale") == scale
+    assert _file(tmp_path / "a.png").stat().st_mtime_ns == saved_at
+    assert asked == []
+
+
+def test_the_graph_of_a_model_is_kept_while_it_belongs_to_the_labels(page, tmp_path):
+    _images(tmp_path, 64, names=("a",))
+    _open(page, tmp_path / "a.png")
+    page.evaluate("""() => {
+      setSegMode('affinity', { silent: true });
+      const labels = new Uint32Array(64 * 64).fill(1);
+      const steps = affinitySteps.map((step) => step.slice());
+      const cut = new Uint8Array(steps.length * labels.length);   // no two pixels belong together
+      cut[0] = 1;
+      const encode = (array) => ViewerState.base64FromUint8(new Uint8Array(array.buffer));
+      nColorActive = false;
+      pushHistory(null, maskValues.slice(), labels);
+      applySegmentationMask({ mask: encode(labels), affinityGraph: { width: 64, height: 64, steps, encoded: encode(cut) } });
+    }""")
+    links = "() => affinityGraphInfo.values.reduce((a, b) => a + b, 0)"
+    assert page.evaluate(links) == 1
+    page.evaluate("() => { maskValues[0] = maskValues[1] = 2; updateAffinityGraphForIndices([0, 1]); }")
+    edited = page.evaluate(links)
+    assert 1 < edited < 100
+    _wait_until_saved(page)
+    checksum = _checksum(page)
+    _reload(page, "a.png")
+    assert page.evaluate(links) == edited
+    assert _checksum(page) == checksum
+
+    page.evaluate("() => { pushHistory(null, new Uint32Array(64 * 64), maskValues.slice()); undo(); }")
+    assert _painted(page) == page.evaluate(links) == 0
+    _wait_until_saved(page)
+    _reload(page, "a.png")
+    assert page.evaluate(links) == 0
 
 
 def test_a_stroke_survives_a_restart_of_the_server(page, tmp_path):

@@ -37,6 +37,7 @@ const svgCursorUrl = ViewerUI.svgCursorUrl;
 const buildDotCursorCss = ViewerUI.buildDotCursorCss;
 const stateDebugLog = ViewerState.stateDebugLog;
 const scheduleStateSave = ViewerState.scheduleStateSave;
+const scheduleSettingsSave = ViewerState.scheduleSettingsSave;
 const saveViewerState = ViewerState.saveViewerState;
 const requestImageChange = ViewerFileNav.requestImageChange;
 const selectImageFolder = ViewerFileNav.selectImageFolder;
@@ -62,11 +63,6 @@ const refreshDropdown = ViewerUI.refreshDropdown;
 const LABEL_COLORMAPS = ViewerColormap.LABEL_COLORMAPS;
 const setPanelCollapsed = ViewerUI.setPanelCollapsed;
 const decodeBase64ToUint8 = ViewerState.decodeBase64ToUint8;
-const base64FromUint32 = ViewerState.base64FromUint32;
-const uint32FromBase64 = ViewerState.uint32FromBase64;
-const base64FromUint8Array = ViewerState.base64FromUint8Array;
-const encodeHistoryField = ViewerState.encodeHistoryField;
-const decodeHistoryField = ViewerState.decodeHistoryField;
 const normalizeAngle = ViewerUI.normalizeAngle;
 const suppressDoubleTapZoom = ViewerUI.suppressDoubleTapZoom;
 const flashButton = ViewerUI.flashButton;
@@ -93,7 +89,7 @@ let directoryIndex = typeof CONFIG.directoryIndex === 'number' ? CONFIG.director
 let directoryPath = CONFIG.directoryPath || null;
 let savedState = CONFIG.savedState || null;  // where the labels of the image are saved
 let hasSidecarMask = Boolean(CONFIG.hasSidecarMask);
-let savedViewerState = ViewerState.loadLocalViewerState(localStateKey);
+const savedViewerState = ViewerState.loadLocalViewerState(localStateKey);
 let hasPendingSavedNiter = false;
 let pendingSavedNiter = null;
 let hasPrevImage = Boolean(CONFIG.hasPrev);
@@ -2157,7 +2153,9 @@ let showAffinityGraph = true;
 let affinityGraphInfo = null;
 let affinityGraphNeedsLocalRebuild = false;
 let affinityGraphSource = 'none';
-let savedAffinityGraphPayload = null;
+// The graph { width, height, steps, values } that came with the labels, from a model or a
+// save, and the edits made to it. Null if the graph only follows from the labels.
+let modelAffinityGraph = null;
 let affinitySteps = DEFAULT_AFFINITY_STEPS.map((step) => step.slice());
 refreshOppositeStepMapping();
 let shuttingDown = false;
@@ -2661,7 +2659,8 @@ if (typeof ViewerHistory.init === 'function') {
 ViewerState.init({
   debugStateSave: DEBUG_STATE_SAVE,
   log: typeof log === 'function' ? log : null,
-  collectState: function () { return { settings: collectSettings(), labels: collectLabels() }; },
+  collectLabels,
+  collectSettings,
   reopenImage: function () {
     if (currentImagePath) ViewerFileNav.openImageByPath(currentImagePath);
     else window.location.reload();
@@ -3564,7 +3563,7 @@ function applyCurrentLabel(nextLabel, { scheduleSave = true } = {}) {
   if (refreshSequentialLabels()) draw();
   updateMaskLabel();
   if (scheduleSave) {
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -3720,7 +3719,7 @@ function setBrushDiameter(nextDiameter, fromUser = false) {
   log('brush size set to ' + brushDiameter);
   if (fromUser) {
     selectToolMode('draw');
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
   refreshSlider('brushSizeSlider');
   drawBrushPreview(getHoverPoint());
@@ -3761,7 +3760,7 @@ function setMaskOpacity(value, { silent = false } = {}) {
       redrawMaskCanvas();
     }
     scheduleDraw();
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -3795,7 +3794,7 @@ function setMaskThreshold(value, { silent = false } = {}) {
   syncMaskThresholdControls();
   if (!silent) {
     scheduleMaskRebuild({ interactive: true });
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -3831,7 +3830,7 @@ function setNiter(value, { silent = false } = {}) {
     syncNiterControls();
     if (!silent) {
       scheduleMaskRebuild({ interactive: true });
-      scheduleStateSave();
+      scheduleSettingsSave();
     }
     return;
   }
@@ -3841,7 +3840,7 @@ function setNiter(value, { silent = false } = {}) {
     syncNiterControls();
     if (!silent) {
       scheduleMaskRebuild({ interactive: true });
-      scheduleStateSave();
+      scheduleSettingsSave();
     }
     return;
   }
@@ -3859,7 +3858,7 @@ function setNiter(value, { silent = false } = {}) {
   syncNiterControls();
   if (!silent) {
     scheduleMaskRebuild({ interactive: true });
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -3890,7 +3889,7 @@ function setFlowThreshold(value, { silent = false } = {}) {
   syncFlowThresholdControls();
   if (!silent) {
     scheduleMaskRebuild({ interactive: true });
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -3905,7 +3904,7 @@ function setClusterEnabled(value, { silent = false } = {}) {
   }
   if (!silent) {
     scheduleMaskRebuild();
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -3928,7 +3927,7 @@ function setAffinitySegEnabled(value, { silent = false } = {}) {
   updateVectorOverlayVisibility();
   if (!silent) {
     scheduleMaskRebuild();
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -3953,7 +3952,7 @@ function setImageVisible(value, { silent = false } = {}) {
   }
   if (!silent) {
     draw();
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -4224,7 +4223,7 @@ function setSegMode(nextMode, { silent = false } = {}) {
   }
   if (!silent) {
     scheduleMaskRebuild();
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -4287,7 +4286,7 @@ function setMaskDisplayMode(nextMode, { silent = false } = {}) {
   }
   draw();
   if (!silent) {
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 window.__viewerDebugOutline = function () {
@@ -4383,7 +4382,7 @@ function redrawMaskCanvas() {
 function serializeHistoryState() {
   if (typeof ViewerHistory.serialize === 'function') {
     try {
-      return ViewerHistory.serialize(encodeHistoryField);
+      return ViewerHistory.serialize();
     } catch (err) {
       console.warn('serializeHistoryState failed', err);
     }
@@ -4394,7 +4393,7 @@ function serializeHistoryState() {
 function restoreHistoryState(serialized) {
   if (typeof ViewerHistory.restore === 'function') {
     try {
-      ViewerHistory.restore(serialized || {}, decodeHistoryField);
+      ViewerHistory.restore(serialized || {});
       updateHistoryButtons();
       return;
     } catch (err) {
@@ -4407,29 +4406,20 @@ function restoreHistoryState(serialized) {
   updateHistoryButtons();
 }
 
-// What is drawn on the image, and the steps to undo it. Saved on the server.
+// What is drawn on the image, and the steps to undo it. Saved on the server. What follows
+// from it, such as the outlines, is computed again (see the end of restoreViewerState).
 function collectLabels() {
   const historyState = serializeHistoryState();
   return {
     width: imgWidth,
     height: imgHeight,
-    mask: base64FromUint32(maskValues),
+    mask: maskValues,
     maskHasNonZero: Boolean(maskHasNonZero),
-    outline: base64FromUint8Array(outlineState),
     undoStack: historyState.undo,
     redoStack: historyState.redo,
-    affinityGraph: (savedAffinityGraphPayload && savedAffinityGraphPayload.encoded)
-      ? savedAffinityGraphPayload
-      : ((affinityGraphSource !== 'none' && affinityGraphInfo && affinityGraphInfo.values && affinityGraphInfo.values.length)
-        ? {
-          width: affinityGraphInfo.width,
-          height: affinityGraphInfo.height,
-          steps: affinitySteps.map((p) => [p[0] | 0, p[1] | 0]),
-          encoded: base64FromUint8(affinityGraphInfo.values),
-        }
-        : null),
+    affinityGraph: modelAffinityGraph,
     nColorActive,
-    nColorInstanceMask: nColorInstanceMask ? base64FromUint32(nColorInstanceMask) : null,
+    nColorInstanceMask,
     currentMaxLabel,
     pointsPayload: pointsOverlayData || null,
   };
@@ -4499,10 +4489,8 @@ function restoreViewerState(saved) {
   if (!saved || typeof saved !== 'object') {
     return;
   }
-  const expectedLength = maskValues.length;
   if (saved.mask) {
-    const restoredMask = uint32FromBase64(saved.mask, expectedLength);
-    maskValues.set(restoredMask.subarray(0, expectedLength));
+    maskValues.set(saved.mask);
     maskHasNonZero = Boolean(saved.maskHasNonZero);
     // Update max label for dynamic palette sizing
     updateMaxLabelFromMask();
@@ -4516,16 +4504,6 @@ function restoreViewerState(saved) {
     } catch (err) {
       console.warn('debug grid reapply after restore failed', err);
     }
-  }
-  if (saved.outline) {
-    const outlineBytes = decodeBase64ToUint8(saved.outline);
-    if (outlineBytes.length === outlineState.length) {
-      outlineState.set(outlineBytes);
-    } else {
-      outlineState.fill(0);
-    }
-  } else {
-    outlineState.fill(0);
   }
   restoreHistoryState({ undo: saved.undoStack, redo: saved.redoStack });
   if (typeof saved.currentLabel === 'number') {
@@ -4620,8 +4598,8 @@ function restoreViewerState(saved) {
     showPointsOverlay = saved.showPointsOverlay;
     if (pointsOverlayToggle) pointsOverlayToggle.checked = showPointsOverlay;
   }
-  if (saved.affinityGraph && saved.affinityGraph.encoded) {
-    savedAffinityGraphPayload = saved.affinityGraph;
+  if (saved.affinityGraph) {
+    modelAffinityGraph = saved.affinityGraph;
   }
   if (typeof saved.showVectorOverlay === 'boolean') {
     vectorOverlayPreferred = saved.showVectorOverlay;
@@ -4657,10 +4635,7 @@ function restoreViewerState(saved) {
     nColorValues = null;
   }
   if (saved.nColorInstanceMask) {
-    const restored = uint32FromBase64(saved.nColorInstanceMask, expectedLength);
-    if (restored.length === expectedLength) {
-      nColorInstanceMask = new Uint32Array(restored);
-    }
+    nColorInstanceMask = saved.nColorInstanceMask;
   }
   if (Number.isFinite(saved.nColorHueOffset)) {
     nColorHueOffset = saved.nColorHueOffset;
@@ -4766,8 +4741,8 @@ function restoreViewerState(saved) {
   updateToolButtons();
   markAffinityGeometryDirty();
   // Apply saved affinity graph if not already applied (e.g., when not in affinity seg mode)
-  if (savedAffinityGraphPayload && savedAffinityGraphPayload.encoded && affinityGraphSource === 'none') {
-    applyAffinityGraphPayload(savedAffinityGraphPayload);
+  if (modelAffinityGraph && affinityGraphSource === 'none') {
+    applyAffinityGraphPayload(modelAffinityGraph);
     affinityGraphSource = 'remote';
   }
   if (affinityGraphSource === 'remote' && affinityGraphInfo && affinityGraphInfo.values) {
@@ -6378,7 +6353,7 @@ function clearAffinityGraphData() {
   affinityGraphInfo = null;
   affinityGraphNeedsLocalRebuild = true;
   affinityGraphSource = 'none';
-  savedAffinityGraphPayload = null;
+  modelAffinityGraph = null;
   affinitySteps = DEFAULT_AFFINITY_STEPS.map((step) => step.slice());
   refreshOppositeStepMapping();
   clearOutline();
@@ -6473,10 +6448,10 @@ function scheduleAffinityRebuildIfStale(reason) {
 }
 
 function maybeApplySavedAffinityGraph() {
-  if (!affinitySegEnabled || !savedAffinityGraphPayload || !savedAffinityGraphPayload.encoded) {
+  if (!affinitySegEnabled || !modelAffinityGraph) {
     return false;
   }
-  applyAffinityGraphPayload(savedAffinityGraphPayload);
+  applyAffinityGraphPayload(modelAffinityGraph);
   affinityGraphSource = 'remote';
   affinityGraphNeedsLocalRebuild = false;
   return true;
@@ -6485,7 +6460,7 @@ function maybeApplySavedAffinityGraph() {
 function applyAffinityGraphPayload(payload) {
   resetAffinityUpdateQueue();
   // If the backend did not provide an affinity graph, fall back to local
-  if (!payload || !payload.encoded || !payload.steps || !payload.steps.length) {
+  if (!payload || !payload.values || !payload.steps || !payload.steps.length) {
     if (affinityGraphInfo && affinityGraphInfo.values) {
       // Keep existing remote graph; just ensure overlays are rebuilt.
       if (showAffinityGraph) {
@@ -6530,7 +6505,7 @@ function applyAffinityGraphPayload(payload) {
       webglOverlay.needsGeometryRebuild = true;
     }
   }
-  const values = decodeBase64ToUint8(payload.encoded);
+  const { values } = payload;
   const planeStride = width * height;
   const expectedLength = affinitySteps.length * planeStride;
   if (values.length !== expectedLength) {
@@ -6559,6 +6534,7 @@ function applyAffinityGraphPayload(payload) {
 
 function rebuildLocalAffinityGraph() {
   resetAffinityUpdateQueue();
+  modelAffinityGraph = null;
   refreshOppositeStepMapping();
   // Use maskValues directly - this is the current editing state
   const sourceMask = maskValues;
@@ -7035,8 +7011,6 @@ function updateAffinityGraphForIndices(indices) {
       redrawMaskCanvas();
     }
   }
-  // Force affinity graph persistence to use the latest edited graph (always clear saved payload on edit)
-  savedAffinityGraphPayload = null;
   scheduleStateSave();
   if (showAffinityGraph && (!webglOverlay || !webglOverlay.enabled || !LIVE_AFFINITY_OVERLAY_UPDATES)) {
     markAffinityGeometryDirty();
@@ -7125,7 +7099,7 @@ function rotateView(deltaRadians) {
   draw();
   drawBrushPreview(getHoverPoint());
   viewStateDirty = true;
-  scheduleStateSave();
+  scheduleSettingsSave();
 }
 
 function scheduleDraw(options = {}) {
@@ -7336,8 +7310,8 @@ async function showNColorGroups() {
   maskHasNonZero = found.n > 0;
   nColorValues = null;
   nColorActive = true;
-  if (savedAffinityGraphPayload && savedAffinityGraphPayload.encoded) {
-    applyAffinityGraphPayload(savedAffinityGraphPayload);
+  if (modelAffinityGraph) {
+    applyAffinityGraphPayload(modelAffinityGraph);
   }
   clearColorCaches();
   markPaletteDirty();
@@ -7366,18 +7340,9 @@ async function relabelFromAffinity() {
     // View, not deep copy (issue #6).
     const bytes = new Uint8Array(sourceMask.buffer, sourceMask.byteOffset, sourceMask.byteLength);
     const b64 = base64FromUint8(bytes);
-    // Attach current affinity graph (required); prefer remote graph when available
+    // Attach current affinity graph (required)
     let graphPayload = null;
-    if (affinityGraphSource === 'remote' && affinityGraphInfo && affinityGraphInfo.values) {
-      graphPayload = {
-        width: affinityGraphInfo.width,
-        height: affinityGraphInfo.height,
-        steps: affinitySteps.map((p) => [p[0] | 0, p[1] | 0]),
-        encoded: base64FromUint8(affinityGraphInfo.values),
-      };
-    } else if (savedAffinityGraphPayload && savedAffinityGraphPayload.encoded) {
-      graphPayload = savedAffinityGraphPayload;
-    } else if (affinityGraphInfo && affinityGraphInfo.values && affinityGraphInfo.stepCount) {
+    if (affinityGraphInfo && affinityGraphInfo.values && affinityGraphInfo.stepCount) {
       graphPayload = {
         width: affinityGraphInfo.width,
         height: affinityGraphInfo.height,
@@ -7498,7 +7463,7 @@ function setViewOrientation(rotation, transposed) {
   draw();
   drawBrushPreview(getHoverPoint());
   viewStateDirty = true;
-  scheduleStateSave();
+  scheduleSettingsSave();
 }
 // Transpose: swap the image's x and y (a mirror across its diagonal), keeping the
 // current rotation on screen.
@@ -7682,7 +7647,7 @@ function resetView() {
   updateHoverInfo(getHoverPoint() || null);
   renderHoverPreview();
   viewStateDirty = true;
-  scheduleStateSave();
+  scheduleSettingsSave();
 }
 
 function clampGammaValue(value) {
@@ -8258,7 +8223,7 @@ function setImageInvert(on, { save = true } = {}) {
     try { window.__viewerOnInvert(imageInverted); } catch (e) {}
   }
   if (originalImageData) applyImageAdjustments();
-  if (save) scheduleStateSave();
+  if (save) scheduleSettingsSave();
 }
 window.__viewerGetInvert = () => imageInverted;
 window.__viewerGetMaskOpacity = () => maskOpacity;   // (the 3D view's label opacity)
@@ -9068,7 +9033,7 @@ function setNColorPaletteColors(colors, { render = true, schedule = true } = {})
     draw();
   }
   if (schedule) {
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }
 
@@ -9270,7 +9235,7 @@ function toggleVolumeColorMode() {
     updateColorModeLabel();
     updateNColorPanel();
     draw();
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 
@@ -9333,8 +9298,8 @@ function toggleColorMode() {
     // No saved mask - fall back to relabeling from affinity (legacy behavior)
     log('[ncolor] OFF: no saved instance mask, falling back to relabelFromAffinity');
     if (!affinityGraphInfo || !affinityGraphInfo.values) {
-      if (savedAffinityGraphPayload && savedAffinityGraphPayload.encoded) {
-        applyAffinityGraphPayload(savedAffinityGraphPayload);
+      if (modelAffinityGraph) {
+        applyAffinityGraphPayload(modelAffinityGraph);
       } else {
         rebuildLocalAffinityGraph();
       }
@@ -10063,17 +10028,17 @@ function applySegmentationMask(payload, options = {}) {
     });
   }
   if (hasRemoteAffinity) {
-    savedAffinityGraphPayload = payload.affinityGraph;
-    applyAffinityGraphPayload(payload.affinityGraph);
+    const { width, height, steps, encoded } = payload.affinityGraph;
+    modelAffinityGraph = { width, height, steps, values: decodeBase64ToUint8(encoded) };
+    applyAffinityGraphPayload(modelAffinityGraph);
     if (affinityGraphSource === 'remote' && affinityGraphInfo && affinityGraphInfo.values) {
       affinityGraphNeedsLocalRebuild = false;
     }
   } else if (!affinitySegEnabled) {
-    savedAffinityGraphPayload = null;
     affinityGraphSource = 'local';
     affinityGraphNeedsLocalRebuild = true;
     rebuildLocalAffinityGraph();
-  } else if (!savedAffinityGraphPayload && (!affinityGraphInfo || !affinityGraphInfo.values)) {
+  } else if (!modelAffinityGraph && (!affinityGraphInfo || !affinityGraphInfo.values)) {
     // Cold-start fallback: do not build local graph in affinity mode.
     if (!affinitySegEnabled) {
       affinityGraphSource = 'local';
@@ -10261,7 +10226,7 @@ canvas.addEventListener('wheel', (evt) => {
     autoFitPending = false;
     viewStateRestored = false;
     scheduleDraw();
-    scheduleStateSave();
+    scheduleSettingsSave();
   }
 }, { passive: false });
 
@@ -10404,11 +10369,11 @@ canvas.addEventListener('pointerdown', (evt) => {
     }
     if (mode === 'picker') {
       if (showPointsOverlay && pointsOverlayInfo && togglePointSelectionAt(world)) {
-        scheduleStateSave();
+        scheduleSettingsSave();
         return;
       }
       pickColor(world);
-      scheduleStateSave();
+      scheduleSettingsSave();
       return;
     }
     if (mode === 'erase') {
@@ -10448,7 +10413,7 @@ canvas.addEventListener('pointerdown', (evt) => {
     }
     if (tool === 'picker') {
       if (showPointsOverlay && pointsOverlayInfo && togglePointSelectionAt(world)) {
-        scheduleStateSave();
+        scheduleSettingsSave();
         return;
       }
       pickColor(world);
@@ -10675,7 +10640,7 @@ function stopInteraction(evt) {
   clearInteractionPending();
   // Save state after pan/zoom gesture completes
   if ((wasPanning || viewStateDirty) && !wasPainting) {
-    scheduleStateSave();
+    scheduleSettingsSave();
     viewStateDirty = false;
   }
   if (evt && evt.type === 'pointerleave') {
@@ -10964,7 +10929,7 @@ window.addEventListener('keydown', (evt) => {
       const mode = TOOL_MODE_ORDER[idx];
       if (mode) {
         selectToolMode(mode);
-        scheduleStateSave();
+        scheduleSettingsSave();
       }
       evt.preventDefault();
       return;
@@ -11014,19 +10979,19 @@ window.addEventListener('keydown', (evt) => {
   if (!modifier && !evt.altKey) {
     if (key === 'b') {
       selectToolMode('draw');
-      scheduleStateSave();
+      scheduleSettingsSave();
       evt.preventDefault();
       return;
     }
     if (key === 'g') {
       selectToolMode('fill');
-      scheduleStateSave();
+      scheduleSettingsSave();
       evt.preventDefault();
       return;
     }
     if (key === 'i') {
       selectToolMode('picker');
-      scheduleStateSave();
+      scheduleSettingsSave();
       evt.preventDefault();
       return;
     }
@@ -11071,7 +11036,7 @@ window.addEventListener('keydown', (evt) => {
     }
     draw();
     evt.preventDefault();
-    scheduleStateSave();
+    scheduleSettingsSave();
     return;
   }
   if (!modifier && !evt.altKey && key === 'n') {
@@ -11087,7 +11052,7 @@ window.addEventListener('keydown', (evt) => {
       // Digits set the current paint value directly (group ID in N-color mode, instance label otherwise)
       currentLabel = next;
       updateMaskLabel();
-      scheduleStateSave();
+      scheduleSettingsSave();
     }
     evt.preventDefault();
   }
@@ -11105,6 +11070,7 @@ window.addEventListener('keyup', (evt) => {
 
 // The page cannot wait for a save while it is closed, so the browser asks first.
 window.addEventListener('beforeunload', (evt) => {
+  ViewerState.flushSettings();
   if (!ViewerState.isStateDirty()) return;
   saveViewerState().catch(() => {});
   evt.preventDefault();
@@ -11140,7 +11106,6 @@ function initialize() {
     const raw = await rawPromise;
     const saved = await opening.saved;
     if (!opening.isCurrent()) return;
-    savedViewerState = saved;
     setSourceRaw(raw);
     hdrSetImage();                                  // HDR image layer
     computeHistogram();
@@ -11150,7 +11115,7 @@ function initialize() {
     // menu re-clips every new image instead; moving the clip slider re-clips now.
     if (pendingPerFileSettings) {
       pendingPerFileSettings = false;
-      setImageInvert(Boolean(savedViewerState && savedViewerState.imageInvert), { save: false });
+      setImageInvert(Boolean(saved && saved.imageInvert), { save: false });
     }
     if (!windowInitialized || histPrefs.autoScale) {
       if (!windowInitialized) currentGamma = DEFAULT_GAMMA;
@@ -11163,9 +11128,9 @@ function initialize() {
     updateHistogramUI();
     applyImageAdjustments();
     let restored = false;
-    if (savedViewerState) {
+    if (saved) {
       try {
-        restoreViewerState(savedViewerState);
+        restoreViewerState(saved);
         restored = true;
       } catch (err) {
         console.warn('Failed to restore viewer state', err);
@@ -11428,7 +11393,7 @@ if (toolStopButtons.length) {
     btn.addEventListener('click', () => {
       const mode = btn.getAttribute('data-mode') || 'draw';
       selectToolMode(mode);
-      scheduleStateSave();
+      scheduleSettingsSave();
       if (viewer && typeof viewer.focus === 'function') {
         try {
           viewer.focus({ preventScroll: true });
@@ -11537,7 +11502,7 @@ if (clusterToggle) {
     setClusterEnabled(evt.target.checked);
     segMode = clusterEnabled ? (affinitySegEnabled ? 'none' : 'cluster') : (affinitySegEnabled ? 'affinity' : 'none');
     updateSegModeControls();
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 if (affinityToggle) {
@@ -11545,7 +11510,7 @@ if (affinityToggle) {
     setAffinitySegEnabled(evt.target.checked);
     segMode = clusterEnabled ? (affinitySegEnabled ? 'none' : 'cluster') : (affinitySegEnabled ? 'affinity' : 'none');
     updateSegModeControls();
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 // Overlay toggles live in the dynamic plugin panel, so the elements don't
@@ -11574,7 +11539,7 @@ if (sidebarEl) {
           updateOverlayVisibility();
         }
         scheduleDraw();
-        scheduleStateSave();
+        scheduleSettingsSave();
         break;
       }
       case 'flowOverlayToggle': {
@@ -11585,7 +11550,7 @@ if (sidebarEl) {
         }
         showFlowOverlay = t.checked;
         draw();
-        scheduleStateSave();
+        scheduleSettingsSave();
         break;
       }
       case 'distanceOverlayToggle': {
@@ -11596,7 +11561,7 @@ if (sidebarEl) {
         }
         showDistanceOverlay = t.checked;
         draw();
-        scheduleStateSave();
+        scheduleSettingsSave();
         break;
       }
       case 'pointsOverlayToggle': {
@@ -11609,7 +11574,7 @@ if (sidebarEl) {
         showPointsOverlay = t.checked;
         updateOverlayVisibility();
         draw();
-        scheduleStateSave();
+        scheduleSettingsSave();
         break;
       }
       case 'vectorOverlayToggle': {
@@ -11622,7 +11587,7 @@ if (sidebarEl) {
         showVectorOverlay = vectorOverlayPreferred;
         updateVectorOverlayVisibility();
         draw();
-        scheduleStateSave();
+        scheduleSettingsSave();
         break;
       }
       default: break;
@@ -11653,7 +11618,7 @@ if (maskVisibilityToggle) {
     }
     setSegMode(segMode, { silent: true });
     draw();
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 
@@ -11838,7 +11803,7 @@ function initCmapSelect() {
       redrawMaskCanvas();
     }
     draw();
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 
@@ -11934,7 +11899,7 @@ function initImageCmapSelect() {
     syncHdrImageLayer();   // HDR image layer: colormap + activation gate
     updateImageCmapPanelUI();
     draw();
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 
@@ -12014,7 +11979,7 @@ if (segmentationModelSelect) {
     }
     segmentationModel = value || DEFAULT_SEGMENTATION_MODEL;
     customSegmentationModelPath = null;
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 
@@ -12047,7 +12012,7 @@ if (segmentationModelFile) {
     if (segmentationModelSelect) {
       segmentationModelSelect.value = value;
     }
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 
@@ -12058,7 +12023,7 @@ if (autoNColorToggle) {
       toggleColorMode();
     } else {
       autoNColorToggle.checked = nColorActive;
-      scheduleStateSave();
+      scheduleSettingsSave();
     }
   });
 }
@@ -12111,7 +12076,7 @@ if (cmapHueOffsetSlider) {
     // sliders) stays stuck at whatever the label was BEFORE the hue shift.
     updateLabelControls();
     draw();
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 if (labelShuffleToggle) {
@@ -12138,7 +12103,7 @@ if (labelShuffleToggle) {
     // hue-offset handler: ``updateLabelControls()`` drives
     // ``updateAccentColorsFromRgb(...)`` off the current label's palette entry.
     updateLabelControls();
-    scheduleStateSave();
+    scheduleSettingsSave();
   });
 }
 // The mode switch drives the two checkboxes (and so their existing handlers).
@@ -12181,7 +12146,7 @@ if (labelShuffleSeedInput) {
       draw();
     }
     updateLabelControls();  // resync accent (see shuffle-toggle handler)
-    scheduleStateSave();
+    scheduleSettingsSave();
   };
   labelShuffleSeedInput.addEventListener('change', applySeed);
   labelShuffleSeedInput.addEventListener('keydown', (evt) => {
@@ -12495,7 +12460,6 @@ if (typeof window !== 'undefined') {
     needsLocal: affinityGraphNeedsLocalRebuild,
     hasGraph: Boolean(affinityGraphInfo && affinityGraphInfo.values && affinityGraphInfo.values.length),
     firstByte: affinityGraphInfo && affinityGraphInfo.values ? affinityGraphInfo.values[0] : null,
-    savedGraph: Boolean(savedViewerState && savedViewerState.affinityGraph && savedViewerState.affinityGraph.encoded),
   });
   // Debug function to get full affinity state for testing
   window.__VIEWER_DEBUG__.getAffinityState = () => ({
@@ -12513,7 +12477,7 @@ if (typeof window !== 'undefined') {
     webglOverlayEnabled: Boolean(webglOverlay && webglOverlay.enabled),
     nextSlot: webglOverlay ? webglOverlay.nextSlot : 0,
     maxUsedSlotIndex: webglOverlay ? webglOverlay.maxUsedSlotIndex : -1,
-    savedAffinityGraphPayload: Boolean(savedAffinityGraphPayload),
+    modelAffinityGraph: Boolean(modelAffinityGraph),
   });
   // Debug function to access maskValues
   window.__VIEWER_DEBUG__.getMaskValues = () => maskValues;

@@ -582,8 +582,10 @@ def api_load_state(key: str) -> Response:
     if stored is None:
         raise NotFound("nothing is saved")
     revision, body = stored
-    return Response(content=body, media_type="application/octet-stream",
-                    headers={"X-Revision": str(revision), "Cache-Control": "no-store"})
+    headers = {"X-Revision": str(revision), "Cache-Control": "no-store"}
+    if body.startswith(b"\x1f\x8b"):   # gzip, which every browser undoes itself
+        headers["Content-Encoding"] = "gzip"
+    return Response(content=body, media_type="application/octet-stream", headers=headers)
 
 
 @router.put("/state/{key}")

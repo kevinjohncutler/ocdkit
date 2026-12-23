@@ -1,9 +1,10 @@
-/* Node tests for saving the viewer state (viewer/web/js/state-persistence.js and
- * history.js): a stroke costs the same in every save, and a change counts as
- * saved only when the server has it.
+/* Node tests for saving the viewer state (viewer/web/js/state-persistence.js,
+ * state-worker.js, and history.js): a stroke costs the same in every save, and a
+ * change counts as saved only when the server has it.
  * Run: node tests/js/history_state.test.mjs
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,9 +18,23 @@ globalThis.ViewerNotice = {
   show: (id, text, { actions = [] } = {}) => notices.set(id, { text, actions }),
   hide: (id) => notices.delete(id),
 };
+// the worker of the page, in this thread
+const workerCode = readFileSync(js("state-worker.js"), "utf8").replace("import './state-codec.js';", "");
+globalThis.Worker = class {
+  constructor() {
+    const self = {
+      ViewerStateCodec: globalThis.ViewerStateCodec,
+      postMessage: (data) => queueMicrotask(() => this.onmessage({ data: structuredClone(data) })),
+    };
+    new Function("self", workerCode)(self);
+    this.postMessage = (data) => self.onmessage({ data: structuredClone(data) });
+  }
+};
 require(js("history.js"));
+require(js("state-codec.js"));
+require(js("worker-calls.js"));
 require(js("state-persistence.js"));
-const { ViewerHistory: H, ViewerState: S } = globalThis;
+const { ViewerHistory: H, ViewerState: S, ViewerStateCodec: codec } = globalThis;
 
 let n = 0;
 const test = async (name, fn) => { await fn(); n++; console.log("ok -", name); };
@@ -27,8 +42,14 @@ const test = async (name, fn) => { await fn(); n++; console.log("ok -", name); }
 // a server that answers when it is told to
 const requests = [];
 globalThis.fetch = (url, init) => new Promise((resolve, reject) => { requests.push({ url, init, resolve, reject }); });
-const answer = (status, body, headers = {}) => new Response(JSON.stringify(body), { status, headers });
-const stored = { settings: { timestamp: 5, tool: "erase" }, labels: { width: 4, height: 2, mask: "server" } };
+const answer = (status, body) => new Response(JSON.stringify(body), { status });
+const answerSave = (state) => new Response(new Blob(codec.pack(state)), { headers: { "X-Revision": "3" } });
+const received = async (sent) => {   // what the browser on the other side gets
+  const stream = sent.init.body.stream().pipeThrough(new DecompressionStream("gzip"));
+  return codec.unpack(await new Response(stream).arrayBuffer());
+};
+const mask = (...labels) => Uint32Array.from({ length: 8 }, (_, i) => labels[i] || 0);
+const stored = { settings: { timestamp: 5, tool: "erase" }, labels: { width: 4, height: 2, mask: mask(5) } };
 const kept = new Map();
 globalThis.localStorage = {
   getItem: (key) => kept.get(key) ?? null,
@@ -42,20 +63,22 @@ const nextRequest = async () => {
   return requests[answered - 1];
 };
 
-await test("a stroke is as large in the second save as in the first", () => {
-  const pixels = 256 * 256;
+await test("a stroke is as large in the second save as in the first", async () => {
   const indices = Uint32Array.from({ length: 100 }, (_, i) => 5000 + i);
   H.push(indices, new Uint32Array(100), new Uint32Array(100).fill(7));
-  const first = JSON.stringify(H.serialize(S.encodeHistoryField));
-  H.restore(JSON.parse(first), S.decodeHistoryField, pixels);
+  const save = () => new Blob(codec.pack(H.serialize()));
+  const first = save();
+  H.restore(codec.unpack(await first.arrayBuffer()));
   assert.deepEqual(H.getUndoStack()[0].indices, indices);
-  assert.equal(JSON.stringify(H.serialize(S.encodeHistoryField)).length, first.length);
+  assert.equal(save().size, first.size);
 });
 
 let stroke = 0;
+let view = 1;
 let reopened = 0;
 S.init({
-  collectState: () => ({ settings: { timestamp: 9 }, labels: { width: 4, height: 2, mask: `stroke ${++stroke}` } }),
+  collectLabels: () => ({ width: 4, height: 2, mask: mask(++stroke) }),
+  collectSettings: () => ({ timestamp: 9, view }),
   reopenImage: () => { reopened += 1; },
 });
 const a = { name: "a.png", width: 4, height: 2, localKey: "VIEWER_STATE:a", key: "aa" };
@@ -88,10 +111,35 @@ await test("a save is done when the server has it, not when it is sent", async (
   assert.equal(sent.init.keepalive, undefined);  // browsers refuse keepalive bodies over 64 KB
   assert.equal(done, false);
   assert.equal(S.isStateDirty(), true);
+  assert.deepEqual(await received(sent), { settings: { timestamp: 9, view: 1 }, labels: { width: 4, height: 2, mask: mask(stroke) } });
   sent.resolve(answer(200, { ok: true, revision: 7 }));
   await saved;
   assert.equal(S.isStateDirty(), false);
-  assert.deepEqual(JSON.parse(kept.get("VIEWER_STATE:a")), { timestamp: 9 });  // no labels in the browser
+  assert.deepEqual(JSON.parse(kept.get("VIEWER_STATE:a")), { timestamp: 9, view: 1 });  // no labels in the browser
+});
+
+await test("a zoom step is saved in the browser and leaves the labels alone", async () => {
+  view = 2;
+  S.scheduleSettingsSave();
+  assert.equal(S.isStateDirty(), false);
+  assert.equal(JSON.parse(kept.get("VIEWER_STATE:a")).view, 1);
+  assert.equal(await S.saveBeforeLeaving(), true);   // does not wait for the timer
+  assert.equal(JSON.parse(kept.get("VIEWER_STATE:a")).view, 2);
+  assert.equal(requests.length, answered);
+});
+
+await test("the labels of a volume are not sent", async () => {
+  await open({ name: "stack.tif", width: 4, height: 2, localKey: "VIEWER_STATE:stack" });
+  S.scheduleStateSave();
+  assert.equal(S.isStateDirty(), false);
+  S.flushSettings();
+  assert.equal(JSON.parse(kept.get("VIEWER_STATE:stack")).view, 2);
+  assert.equal(requests.length, answered);
+  await open(a);
+  S.scheduleStateSave();
+  const saved = S.saveViewerState();
+  (await nextRequest()).resolve(answer(200, { ok: true, revision: 7 }));
+  await saved;
 });
 
 await test("a refused save stays unsaved, says so, and works when tried again", async () => {
@@ -173,19 +221,20 @@ await test("the newer settings win, and the labels are the server's", async () =
   for (const [timestamp, tool] of [[4, "erase"], [6, "draw"]]) {
     kept.set("VIEWER_STATE:a", JSON.stringify({ timestamp, tool: "draw", mask: "old" }));
     const opened = open({ ...a, exists: true });
-    (await nextRequest()).resolve(answer(200, stored, { "X-Revision": "3" }));
+    (await nextRequest()).resolve(answerSave(stored));
     assert.deepEqual(await opened, { timestamp: Math.max(timestamp, 5), tool, ...stored.labels });
   }
 });
 
 await test("edits that cannot be loaded are not replaced by the next save", async () => {
-  for (const [body, status, reason] of [
-    [{ error: "disk error" }, 500, "disk error"],
-    [{ ...stored, labels: { width: 9, height: 9 } }, 200, "they are for an image of 9 x 9 pixels"],
+  for (const [response, reason] of [
+    [answer(500, { error: "disk error" }), "disk error"],
+    [answerSave({ ...stored, labels: { width: 9, height: 9 } }), "they are for an image of 9 x 9 pixels"],
+    [answer(200, stored), "the format is unknown"],
   ]) {
     kept.clear();
     const opened = open({ ...a, exists: true });
-    (await nextRequest()).resolve(answer(status, body, { "X-Revision": "3" }));
+    (await nextRequest()).resolve(response);
     assert.equal(await opened, null);
     assert.equal(notices.get("unreadable-edits").text, `The saved edits of a.png could not be loaded (${reason}).`);
     S.scheduleStateSave();
@@ -198,10 +247,22 @@ await test("edits that cannot be loaded are not replaced by the next save", asyn
 });
 
 await test("labels that an earlier version kept in the browser go to the server", async () => {
-  const old = { timestamp: 1, width: 4, height: 2, mask: "old" };
+  const base64 = (array) => S.base64FromUint8(new Uint8Array(array.buffer));
+  const old = {
+    timestamp: 1, width: 4, height: 2, mask: base64(mask(3, 3)), outline: "AAAAAAAAAAA=", nColorInstanceMask: null,
+    affinityGraph: { width: 4, height: 2, steps: [[0, 1]], encoded: base64(new Uint8Array(8).fill(1)) },
+    undoStack: [{ indices: base64(Uint32Array.of(1)), before: base64(Uint32Array.of(0)), after: base64(Uint32Array.of(3)) }],
+    redoStack: [],
+  };
   kept.set("VIEWER_STATE:a", JSON.stringify(old));
-  assert.deepEqual(await open(a), old);
+  const opened = await open(a);
+  assert.deepEqual(opened.mask, mask(3, 3));
+  assert.equal(opened.timestamp, 1);
+  assert.deepEqual(opened.affinityGraph, { width: 4, height: 2, steps: [[0, 1]], values: new Uint8Array(8).fill(1) });
+  assert.deepEqual(opened.undoStack, [{ indices: Uint32Array.of(1), before: Uint32Array.of(0), after: Uint32Array.of(3) }]);
   assert.equal(S.isStateDirty(), true);
+  S.scheduleSettingsSave();
+  S.flushSettings();
   const failed = S.saveViewerState();
   (await nextRequest()).resolve(answer(500, { error: "disk error" }));
   await assert.rejects(failed);
@@ -209,11 +270,15 @@ await test("labels that an earlier version kept in the browser go to the server"
   const saved = S.saveViewerState();
   (await nextRequest()).resolve(answer(200, { ok: true, revision: 1 }));
   await saved;
-  assert.equal(JSON.parse(kept.get("VIEWER_STATE:a")).mask, undefined);
+  assert.deepEqual(JSON.parse(kept.get("VIEWER_STATE:a")), { timestamp: 9, view: 2 });
 
   kept.set("VIEWER_STATE:a", JSON.stringify({ ...old, width: 5 }));   // the file has changed since
   assert.equal((await open(a)).mask, undefined);
   assert.equal(S.isStateDirty(), false);
+  kept.set("VIEWER_STATE:a", JSON.stringify({ ...old, mask: "no base64!" }));
+  assert.equal((await open(a)).mask, undefined);
+  assert.equal(notices.has("unreadable-edits"), true);
+  kept.clear();
 });
 
 await test("an answer for the image before this one changes nothing here", async () => {
