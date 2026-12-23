@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import errno
+import functools
 import gzip
 import io
 import json
@@ -44,6 +45,7 @@ _SESSION_STORE_PATH = Path(
 import numpy as np
 from imageio import v2 as imageio
 
+from .masks import color_new_cells
 from .sample_image import (
     _ensure_spatial_last,
     _normalize_uint8,
@@ -133,6 +135,79 @@ def _narrow_labels(arr: np.ndarray) -> np.ndarray:
     return arr.astype(dt, copy=False)
 
 
+def _holding(arr: np.ndarray, value: int) -> np.ndarray:
+    """*arr*, or a wider copy of it when its dtype cannot hold *value*."""
+    return arr if value <= np.iinfo(arr.dtype).max else arr.astype(np.min_scalar_type(value))
+
+
+# A box is a tuple of one slice per axis, with plain start and stop: the part of a
+# volume that an edit or a cell takes up, so that work on it does not depend on the
+# size of the volume.
+
+def _bounds(mask: np.ndarray) -> tuple:
+    """The smallest box that contains all of *mask* (empty slices if nothing is set)."""
+    box = []
+    for axis in range(mask.ndim):
+        hit = np.flatnonzero(mask.any(axis=tuple(a for a in range(mask.ndim) if a != axis)))
+        box.append(slice(int(hit[0]), int(hit[-1]) + 1) if hit.size else slice(0, 0))
+    return tuple(box)
+
+
+def _grown(box: tuple, by: int, shape) -> tuple:
+    """*box* with *by* voxels more on every side, within *shape*."""
+    return tuple(slice(max(s.start - by, 0), min(s.stop + by, n)) for s, n in zip(box, shape))
+
+
+def _union(boxes) -> tuple:
+    return tuple(slice(min(s.start for s in axis), max(s.stop for s in axis)) for axis in zip(*boxes))
+
+
+def _within(box: tuple, outer: tuple) -> tuple:
+    """*box* in the coordinates of the array cut out by *outer*."""
+    return tuple(slice(s.start - o.start, s.stop - o.start) for s, o in zip(box, outer))
+
+
+class _Values:
+    """A flat array of labels in little memory: the distinct ``labels`` (sorted), their
+    ``counts``, and in ``codes`` the index of each value among them (a single 0 when
+    all values are the same). ``labels[codes]`` gives the values."""
+
+    def __init__(self, values: np.ndarray) -> None:
+        import fastremap
+        self.labels, codes, self.counts = fastremap.unique(values, return_inverse=True, return_counts=True)
+        n = len(self.labels)
+        self.codes = np.zeros(1, np.uint8) if n == 1 else codes.astype(np.min_scalar_type(max(n - 1, 0)))
+
+    def cells(self) -> list:
+        """``(label, count)`` of every label but the background."""
+        return [(label, n) for label, n in zip(self.labels.tolist(), self.counts.tolist()) if label]
+
+
+@dataclass
+class _Edit:
+    """One step of the undo history: the labels before and after the edit at the
+    ``changed`` voxels (packed bits) of ``box``, and the color groups of the labels in it."""
+    box: tuple
+    changed: np.ndarray
+    before: _Values
+    after: _Values
+    groups_before: dict
+    groups_after: dict
+
+    @property
+    def nbytes(self) -> int:
+        return self.changed.nbytes + self.before.codes.nbytes + self.after.codes.nbytes
+
+
+def _locked(method):
+    """Run a method of the manager with the lock of the session it is given."""
+    @functools.wraps(method)
+    def run(self, state, *args, **kwargs):
+        with state.lock:
+            return method(self, state, *args, **kwargs)
+    return run
+
+
 @dataclass
 class SessionState:
     session_id: str
@@ -153,6 +228,8 @@ class SessionState:
     current_mask_volume: Optional[np.ndarray] = None  # (Z, Y, X) label volume, if loaded
     current_ncolor_volume: Optional[np.ndarray] = None  # (Z, Y, X) ncolor group volume (cache)
     label_group: Optional[dict] = None  # stable label→group map (keeps colors fixed across edits)
+    label_count: Optional[dict] = None  # voxels of each label, and a box that contains them: kept with
+    label_box: Optional[dict] = None    # the groups by ensure_ncolor and every edit, never set alone
     undo_stack: Optional[list] = None  # diff-based mask edit history (server is the source of truth)
     redo_stack: Optional[list] = None
     # original mask file; edits autosave to its *_edited sibling (None: drawn here, no file yet)
@@ -649,65 +726,101 @@ class SessionManager:
         """Stable ncolor group volume. The label→group map is cached and kept
         FIXED across edits, so existing cells never change color when you draw;
         only NEW labels are assigned a (non-conflicting) group incrementally.
-        Computed once on the whole 3D volume so 2D slices and 3D match."""
-        if state.current_ncolor_volume is not None:
-            return state.current_ncolor_volume
+        Computed once on the whole 3D volume so 2D slices and 3D match. This is the
+        only place that reads the whole mask: an edit updates what is found here
+        (``_apply_edit``). Caller holds the lock of the session."""
         mv = state.current_mask_volume
         if mv is None:
             return None
-        maxl = int(mv.max())
-        present = set(int(x) for x in np.unique(mv) if x > 0)
-        cache = dict(state.label_group) if state.label_group else {}
-        if not cache:
+        if state.current_ncolor_volume is not None and state.label_group is not None:
+            return state.current_ncolor_volume
+        import fastremap
+        from scipy import ndimage
+        labels, first, counts = fastremap.unique(mv.reshape(-1), return_index=True, return_counts=True)
+        codes, code_of = fastremap.renumber(mv, in_place=False)   # 1..n, whatever the labels are
+        boxes = ndimage.find_objects(codes)
+        labels = labels.tolist()
+        state.label_count = {lab: n for lab, n in zip(labels, counts.tolist()) if lab}
+        state.label_box = {lab: boxes[code_of[lab] - 1] for lab in state.label_count}
+        known = {lab: g for lab, g in (state.label_group or {}).items() if lab in state.label_count}
+        if known:
+            known = color_new_cells(mv, state.label_count.keys() - known.keys(), known)
+        elif state.label_count:
             # first time: a full ncolor pass seeds the stable map
             try:
                 import ncolor
-                g = np.asarray(ncolor.label(mv))
-                lut0 = np.zeros(maxl + 1, dtype=np.int64)
-                flat, gf = mv.reshape(-1), g.reshape(-1)
-                nz = flat > 0
-                lut0[flat[nz]] = gf[nz]
-                for lab in present:
-                    cache[lab] = int(lut0[lab]) or 1
+                groups = np.asarray(ncolor.label(mv)).reshape(-1)[first].tolist()
             except Exception:
-                for lab in present:
-                    cache[lab] = ((lab - 1) % 7) + 1
-        else:
-            new_labels = present - set(cache.keys())
-            if new_labels:
-                from scipy import ndimage
-                for nl in sorted(new_labels):
-                    region = mv == nl
-                    nbrs = np.unique(mv[ndimage.binary_dilation(region)])
-                    used = {cache.get(int(x)) for x in nbrs if int(x) > 0 and int(x) != nl}
-                    grp = 1
-                    while grp in used:
-                        grp += 1
-                    cache[nl] = grp
-        state.label_group = cache
-        lut = np.zeros(maxl + 1, dtype=np.int64)
-        for lab, grp in cache.items():
-            if 0 < lab <= maxl:
-                lut[lab] = grp
-        g = _narrow_labels(lut[mv])
-        state.current_ncolor_volume = g
-        return g
+                groups = [((lab - 1) % 7) + 1 for lab in labels]
+            known = {lab: g or 1 for lab, g in zip(labels, groups) if lab}
+        state.label_group = known
+        lut = np.zeros(len(boxes) + 1, dtype=np.int64)
+        for lab, g in state.label_group.items():
+            lut[code_of[lab]] = g
+        state.current_ncolor_volume = _narrow_labels(lut)[codes]
+        return state.current_ncolor_volume
 
+    @_locked
     def ncolor_map(self, state: SessionState):
         """label → ncolor group as a list indexed by label (0 unused). Lets the
         2D view color each label by its volume-consistent group while keeping the
         label itself as the editable source of truth."""
-        mv = state.current_mask_volume
-        if mv is None:
+        if self.ensure_ncolor(state) is None:
             return None
-        g = self.ensure_ncolor(state)
-        maxl = int(mv.max())
-        out = np.zeros(maxl + 1, dtype=np.int32)
-        flat_l = mv.reshape(-1)
-        nz = flat_l > 0
-        out[flat_l[nz]] = g.reshape(-1)[nz]   # ncolor is per-label, so last-wins is fine
-        return out.tolist()
+        out = [0] * (max(state.label_group, default=0) + 1)
+        for lab, g in state.label_group.items():
+            out[lab] = g
+        return out
 
+    # ----- edits: each works out the new labels of a box and hands them to _record_edit
+
+    def _editable_mask(self, state: SessionState) -> np.ndarray:
+        """The mask of the loaded volume, a new empty one if it has none."""
+        if state.current_volume is None:
+            raise ValueError("no volume loaded")
+        if state.current_mask_volume is None:
+            state.current_mask_volume = np.zeros(state.current_volume.shape, np.uint32)
+        self.ensure_ncolor(state)
+        return state.current_mask_volume
+
+    @staticmethod
+    def _touching(state: SessionState, box: tuple, cell: np.ndarray, group: int, structure=None) -> list:
+        """The labels of color *group* next to the voxels *cell* of *box*, sorted.
+        *structure* says which neighbors count (default: the 6 that share a face)."""
+        from scipy import ndimage
+        mv = state.current_mask_volume
+        outer = _grown(box, 1, mv.shape)
+        inside = np.zeros([s.stop - s.start for s in outer], bool)
+        inside[_within(box, outer)] = cell
+        border = ndimage.binary_dilation(inside, structure) & ~inside
+        return [lab for lab in np.unique(mv[outer][border]).tolist() if state.label_group.get(lab) == group]
+
+    def _paint(self, state: SessionState, box: tuple, stroke: np.ndarray, group: int,
+               label: Optional[int], structure=None) -> int:
+        """Paint the voxels *stroke* of *box*: with cell *label* exactly when one is
+        given, else with color *group*, merged into the cells of that color it touches.
+        0 erases. Returns the label painted."""
+        group, groups, merged = int(group), {}, []
+        if label is not None:
+            target = max(0, int(label))            # identity: exactly this cell (a new one gets a free group)
+        elif group <= 0:
+            target = 0
+        else:
+            # adjacent cells already of this color → extend/merge them, else a new
+            # region of the SAME color (the chosen color is never changed)
+            same = self._touching(state, box, stroke, group, structure)
+            target = same[0] if same else max(state.label_group, default=0) + 1
+            merged = same[1:]                      # a stroke bridging two same-color cells merges them
+            groups[target] = group
+        whole = _union([box, *(state.label_box[lab] for lab in merged)])
+        labels = state.current_mask_volume[whole].astype(np.uint32)
+        for lab in merged:
+            labels[labels == lab] = target
+        labels[_within(box, whole)][stroke] = target
+        self._record_edit(state, whole, labels, groups)
+        return target
+
+    @_locked
     def paint_sphere(self, state: SessionState, z: int, axis: int, group: int,
                      radius: int, footprint: np.ndarray, label: Optional[int] = None) -> int:
         """Paint a stroke in ncolor COLOR space. The footprint is painted with
@@ -724,27 +837,20 @@ class SessionManager:
         (cross-section radius ``sqrt(R²-k²)`` at slice offset k), not the diamond
         the old iterative cityblock erosion produced. Returns the affected label.
         """
-        vol = state.current_volume
-        if vol is None:
-            raise ValueError("no volume loaded")
+        mv = self._editable_mask(state)
         from scipy import ndimage
         axis = int(axis) % 3
-        D = vol.shape[axis]
-        mv = state.current_mask_volume
-        if mv is None:
-            mv = np.zeros(vol.shape, np.uint32)
-            state.current_mask_volume = mv
-        self.ensure_ncolor(state)
-        lg = state.label_group if state.label_group is not None else {}
-        radius = max(0, int(radius))
-        group = int(group)
+        R = max(0, int(radius))
+        if not footprint.any():
+            return 0
+        crop = _grown(_bounds(footprint), max(1, R), footprint.shape)   # as far as the stroke reaches
+        footprint = footprint[crop]
 
         # Slices to paint: a TRUE Euclidean ball. Find the stroke's medial axis
         # (centreline) and, at slice offset k, dilate it by radius sqrt(R²-k²) —
         # cross-sections shrink as a sphere, giving a ball (or a swept ball / capsule
         # for a dragged stroke), not the octahedral diamond cityblock erosion gives.
-        R = float(radius)
-        if radius > 0:
+        if R > 0:
             edt = ndimage.distance_transform_edt(footprint)
             # The medial axis = the RIDGE of the EDT (its local maxima), so EVERY
             # section of the stroke contributes to the z-extrusion: thick dabs, thin
@@ -753,64 +859,16 @@ class SessionManager:
             # leaving those sections a single 2D plane.
             core = (edt >= 0.5) & (edt >= ndimage.maximum_filter(edt, size=3))
             dist_to_core = ndimage.distance_transform_edt(~core)
-        slices = []
-        for k in range(0, radius + 1):
-            if k == 0:
-                fk = footprint
-            else:
-                rk2 = R * R - k * k
-                if rk2 <= 0:
-                    break
-                fk = dist_to_core <= rk2 ** 0.5                # disk of radius sqrt(R²-k²)
-            if not fk.any():
-                break
-            for zz in ({z} if k == 0 else {z - k, z + k}):
-                if 0 <= zz < D:
-                    slices.append((zz, fk))
-        if not slices:
+        offset = np.abs(np.arange(mv.shape[axis]) - int(z))
+        planes = np.flatnonzero(offset < max(1, R))
+        if not planes.size:
             return 0
-
-        if max(int(mv.max()) + 1, int(label or 0)) > int(np.iinfo(mv.dtype).max):
-            mv = state.current_mask_volume = mv.astype(np.uint32)
-
-        before_mv = mv.copy()                          # snapshot for undo (diffed below)
-        before_lg = dict(lg)
-
-        if label is not None:
-            target = max(0, int(label))            # identity: exactly this cell (a new one gets a group in ensure_ncolor)
-        elif group <= 0:
-            target = 0
-        else:
-            # adjacent cells already of this colour → extend/merge them
-            adj = set()
-            for zz, fk in slices:
-                plane = np.take(mv, zz, axis=axis)
-                border = ndimage.binary_dilation(fk) & ~fk
-                for l in np.unique(plane[border]):
-                    li = int(l)
-                    if li > 0 and lg.get(li) == group:
-                        adj.add(li)
-            if adj:
-                same = sorted(adj)
-                target = same[0]
-                for l in same[1:]:                 # a stroke bridging two same-colour cells merges them
-                    mv[mv == l] = target
-                    lg.pop(l, None)
-            else:
-                target = int(mv.max()) + 1         # isolated → new region, SAME colour
-            lg[target] = group                     # keep the chosen colour (never recoloured)
-            state.label_group = lg
-
-        for zz, fk in slices:
-            idx = [slice(None)] * 3
-            idx[axis] = zz
-            plane = mv[tuple(idx)]
-            plane[fk] = target
-            mv[tuple(idx)] = plane
-        state.current_ncolor_volume = None         # rebuild group volume (label_group kept)
-        self._record_edit(state, before_mv, before_lg)
-        self.schedule_autosave(state)
-        return int(target)
+        stroke = np.stack([dist_to_core <= (R * R - k * k) ** 0.5 if k else footprint   # disk of radius sqrt(R²-k²)
+                           for k in offset[planes].tolist()], axis=axis)
+        box = (*crop[:axis], slice(int(planes[0]), int(planes[-1]) + 1), *crop[axis:])
+        in_plane = ndimage.generate_binary_structure(3, 1)      # cells above and below do not count as adjacent
+        np.moveaxis(in_plane, axis, 0)[[0, 2]] = False
+        return self._paint(state, box, stroke, group, label, in_plane)
 
     @staticmethod
     def ball_stroke_mask(shape, centers, radius: float, snap: bool = False):
@@ -839,73 +897,34 @@ class SessionManager:
         hi = np.minimum(hi, [X, Y, Z])
         if np.any(hi <= lo):
             return None, None
-        zz, yy, xx = np.meshgrid(np.arange(lo[2], hi[2]) + 0.5, np.arange(lo[1], hi[1]) + 0.5,
-                                 np.arange(lo[0], hi[0]) + 0.5, indexing="ij")
-        mask = np.zeros(zz.shape, bool)
-        r2 = R * R
-        for cx, cy, cz in pts:
-            mask |= (xx - cx) ** 2 + (yy - cy) ** 2 + (zz - cz) ** 2 <= r2
+        mask = np.zeros((hi - lo)[::-1], bool)
+        for c in pts:                                     # each ball in its own box: a long stroke has a large one
+            b0 = np.clip(np.floor(c - R).astype(int), lo, hi)
+            b1 = np.clip(np.ceil(c + R).astype(int), lo, hi)
+            x, y, z = (np.arange(b0[k], b1[k]) + 0.5 - c[k] for k in range(3))
+            ball = tuple(slice(b0[k] - lo[k], b1[k] - lo[k]) for k in (2, 1, 0))
+            mask[ball] |= x ** 2 + y[:, None] ** 2 + z[:, None, None] ** 2 <= R * R
         if not mask.any():
             return None, None
         return mask, (int(lo[2]), int(lo[1]), int(lo[0]))
 
+    @_locked
     def paint_balls(self, state: SessionState, centers, radius: float, group: int,
                     snap: bool = False, label: Optional[int] = None) -> int:
         """A 3D-view brush stroke: paint the union of balls (``ball_stroke_mask``)
         with ncolor ``group``, merged into adjacent cells of the same colour exactly
         as ``paint_sphere`` does (group 0 erases), or with cell ``label`` exactly
         when one is given. One undo entry per stroke. Returns the affected label."""
-        vol = state.current_volume
-        if vol is None:
-            raise ValueError("no volume loaded")
-        from scipy import ndimage
-        mv = state.current_mask_volume
-        if mv is None:
-            mv = np.zeros(vol.shape, np.uint32)
-            state.current_mask_volume = mv
-        mask, origin = self.ball_stroke_mask(mv.shape, centers, radius, snap)
-        if mask is None:
+        mv = self._editable_mask(state)
+        stroke, origin = self.ball_stroke_mask(mv.shape, centers, radius, snap)
+        if stroke is None:
             return 0
-        self.ensure_ncolor(state)
-        lg = state.label_group if state.label_group is not None else {}
-        group = int(group)
-        if max(int(mv.max()) + 1, int(label or 0)) > int(np.iinfo(mv.dtype).max):
-            mv = state.current_mask_volume = mv.astype(np.uint32)
-        before_mv = mv.copy()
-        before_lg = dict(lg)
-        z0, y0, x0 = origin
-        dz, dy, dx = mask.shape
-        if label is not None:
-            target = max(0, int(label))            # identity: exactly this cell
-        elif group <= 0:
-            target = 0
-        else:
-            # cells of this colour touching the stroke: extend / merge them
-            pz0, py0, px0 = max(z0 - 1, 0), max(y0 - 1, 0), max(x0 - 1, 0)
-            pz1, py1, px1 = min(z0 + dz + 1, mv.shape[0]), min(y0 + dy + 1, mv.shape[1]), min(x0 + dx + 1, mv.shape[2])
-            fp = np.zeros((pz1 - pz0, py1 - py0, px1 - px0), bool)
-            fp[z0 - pz0:z0 - pz0 + dz, y0 - py0:y0 - py0 + dy, x0 - px0:x0 - px0 + dx] = mask
-            border = ndimage.binary_dilation(fp) & ~fp
-            near = mv[pz0:pz1, py0:py1, px0:px1][border]
-            same = sorted(int(l) for l in np.unique(near) if int(l) > 0 and lg.get(int(l)) == group)
-            if same:
-                target = same[0]
-                for l in same[1:]:                 # a stroke bridging two same-colour cells merges them
-                    mv[mv == l] = target
-                    lg.pop(l, None)
-            else:
-                target = int(mv.max()) + 1         # isolated: a new region of the same colour
-            lg[target] = group
-            state.label_group = lg
-        sub = mv[z0:z0 + dz, y0:y0 + dy, x0:x0 + dx]
-        sub[mask] = target
-        state.current_ncolor_volume = None
-        self._record_edit(state, before_mv, before_lg)
-        self.schedule_autosave(state)
-        return int(target)
+        box = tuple(slice(o, o + n) for o, n in zip(origin, stroke.shape))
+        return self._paint(state, box, stroke, group, label)
 
     # ----- whole-cell ops: 3D colour picker + 3D fill (merge / delete) -----
 
+    @_locked
     def label_at(self, state: SessionState, z: int, axis: int, y: int, x: int):
         """The (label, group) at a voxel — the 3D colour picker. Picks a whole
         cell's identity + colour from one click on any slice/axis."""
@@ -920,6 +939,7 @@ class SessionManager:
         self.ensure_ncolor(state)
         return lab, int((state.label_group or {}).get(lab, 0))
 
+    @_locked
     def fill_cell(self, state: SessionState, z: int, axis: int, y: int, x: int,
                   group: int = -1, target_label: int = 0, erase: bool = False) -> int:
         """Fill from a 2D-slice click — acts on the CONNECTED COMPONENT under the
@@ -937,6 +957,7 @@ class SessionManager:
         return self._fill_component(state, tuple(idx), group=group,
                                     target_label=target_label, erase=erase)
 
+    @_locked
     def fill_ray(self, state: SessionState, ro, rd, box_min, box_max,
                  group: int = -1, target_label: int = 0, erase: bool = False) -> int:
         """3D-view fill: ray-pick the cell under the cursor, then fill its connected
@@ -955,55 +976,19 @@ class SessionManager:
         new cell so other components of the label keep their identity."""
         from scipy import ndimage
         mv = state.current_mask_volume
-        if mv is None:
+        voxel = tuple(int(v) for v in voxel)
+        if not all(0 <= v < n for v, n in zip(voxel, mv.shape)):
             return 0
-        vz, vy, vx = int(voxel[0]), int(voxel[1]), int(voxel[2])
-        if not (0 <= vz < mv.shape[0] and 0 <= vy < mv.shape[1] and 0 <= vx < mv.shape[2]):
-            return 0
-        L = int(mv[vz, vy, vx])
+        L = int(mv[voxel])
         if L <= 0:
             return 0
         self.ensure_ncolor(state)
-        lg = state.label_group if state.label_group is not None else {}
-        comp, _ = ndimage.label(mv == L, structure=np.ones((3, 3, 3), dtype=int))
-        cell = comp == comp[vz, vy, vx]                # the contiguous piece only
-        before_mv = mv.copy()
-        before_lg = dict(lg)
-        if erase:
-            target = 0
-        elif int(target_label) > 0 and int(target_label) != L:
-            target = int(target_label)                 # identity merge into the picked cell
-        else:
-            g = int(group)
-            if g <= 0:
-                return L
-            border = ndimage.binary_dilation(cell) & ~cell
-            adj = [int(n) for n in np.unique(mv[border]) if n > 0 and lg.get(int(n)) == g and int(n) != L]
-            if adj:
-                target = min(adj)                      # colour-merge into a touching same-colour cell
-            elif int(cell.sum()) == int((mv == L).sum()):
-                lg[L] = g                              # whole cell is this one component → recolour in place
-                state.label_group = lg
-                state.current_ncolor_volume = None
-                self._record_edit(state, before_mv, before_lg)
-                self.schedule_autosave(state)
-                return L
-            else:
-                target = int(mv.max()) + 1             # only a piece → split it into a new cell of that colour
-                lg[target] = g
-        mv[cell] = target
-        if not (mv == L).any():
-            lg.pop(L, None)                            # label fully consumed
-        if target > 0 and target not in lg and int(group) > 0:
-            lg[target] = int(group)
-        # (a label new to the volume with no color given gets a non-conflicting
-        # group from ensure_ncolor's incremental pass)
-        state.label_group = lg
-        state.current_ncolor_volume = None
-        self._record_edit(state, before_mv, before_lg)
-        self.schedule_autosave(state)
-        return target
+        box = state.label_box[L]
+        comp, _ = ndimage.label(mv[box] == L, structure=np.ones((3, 3, 3), dtype=int))
+        cell = comp == comp[tuple(v - s.start for v, s in zip(voxel, box))]   # the contiguous piece only
+        return self._fill(state, L, cell, group, target_label, erase)
 
+    @_locked
     def fill_label(self, state: SessionState, label: int, group: int = -1,
                    target_label: int = 0, erase: bool = False) -> int:
         """Whole-cell 3D op on label ``label`` (its entire extent across the volume):
@@ -1011,45 +996,36 @@ class SessionManager:
         - ``erase`` → delete the cell.
         - ``target_label > 0`` → merge into that label (identity merge; non-touching OK).
         - else ``group >= 0`` → recolour, colour-merging into a touching same-colour cell."""
-        from scipy import ndimage
-        mv = state.current_mask_volume
         L = int(label)
-        if mv is None or L <= 0:
+        if self.ensure_ncolor(state) is None or L not in state.label_count:
             return 0
-        cell = mv == L
-        if not cell.any():
-            return 0
-        self.ensure_ncolor(state)
-        lg = state.label_group if state.label_group is not None else {}
-        before_mv = mv.copy()
-        before_lg = dict(lg)
+        return self._fill(state, L, state.current_mask_volume[state.label_box[L]] == L,
+                          group, target_label, erase)
+
+    def _fill(self, state: SessionState, label: int, cell: np.ndarray, group: int,
+              target_label: int, erase: bool) -> int:
+        """Erase, merge, or recolor the voxels *cell* of *label* (a mask of the label's
+        box): all of them, or one piece. Returns the label they have then."""
+        box, group, target, groups = state.label_box[label], int(group), int(target_label), {}
         if erase:
             target = 0
-        elif int(target_label) > 0 and int(target_label) != L:
-            target = int(target_label)                 # identity merge into the picked cell
+        elif target > 0 and target != label:       # identity merge into the picked cell
+            if group > 0 and target not in state.label_group:
+                groups[target] = group             # (one new to the volume with no color given gets a free group)
+        elif group <= 0:
+            return label                           # no color/target → nothing to do
         else:
-            g = int(group)
-            if g <= 0:
-                return L                               # no colour/target → nothing to do
-            border = ndimage.binary_dilation(cell) & ~cell
-            adj = [int(n) for n in np.unique(mv[border]) if n > 0 and lg.get(int(n)) == g and int(n) != L]
-            if adj:
-                target = min(adj)                      # colour-merge into a touching same-colour cell
+            same = self._touching(state, box, cell, group)
+            if same:
+                target = same[0]                   # color-merge into a touching same-color cell
+            elif np.count_nonzero(cell) == state.label_count[label]:
+                target = label                     # isolated → just recolor the cell
             else:
-                lg[L] = g                              # isolated → just recolour the cell
-                state.label_group = lg
-                state.current_ncolor_volume = None
-                self._record_edit(state, before_mv, before_lg)
-                self.schedule_autosave(state)
-                return L
-        mv[cell] = target
-        lg.pop(L, None)
-        if target > 0 and target not in lg:
-            lg[target] = 1
-        state.label_group = lg
-        state.current_ncolor_volume = None
-        self._record_edit(state, before_mv, before_lg)
-        self.schedule_autosave(state)
+                target = max(state.label_group) + 1   # only a piece → split it into a new cell of that color
+            groups[target] = group
+        labels = state.current_mask_volume[box].astype(np.uint32)
+        labels[cell] = target
+        self._record_edit(state, box, labels, groups)
         return target
 
     def _march_ray(self, state: SessionState, ro, rd, box_min, box_max):
@@ -1102,6 +1078,7 @@ class SessionManager:
                 break
         return None
 
+    @_locked
     def pick_ray(self, state: SessionState, ro, rd, box_min, box_max):
         """3D pick (read-only): the first labelled cell under the cursor →
         ``(label, group, [x, y, z])`` (or 0s for a miss)."""
@@ -1116,56 +1093,95 @@ class SessionManager:
     # ----- undo / redo (server is the single source of truth) -------------
 
     UNDO_LIMIT = 100
+    UNDO_BYTES = 256 * 2**20         # drop the oldest steps of large edits earlier than that
 
-    def _record_edit(self, state: SessionState, before_mv: np.ndarray, before_lg: dict) -> None:
-        """Record a compact diff (changed voxels + label_group before/after) of the
-        edit that just mutated ``current_mask_volume``. Pushes onto the undo stack
-        and clears the redo stack (a new edit forks history)."""
-        after = state.current_mask_volume
-        changed = np.flatnonzero(before_mv.reshape(-1) != after.reshape(-1))
-        if changed.size == 0:
+    def _record_edit(self, state: SessionState, box: tuple, labels: np.ndarray, groups: Optional[dict] = None) -> None:
+        """Commit an edit, the only way to change the mask: *labels* are the new
+        contents of *box*, and *groups* the colors that the edit gives to labels. Finds
+        what changed, applies it, and records it as one undo step (a new edit forks
+        history, so there is nothing to redo)."""
+        groups = groups or {}
+        inside = state.current_mask_volume[box]
+        changed = inside != labels
+        tight = _bounds(changed)
+        changed = changed[tight]
+        before, after = _Values(inside[tight][changed]), _Values(labels[tight][changed])
+        involved = {*before.labels.tolist(), *after.labels.tolist(), *groups}
+
+        def colors():
+            return {lab: state.label_group[lab] for lab in involved if lab in state.label_group}
+
+        groups_before = colors()
+        if not changed.size and all(groups_before.get(lab) == g for lab, g in groups.items()):
             return                                  # no-op edit: don't pollute history
-        entry = {
-            "idx": changed,
-            "old": before_mv.reshape(-1)[changed].copy(),
-            "new": after.reshape(-1)[changed].copy(),
-            "lg_before": before_lg,
-            "lg_after": dict(state.label_group or {}),
-        }
-        if state.undo_stack is None:
-            state.undo_stack = []
-        state.undo_stack.append(entry)
-        if len(state.undo_stack) > self.UNDO_LIMIT:
-            state.undo_stack.pop(0)
+        box = tuple(slice(b.start + t.start, b.start + t.stop) for b, t in zip(box, tight))
+        self._apply_edit(state, box, changed, before, after, groups)
+        stack = state.undo_stack = state.undo_stack or []
+        stack.append(_Edit(box, np.packbits(changed), before, after, groups_before, colors()))
+        while len(stack) > 1 and (len(stack) > self.UNDO_LIMIT
+                                  or sum(edit.nbytes for edit in stack) > self.UNDO_BYTES):
+            stack.pop(0)
         state.redo_stack = []
 
-    def _apply_entry(self, state: SessionState, entry: dict, *, redo: bool) -> None:
-        flat = state.current_mask_volume.reshape(-1)
-        flat[entry["idx"]] = entry["new"] if redo else entry["old"]
-        state.label_group = dict(entry["lg_after"] if redo else entry["lg_before"])
-        state.current_ncolor_volume = None
+    def _apply_edit(self, state: SessionState, box: tuple, changed: np.ndarray, old: _Values,
+                    new: _Values, groups: dict) -> None:
+        """Replace the labels *old* by *new* at the *changed* voxels of *box* and give
+        labels the colors *groups*. Keeps the counts, boxes, and groups of the labels
+        and the group volume in step, at the cost of the edit, not of the volume."""
+        if changed.size:
+            state.current_mask_volume = _holding(state.current_mask_volume, int(new.labels[-1]))
+            state.current_mask_volume[box][changed] = new.labels[new.codes]
+            self.schedule_autosave(state)
+        if not state.label_group and not groups:
+            state.current_ncolor_volume = None      # the first cells of a mask are colored together
+            self.ensure_ncolor(state)
+            return
+        count, boxes, color = state.label_count, state.label_box, state.label_group
+        for lab, n in new.cells():
+            count[lab] = count.get(lab, 0) + n
+            boxes[lab] = _union([box, boxes.get(lab, box)])
+        recolored = [lab for lab, g in groups.items() if color.get(lab, g) != g]
+        color.update(groups)
+        added = [lab for lab, _ in new.cells() if lab not in color]
+        if added:
+            near = state.current_mask_volume[_grown(box, 1, state.current_mask_volume.shape)]
+            color = state.label_group = color_new_cells(near, added, color)
+        for lab, n in old.cells():
+            count[lab] -= n
+            if not count[lab]:                      # none of it is left
+                del count[lab], boxes[lab], color[lab]
+        lut = np.array([color.get(lab, 0) for lab in new.labels.tolist()], np.int64)
+        highest = max([int(lut.max(initial=0)), *(color[lab] for lab in recolored)])
+        gv = state.current_ncolor_volume = _holding(state.current_ncolor_volume, highest)
+        if changed.size:
+            gv[box][changed] = lut[new.codes]
+        for lab in recolored:
+            gv[boxes[lab]][state.current_mask_volume[boxes[lab]] == lab] = color[lab]
 
+    def _step(self, state: SessionState, back: bool) -> bool:
+        """Undo the last edit (*back*), or redo the last one undone."""
+        state.undo_stack, state.redo_stack = state.undo_stack or [], state.redo_stack or []
+        source, sink = (state.undo_stack, state.redo_stack) if back else (state.redo_stack, state.undo_stack)
+        if not source:
+            return False
+        self.ensure_ncolor(state)
+        edit = source[-1]
+        shape = [s.stop - s.start for s in edit.box]
+        changed = np.unpackbits(edit.changed, count=math.prod(shape)).reshape(shape).astype(bool)
+        if back:
+            self._apply_edit(state, edit.box, changed, edit.after, edit.before, edit.groups_before)
+        else:
+            self._apply_edit(state, edit.box, changed, edit.before, edit.after, edit.groups_after)
+        sink.append(source.pop())
+        return True
+
+    @_locked
     def undo(self, state: SessionState) -> bool:
-        if not state.undo_stack:
-            return False
-        entry = state.undo_stack.pop()
-        self._apply_entry(state, entry, redo=False)
-        if state.redo_stack is None:
-            state.redo_stack = []
-        state.redo_stack.append(entry)
-        self.schedule_autosave(state)
-        return True
+        return self._step(state, back=True)
 
+    @_locked
     def redo(self, state: SessionState) -> bool:
-        if not state.redo_stack:
-            return False
-        entry = state.redo_stack.pop()
-        self._apply_entry(state, entry, redo=True)
-        if state.undo_stack is None:
-            state.undo_stack = []
-        state.undo_stack.append(entry)
-        self.schedule_autosave(state)
-        return True
+        return self._step(state, back=False)
 
     def can_undo(self, state: SessionState) -> bool:
         return bool(state.undo_stack)
@@ -1273,6 +1289,7 @@ class SessionManager:
                     tmp.unlink()
                 raise
 
+    @_locked
     def mask_slice(self, state: SessionState, z: int, axis: int = 0, kind: str = "group"):
         """Raw label bytes for mask slice ``z`` along ``axis`` →
         ``(bytes, width, height, dtype)``. ``kind='group'`` returns the ncolor
@@ -1285,28 +1302,20 @@ class SessionManager:
         sl = np.ascontiguousarray(np.take(src, z, axis=axis))
         return sl.tobytes(), int(sl.shape[1]), int(sl.shape[0]), str(sl.dtype)
 
+    @_locked
     def set_mask_slice(self, state: SessionState, z: int, data: bytes, dtype: str,
                        axis: int = 0) -> None:
         """Write edited label bytes back into mask slice ``z`` along ``axis``
-        (creates the mask volume on the first edit; widens dtype as needed)."""
+        (creates the mask volume on the first edit): one undo step."""
         vol = state.current_volume
         if vol is None:
             raise ValueError("no volume loaded")
         axis = int(axis) % 3
-        shp = list(vol.shape)
-        z = max(0, min(int(z), shp[axis] - 1))
-        sshape = [shp[a] for a in range(3) if a != axis]   # 2D slice shape for this axis
-        incoming = np.frombuffer(data, dtype=np.dtype(dtype)).reshape(sshape)
-        mv = state.current_mask_volume
-        if mv is None:
-            mv = np.zeros(tuple(shp), np.uint32)
-            state.current_mask_volume = mv
-        if int(incoming.max(initial=0)) > int(np.iinfo(mv.dtype).max):
-            mv = state.current_mask_volume = mv.astype(np.uint32)
-        idx = [slice(None)] * 3
-        idx[axis] = z
-        mv[tuple(idx)] = incoming.astype(mv.dtype, copy=False)
-        state.current_ncolor_volume = None    # mask changed → recompute ncolor
+        z = max(0, min(int(z), vol.shape[axis] - 1))
+        box = tuple(slice(z, z + 1) if a == axis else slice(0, n) for a, n in enumerate(vol.shape))
+        labels = _narrow_labels(np.frombuffer(data, dtype=np.dtype(dtype))).reshape([s.stop - s.start for s in box])
+        self._editable_mask(state)
+        self._record_edit(state, box, labels)
 
     def encode_volume_bundle(self, state: SessionState) -> Optional[dict[str, Any]]:
         """Intensity-only 3D viewer bundle from the loaded volume, or None.
@@ -1328,11 +1337,9 @@ class SessionManager:
             },
             "image": _encode_array(vol),
         }
-        if state.current_mask_volume is not None:
-            # color the 3D volume by the same ncolor groups as the 2D slices
-            g = self.ensure_ncolor(state)
-            bundle["mask"] = _encode_array(g if g is not None
-                                           else _narrow_labels(state.current_mask_volume))
+        mask = self.label_volume(state)      # the same ncolor groups as the 2D slices
+        if mask is not None:
+            bundle["mask"] = _encode_array(mask)
         return bundle
 
     def volume_histogram(self, state: SessionState) -> Optional[np.ndarray]:
@@ -1422,6 +1429,7 @@ class SessionManager:
             headers["X-Mask-Dtype"] = str(m.dtype)
         return b"".join(parts), headers
 
+    @_locked
     def label_volume(self, state: SessionState, kind: str = "group") -> Optional[np.ndarray]:
         """The label volume the 3D view draws, C-contiguous and in the smallest
         uint that holds it: ncolor groups (``kind='group'``) or the cell labels
@@ -1429,7 +1437,8 @@ class SessionManager:
         if state.current_mask_volume is None:
             return None
         g = self.ensure_ncolor(state) if kind != "instance" else None
-        return np.ascontiguousarray(_narrow_labels(g if g is not None else state.current_mask_volume))
+        # a copy: the next edit changes both volumes in place
+        return np.array(_narrow_labels(g if g is not None else state.current_mask_volume), order="C")
 
     def _encode_image(self, array: np.ndarray, *, is_rgb: bool) -> str:
         raw_bytes = self._encode_image_bytes(array, is_rgb=is_rgb)
