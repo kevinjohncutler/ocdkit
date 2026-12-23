@@ -73,6 +73,21 @@ def test_segment_works_on_the_slice_on_screen(stack):
     assert _rows(stack) == [1, 1]
 
 
+def test_segment_after_an_axis_switch_and_another_tab(stack, tmp_path):
+    """The run must not write into a stack that another tab opened."""
+    stack.evaluate("() => window.__volumeMode.setAxis(1)")
+    stack.wait_for_function("() => imgHeight === 11")
+    stack.wait_for_load_state("networkidle")
+    tifffile.imwrite(tmp_path / "other.tif", np.zeros((11, 64, 80), np.uint16))
+    stack.evaluate("""(path) => fetch('/api/open_image', {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId: window.__VIEWER_CONFIG__.sessionId, path }) })""",
+                   str(tmp_path / "other.tif"))
+    stack.evaluate("() => runSegmentation()")
+    status = stack.evaluate("() => document.getElementById('segmentStatus').textContent")
+    assert "other.tif" in status
+
+
 def test_axis_switch_during_a_run_keeps_the_cells(stack, viewer_server):
     """The server writes the cells even if the page looks at another axis by then."""
     _show(stack, 5)

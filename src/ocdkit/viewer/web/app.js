@@ -9427,9 +9427,7 @@ function getSegmentationSettingsPayload() {
   if (sessionId) {
     payload.sessionId = sessionId;
   }
-  if (currentImagePath) {
-    payload.image_path = currentImagePath;
-  }
+  payload.image_path = currentImagePath || '';   // empty for the sample image
   // on a stack: the slice on screen
   if (window.__viewerVolumeSlice) Object.assign(payload, window.__viewerVolumeSlice());
   return payload;

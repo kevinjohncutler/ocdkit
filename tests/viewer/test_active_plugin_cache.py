@@ -206,6 +206,18 @@ def test_run_for_an_image_that_is_no_longer_open(app, model, images):
     assert np.array_equal(user.cells("segment", image_path=str(paths["b"])), cells["b"])
 
 
+def test_run_when_one_of_two_tabs_shows_the_sample_image(app, model, images):
+    paths, _ = images
+    user = Browser(app)
+    SESSION_MANAGER.set_image(SESSION_MANAGER.get(user.session), None)
+    assert user.post("segment", image_path="").status_code == 200
+    r = user.post("segment", image_path=str(paths["a"]))
+    assert r.status_code == 409 and "sample image" in r.json()["detail"]
+    user.open(paths["a"])
+    r = user.post("segment", image_path="")
+    assert r.status_code == 409 and "a.png" in r.json()["detail"]
+
+
 def test_relabel_returns_the_graph_it_was_given(app, model, images):
     paths, cells = images
     user = Browser(app)

@@ -439,7 +439,9 @@
     window.__viewerVolumeRedo = () => serverHistory("redo");
 
     // ----- Segment: works on the slice on screen, and the server keeps its cells -----
-    window.__viewerVolumeSlice = () => (cfg.isVolume ? { volumeSlice: slice, volumeAxis: curAxis } : {});
+    // (names the file too: app.js no longer knows it after an axis switch)
+    window.__viewerVolumeSlice = () => (cfg.isVolume
+      ? { image_path: cfg.imagePath || "", volumeSlice: slice, volumeAxis: curAxis } : {});
     window.__viewerVolumeSegmented = async function (j) {
       hasMask = true; mask3dStale = true; window.__viewerMaskEdited = false;
       srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;

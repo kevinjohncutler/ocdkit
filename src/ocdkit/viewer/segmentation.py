@@ -212,10 +212,11 @@ def _segment(
     if state is None:
         state = SESSION_MANAGER.get_or_create(None)
     settings = dict(settings or {})
-    asked_for = settings.get("image_path")
-    if asked_for and state.current_path is not None and asked_for != str(state.current_path):
+    asked_for = settings.get("image_path")           # empty for the sample image
+    if asked_for is not None and asked_for != str(state.current_path or ""):
         # Tabs of one browser share a session, so another tab can change its image.
-        raise ImageNotOpen(detail=f"{state.current_path.name} was opened in another tab. "
+        name = state.current_path.name if state.current_path else "The sample image"
+        raise ImageNotOpen(detail=f"{name} was opened in another tab. "
                                   "Open this image again to segment it.")
     index, axis = settings.pop("volumeSlice", None), settings.pop("volumeAxis", None)
     volume, slice_of = state.current_volume, None

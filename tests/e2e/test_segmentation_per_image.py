@@ -99,6 +99,26 @@ def test_late_answer_is_not_shown_on_the_next_image(page, folder, model):
     assert _center(page) == CENTERS["b"]
 
 
+def test_segment_works_on_the_sample_image(page, model):
+    assert page.evaluate("() => currentImagePath") is None
+    page.evaluate("() => runSegmentation()")
+    assert page.evaluate("() => document.getElementById('segmentStatus').textContent") == \
+        "Segmentation complete."
+
+
+def test_segment_on_the_sample_image_after_another_tab_opened_a_file(page, folder, model):
+    other = page.context.new_page()
+    try:
+        other.goto(page.url)
+        _open(other, folder / "b.png")
+        page.evaluate("() => runSegmentation()")
+        assert _center(page) is None
+        status = page.evaluate("() => document.getElementById('segmentStatus').textContent")
+        assert "b.png" in status
+    finally:
+        other.close()
+
+
 def test_segment_says_that_another_tab_opened_another_image(page, folder, model):
     _open(page, folder / "a.png")
     session = page.evaluate("() => sessionId")
