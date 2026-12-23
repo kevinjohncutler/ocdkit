@@ -284,7 +284,6 @@ def test_the_graph_of_a_model_is_kept_while_it_belongs_to_the_labels(page, tmp_p
       cut[0] = 1;
       const encode = (array) => ViewerState.base64FromUint8(new Uint8Array(array.buffer));
       nColorActive = false;
-      pushHistory(null, maskValues.slice(), labels);
       applySegmentationMask({ mask: encode(labels), affinityGraph: { width: 64, height: 64, steps, encoded: encode(cut) } });
     }""")
     links = "() => affinityGraphInfo.values.reduce((a, b) => a + b, 0)"
@@ -298,7 +297,7 @@ def test_the_graph_of_a_model_is_kept_while_it_belongs_to_the_labels(page, tmp_p
     assert page.evaluate(links) == edited
     assert _checksum(page) == checksum
 
-    page.evaluate("() => { pushHistory(null, new Uint32Array(64 * 64), maskValues.slice()); undo(); }")
+    page.evaluate("() => undo()")
     assert _painted(page) == page.evaluate(links) == 0
     _wait_until_saved(page)
     _reload(page, "a.png")

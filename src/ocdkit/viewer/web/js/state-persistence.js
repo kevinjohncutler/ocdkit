@@ -178,7 +178,8 @@
         // A reload filled the list up with zeros. That of a step on the whole image was empty.
         const indices = uint32FromBase64(step.indices).slice(0, after.length);
         const isList = indices.length > 0 && indices[0] !== indices[1];
-        return { indices: isList ? indices : null, before: uint32FromBase64(step.before), after: after };
+        const before = uint32FromBase64(step.before);
+        return isList ? { indices, before, after } : global.ViewerHistory.diff(before, after);
       });
     };
     const { encoded, ...graph } = local.affinityGraph || {};

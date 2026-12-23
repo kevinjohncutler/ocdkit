@@ -31,6 +31,7 @@ globalThis.Worker = class {
 };
 require(js("state-codec.js"));
 require(js("worker-calls.js"));
+require(js("history.js"));
 require(js("state-persistence.js"));
 const { ViewerState: S, ViewerStateCodec: codec } = globalThis;
 
@@ -251,7 +252,8 @@ await test("labels that an earlier version kept in the browser go to the server"
   assert.equal(opened.timestamp, 1);
   assert.deepEqual(opened.affinityGraph, { width: 4, height: 2, steps: [[0, 1]], values: new Uint8Array(8).fill(1) });
   assert.deepEqual(opened.undoStack, [step(...stroke), step(...stroke)]);
-  assert.deepEqual(opened.redoStack, [step(null, mask(3, 3), mask()), step(null, mask(3, 3), mask())]);
+  const cleared = { ...step(Uint32Array.of(0), Uint32Array.of(3), Uint32Array.of(0)), lengths: Uint32Array.of(2) };
+  assert.deepEqual(opened.redoStack, [cleared, cleared]);
   assert.equal(S.isStateDirty(), true);
   S.scheduleSettingsSave();
   S.saveNow();
