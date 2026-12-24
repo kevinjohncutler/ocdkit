@@ -389,6 +389,21 @@ def test_save_of_an_uploaded_volume_sends_the_file(tmp_path, monkeypatch):
     assert client.post(f"/api/save_mask/{sid}").json()["path"] == str(tmp_path / "vol_masks_edited.tif")
 
 
+@pytest.mark.parametrize("query", ["", "&pending=1"])
+def test_save_refuses_another_volume_than_the_one_on_the_page(tmp_path, query):
+    from fastapi.testclient import TestClient
+    from ocdkit.viewer.app import create_app
+
+    shown, other = _volume(tmp_path, "shown"), _volume(tmp_path, "other")
+    state, client = _open(other), TestClient(create_app())
+    _paint(state)
+    r = client.post(f"/api/save_mask/{state.session_id}?image={shown}{query}")
+    assert r.status_code == 409 and "another image was opened" in r.json()["detail"]
+    assert not list(tmp_path.glob("*_edited.tif")) and state.mask_unsaved
+    r = client.post(f"/api/save_mask/{state.session_id}?image={other}{query}")
+    assert r.json()["ok"] and _saved(tmp_path / "other_masks_edited.tif")
+
+
 def test_saving_without_a_mask_is_an_error(tmp_path):
     from fastapi.testclient import TestClient
     from ocdkit.viewer.app import create_app

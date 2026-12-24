@@ -78,18 +78,24 @@ def _edit_reply(state: SessionState, **result) -> dict:
             "canRedo": SESSION_MANAGER.can_redo(state), "saveError": state.save_error}
 
 
+def _check_open(state: SessionState, image: Optional[str]) -> None:
+    """Refuse a request about ``image`` (the page config's imagePath, empty for the sample)
+    if the session has opened another one since, in another tab for example. None skips
+    the check."""
+    if image is not None and image != str(state.current_path or ""):
+        raise ImageNotOpen(detail="another image was opened in this session; reload the page")
+
+
 @contextmanager
 def _editing(session_id: str, image: Optional[str]):
-    """The session, held for an edit made on ``image`` (the page config's imagePath).
-    The session may have opened another one since, in another tab for example, whose mask
-    the edit must not reach. None skips the check."""
+    """The session, held for an edit made on ``image``, so that the edit does not reach
+    the mask of another one."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
     with state.lock:
-        if image is not None and image != str(state.current_path):
-            raise ImageNotOpen(detail="another image was opened in this session; reload the page")
+        _check_open(state, image)
         yield state
 
 
@@ -515,22 +521,24 @@ def api_fill_label(session_id: str, label: int = 0, group: int = -1,
 
 
 @router.post("/save_mask/{session_id}")
-def api_save_mask(session_id: str, pending: int = 0) -> dict:
-    """The Save button on a volume: write its mask to the *_edited sibling now
+def api_save_mask(session_id: str, pending: int = 0, image: Optional[str] = None) -> dict:
+    """The Save button on the volume ``image``: write its mask to the *_edited sibling now
     and answer as ``save_labels`` does. With ``pending``, write only what the autosave has
     not written yet; an error says why it could not."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    if pending:
-        if not SESSION_MANAGER.flush_autosave(state):
-            raise APIError("save_failed", detail=state.save_error)
-        return {"ok": True}
-    try:
-        answer = SESSION_MANAGER.save_mask(state)
-    except Exception as exc:
-        raise APIError("save_failed", detail=state.save_error) from exc
+    with state.save_lock:                      # no other image can be opened until it is written
+        _check_open(state, image)
+        if pending:
+            if not SESSION_MANAGER.flush_autosave(state):
+                raise APIError("save_failed", detail=state.save_error)
+            return {"ok": True}
+        try:
+            answer = SESSION_MANAGER.save_mask(state)
+        except Exception as exc:
+            raise APIError("save_failed", detail=state.save_error) from exc
     if answer is None:
         raise NotFound("no_mask")
     return {"ok": True, **answer}
