@@ -103,8 +103,6 @@ def test_images_come_back_after_the_graphics_process_ended(own_gpu_browser, addr
     context.add_init_script(TELL_LOSS)
     inline, zoom, grid = (context.new_page() for _ in range(3))
     inline.goto(figure)
-    if not inline.evaluate("async () => !!(navigator.gpu && await navigator.gpu.requestAdapter())"):
-        pytest.skip("no WebGPU adapter")
     zoom.goto(figure)
     grid.goto(tiles)
     for page in (inline, zoom):
@@ -130,8 +128,6 @@ def test_a_figure_shown_again_after_the_graphics_process_ended_can_be_zoomed(own
     page = own_gpu_browser.new_page(viewport={"width": 1200, "height": 500})
     page.add_init_script(TELL_LOSS)
     page.goto(addresses[0])
-    if not page.evaluate("async () => !!(navigator.gpu && await navigator.gpu.requestAdapter())"):
-        pytest.skip("no WebGPU adapter")
     page.wait_for_function(DRAWN, timeout=20000)
     open_zoom(page)
     page.wait_for_function("__ocdHdrPopupTexCache.map.size")

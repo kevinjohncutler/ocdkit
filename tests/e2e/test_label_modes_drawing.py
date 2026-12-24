@@ -663,8 +663,6 @@ def test_3d_view_tools_follow_the_mode(gpu_browser, volume_server):
     pg = _new_page(gpu_browser, volume_server)
     try:
         pg.wait_for_function("window.__viewerMaskApplied === true", timeout=30000)
-        if not pg.evaluate("async () => !!(navigator.gpu && await navigator.gpu.requestAdapter())"):
-            pytest.skip("no WebGPU adapter")
         _set_mode(pg, "sequential")
         pg.click("#viewModePanel [data-view='3d']")
         pg.wait_for_timeout(3000)
@@ -732,8 +730,6 @@ def test_3d_view_colors_follow_the_mode(gpu_browser, volume_server):
     pg = _new_page(gpu_browser, volume_server)
     try:
         pg.wait_for_function("window.__viewerMaskApplied === true", timeout=30000)
-        if not pg.evaluate("async () => !!(navigator.gpu && await navigator.gpu.requestAdapter())"):
-            pytest.skip("no WebGPU adapter")
         _set_mode(pg, "ncolor")
         pg.click("#viewModePanel [data-view='3d']")
         pg.wait_for_timeout(3000)

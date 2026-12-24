@@ -51,8 +51,6 @@ def test_saved_hdr_choice_reaches_the_image_layer(gpu_browser, viewer_server, en
     pg.on("pageerror", lambda e: errors.append(str(e)))
     try:
         pg.goto(viewer_server["url"])
-        if not pg.evaluate("async () => !!(navigator.gpu && await navigator.gpu.requestAdapter())"):
-            pytest.skip("no WebGPU adapter")
         pg.wait_for_function("() => window.OcdHdrUI && OcdHdrUI.available", timeout=20000)
         layer = "(window.__hdrRenderers || []).filter((r) => r.canvas && r.canvas.id === 'hdrCanvas')"
         pg.wait_for_function(f"() => {layer}.some((r) => r.backend === 'webgpu')", timeout=20000)

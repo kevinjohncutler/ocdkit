@@ -39,8 +39,6 @@ def _volume_page(browser, server, path):
     try:
         pg = ctx.new_page()
         pg.goto(server["url"])
-        if not pg.evaluate("async () => !!(navigator.gpu && await navigator.gpu.requestAdapter())"):
-            pytest.skip("no WebGPU adapter")
         sid = pg.evaluate("window.__VIEWER_CONFIG__.sessionId")
         assert pg.request.post(server["url"] + "/api/open_image", data={"sessionId": sid, "path": str(path)}).ok
         pg.reload(wait_until="networkidle")

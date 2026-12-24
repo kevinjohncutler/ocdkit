@@ -11,6 +11,7 @@ the JS frontend.
 
 from __future__ import annotations
 
+import os
 import socket
 import sys
 import threading
@@ -114,8 +115,11 @@ def browser(playwright_instance):
 
 @contextmanager
 def _gpu_chrome(playwright):
-    """The installed Google Chrome, for what needs WebGPU: the bundled Chromium has
-    none. Chrome can still lack a graphics device, so a test asks for an adapter too."""
+    """The installed Google Chrome, for what needs WebGPU: the bundled Chromium has none.
+    Chrome is asked for a graphics device once, at the start: when a page ends the graphics
+    process later on, the tests after it have to fail, and not to be skipped."""
+    # (a build machine without them must not pass quietly)
+    missing = pytest.fail if os.environ.get("CI") else pytest.skip
     args = ["--headless=new", "--enable-unsafe-webgpu"]
     if sys.platform == "linux":
         # Headless Chrome draws its pages in software on Linux, and WebGPU can compute there but
@@ -124,8 +128,14 @@ def _gpu_chrome(playwright):
     try:
         browser = playwright.chromium.launch(channel="chrome", headless=True, args=args)
     except Exception as exc:  # Chrome not installed
-        pytest.skip(f"Google Chrome unavailable: {exc}")
+        missing(f"Google Chrome unavailable: {exc}")
     try:
+        page = browser.new_page()
+        page.route("**/*", lambda route: route.fulfill(content_type="text/html", body=""))
+        page.goto("http://localhost/")                  # WebGPU needs a page with an address
+        if not page.evaluate("async () => !!(navigator.gpu && await navigator.gpu.requestAdapter())"):
+            missing("no WebGPU adapter")
+        page.close()
         yield browser
     finally:
         browser.close()

@@ -87,8 +87,6 @@ def test_dropped_hdr_figure_shows_its_small_picture(gpu_browser, viewer_server):
     page = gpu_browser.new_page(viewport={"width": 900, "height": 600})
     try:
         page.goto(viewer_server["url"])                 # WebGPU needs a page with an address
-        if not page.evaluate("navigator.gpu && navigator.gpu.requestAdapter().then(a => !!a)"):
-            pytest.skip("needs WebGPU")
         html, sid = make_figure(hdr=True)
         server.drop(sid)
         page.set_content(f"<!DOCTYPE html><body>{html}</body>")

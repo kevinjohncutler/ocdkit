@@ -79,8 +79,7 @@ def test_wide_image_is_drawn_with_webgpu(gpu_browser, tile_server):
         page.on("console", lambda m: messages.append(m.text) if m.type in ("error", "warning") else None)
         image = gray_blocks(600, 9000)
         open_image(page, tile_server, image)
-        if page.evaluate("backend.name") != "webgpu":
-            pytest.skip("needs WebGPU")
+        assert page.evaluate("backend.name") == "webgpu"
         page.evaluate("view = {cx: 0.5, cy: 0.5, s: 1 / 25}; draw()")
         # A device in software holds 8192 pixels, too few for the whole image: the page then
         # draws the part in view at full size.
