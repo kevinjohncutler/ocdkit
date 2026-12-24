@@ -183,12 +183,17 @@ def _narrow_labels(arr: np.ndarray) -> np.ndarray:
     arr = np.asarray(arr)
     if arr.dtype.kind in "if" and arr.size and not arr.min() >= 0:
         arr = np.where(arr > 0, arr, 0)
-    m = int(arr.max()) if arr.size else 0
-    dt = np.uint8 if m <= 0xFF else (np.uint16 if m <= 0xFFFF else np.uint32)
-    return arr.astype(dt, copy=False)
+    return arr.astype(np.min_scalar_type(int(arr.max()) if arr.size else 0), copy=False)
 
 
 _MAX_LABEL = 2**24            # the colors of cells are lists as long as the highest label
+
+
+def _check_label(highest: int) -> None:
+    """Refuse an edit that would make a label or a color group too high for those lists."""
+    if highest > _MAX_LABEL:
+        raise BadRequest("no free label", detail=f"Labels go up to {_MAX_LABEL}. Open the stack again: "
+                                                 "that numbers its cells anew.")
 
 
 def _file_labels(arr: np.ndarray) -> np.ndarray:
@@ -201,6 +206,26 @@ def _file_labels(arr: np.ndarray) -> np.ndarray:
         import fastremap
         arr = fastremap.renumber(np.where(arr > 0, arr, 0).astype(np.uint64))[0]
     return _narrow_labels(arr)
+
+
+# What a request holds can be anything. These raise a ValueError that says what is wrong.
+
+def _pixels(data: bytes, dtype: str, shape) -> np.ndarray:
+    """The bytes of a request as an image of *shape*."""
+    if not re.fullmatch("bool|u?int(8|16|32|64)|float(16|32|64)", dtype):
+        raise ValueError(f"{dtype} is no type for the pixels of an image")
+    if len(data) != np.dtype(dtype).itemsize * math.prod(shape):
+        raise ValueError(f"{len(data)} bytes of {dtype} are no image of {shape[1]} x {shape[0]} pixels")
+    return np.frombuffer(data, dtype).reshape(shape)
+
+
+def _points(values, name: str) -> np.ndarray:
+    """The *values* of a request as rows of x, y, and z."""
+    with suppress(TypeError, ValueError, OverflowError):
+        rows = np.asarray(values, dtype=np.float64).reshape(-1, 3)
+        if len(rows) and np.isfinite(rows).all():
+            return rows
+    raise ValueError(f"{name} must hold numbers for x, y, and z")
 
 
 def _holding(arr: np.ndarray, value: int) -> np.ndarray:
@@ -977,6 +1002,7 @@ class SessionManager:
             target = same[0] if same else max(state.label_group, default=0) + 1
             merged = same[1:]                      # a stroke bridging two same-color cells merges them
             groups[target] = group
+        _check_label(max(target, group))
         whole = _union([box, *(state.label_box[lab] for lab in merged)])
         labels = state.current_mask_volume[whole].astype(np.uint32)
         for lab in merged:
@@ -1046,7 +1072,9 @@ class SessionManager:
         the stroke's bounding box (clipped to ``shape`` = (Z, Y, X)) and its origin,
         or ``(None, None)`` when nothing lands inside the volume."""
         R = max(0.5, float(radius))
-        pts = np.asarray(centers, dtype=np.float64).reshape(-1, 3)
+        pts = _points(centers, "a stroke")
+        if max(R, np.abs(pts).max()) > 10 * max(shape):   # (the sweep takes one step per half radius)
+            raise ValueError("the stroke is far outside the volume")
         if snap:
             pts = np.floor(pts) + 0.5
         if len(pts) > 1:                                  # sweep: samples <= R / 2 apart
@@ -1089,6 +1117,13 @@ class SessionManager:
 
     # ----- whole-cell ops: 3D colour picker + 3D fill (merge / delete) -----
 
+    @staticmethod
+    def _voxel(mv: np.ndarray, z: int, axis: int, y: int, x: int) -> Optional[tuple]:
+        """The index of row *y* and column *x* on slice *z* along *axis*, None outside *mv*."""
+        voxel = [y, x]
+        voxel.insert(axis % 3, z)
+        return tuple(voxel) if all(0 <= v < n for v, n in zip(voxel, mv.shape)) else None
+
     @_locked
     def label_at(self, state: SessionState, z: int, axis: int, y: int, x: int):
         """The (label, group) at a voxel — the 3D colour picker. Picks a whole
@@ -1096,11 +1131,10 @@ class SessionManager:
         mv = state.current_mask_volume
         if mv is None:
             return 0, 0
-        plane = np.take(mv, int(z), axis=int(axis) % 3)
-        H, W = plane.shape
-        if not (0 <= int(y) < H and 0 <= int(x) < W):
+        voxel = self._voxel(mv, z, axis, y, x)
+        if voxel is None:
             return 0, 0
-        lab = int(plane[int(y), int(x)])
+        lab = int(mv[voxel])
         self.ensure_ncolor(state)
         return lab, int((state.label_group or {}).get(lab, 0))
 
@@ -1113,13 +1147,10 @@ class SessionManager:
         mv = state.current_mask_volume
         if mv is None:
             return 0
-        axis = int(axis) % 3
-        idx = [0, 0, 0]
-        idx[axis] = int(z)
-        others = [i for i in range(3) if i != axis]
-        idx[others[0]] = int(y)
-        idx[others[1]] = int(x)
-        return self._fill_component(state, tuple(idx), group=group,
+        voxel = self._voxel(mv, z, axis, y, x)
+        if voxel is None:
+            return 0
+        return self._fill_component(state, voxel, group=group,
                                     target_label=target_label, erase=erase)
 
     @_locked
@@ -1141,9 +1172,6 @@ class SessionManager:
         new cell so other components of the label keep their identity."""
         from scipy import ndimage
         mv = state.current_mask_volume
-        voxel = tuple(int(v) for v in voxel)
-        if not all(0 <= v < n for v, n in zip(voxel, mv.shape)):
-            return 0
         L = int(mv[voxel])
         if L <= 0:
             return 0
@@ -1188,6 +1216,7 @@ class SessionManager:
             else:
                 target = max(state.label_group) + 1   # only a piece → split it into a new cell of that color
             groups[target] = group
+        _check_label(max(target, group))
         labels = state.current_mask_volume[box].astype(np.uint32)
         labels[cell] = target
         self._record_edit(state, box, labels, groups)
@@ -1202,15 +1231,13 @@ class SessionManager:
             return None
         NZ, NY, NX = mv.shape
         dims = np.array([NX, NY, NZ], dtype=np.float64)
-        ro = np.asarray(ro, dtype=np.float64)
-        rd = np.asarray(rd, dtype=np.float64)
+        (ro,), (rd,), (bmin,), (bmax,) = (_points(value, name)[:1] for value, name in (
+            (ro, "ro"), (rd, "rd"), (box_min, "boxMin"), (box_max, "boxMax")))
         n = np.linalg.norm(rd)
-        if n == 0:
+        span = bmax - bmin
+        if n == 0 or not span.all():
             return None
         rd = rd / n
-        bmin = np.asarray(box_min, dtype=np.float64)
-        bmax = np.asarray(box_max, dtype=np.float64)
-        span = bmax - bmin
         inv = 1.0 / np.where(rd == 0, 1e-9, rd)
         t1 = (bmin - ro) * inv
         t2 = (bmax - ro) * inv
@@ -1271,9 +1298,8 @@ class SessionManager:
         tight = _bounds(changed)
         changed = changed[tight]
         before, after = _Values(inside[tight][changed]), _Values(labels[tight][changed])
-        if changed.size and after.labels[-1] > _MAX_LABEL:
-            raise BadRequest("no free label", detail=f"Labels go up to {_MAX_LABEL}. Open the stack again: "
-                                                     "that numbers its cells anew.")
+        if changed.size:
+            _check_label(after.labels[-1])
         involved = {*before.labels.tolist(), *after.labels.tolist(), *groups}
 
         def colors():
@@ -1513,7 +1539,8 @@ class SessionManager:
         axis = int(axis) % 3
         z = max(0, min(int(z), vol.shape[axis] - 1))
         box = tuple(slice(z, z + 1) if a == axis else slice(0, n) for a, n in enumerate(vol.shape))
-        labels = _narrow_labels(np.frombuffer(data, dtype=np.dtype(dtype))).reshape([s.stop - s.start for s in box])
+        plane = [n for a, n in enumerate(vol.shape) if a != axis]
+        labels = np.expand_dims(_narrow_labels(_pixels(data, dtype, plane)), axis)
         self._editable_mask(state)
         self._record_edit(state, box, labels)
 

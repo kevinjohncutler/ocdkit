@@ -23,7 +23,7 @@ from ..schemas import (
     OpenMaskPayload,
     SessionPayload,
 )
-from ..session import SESSION_MANAGER, SessionState
+from ..session import SESSION_MANAGER, SessionState, _pixels
 from ..state_store import STATE_STORE
 from ..uploads import is_upload, save_upload
 
@@ -88,6 +88,17 @@ def _check_open(state: SessionState, image: Optional[str]) -> None:
 
 
 @contextmanager
+def _checking_values():
+    """Answer 400, with the reason, to a request with values that make no sense."""
+    try:
+        yield
+    except ValueError as exc:
+        raise BadRequest(detail=str(exc)) from exc
+    except OverflowError as exc:
+        raise BadRequest(detail="a number is too large") from exc
+
+
+@contextmanager
 def _editing(session_id: str, image: Optional[str]):
     """The session, held for an edit made on ``image``, so that the edit does not reach
     the mask of another one."""
@@ -95,7 +106,7 @@ def _editing(session_id: str, image: Optional[str]):
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    with state.lock:
+    with state.lock, _checking_values():
         _check_open(state, image)
         yield state
 
@@ -109,7 +120,13 @@ async def _raw_body(request: Request) -> bytes:
 
 
 async def _json_body(request: Request) -> dict:
-    return await request.json()
+    try:
+        body = await request.json()
+    except ValueError:                         # (no JSON, or no text at all)
+        body = None
+    if not isinstance(body, dict):
+        raise BadRequest(detail="the request must hold a JSON object")
+    return body
 
 
 # ----- routes -------------------------------------------------------------
@@ -368,11 +385,7 @@ def api_put_mask_slice(session_id: str, request: Request, z: int = 0, axis: int 
                        data: bytes = Depends(_raw_body), image: Optional[str] = None) -> dict:
     """Persist edited label bytes back into mask slice ``z`` along ``axis``."""
     with _editing(session_id, image) as state:
-        dtype = request.headers.get("X-Mask-Dtype", "uint32")
-        try:
-            SESSION_MANAGER.set_mask_slice(state, z, data, dtype, axis)
-        except ValueError as exc:
-            raise BadRequest("mask_write_failed", detail=str(exc)) from exc
+        SESSION_MANAGER.set_mask_slice(state, z, data, request.headers.get("X-Mask-Dtype", "uint32"), axis)
         return _edit_reply(state)
 
 
@@ -402,12 +415,9 @@ def api_paint_sphere(session_id: str, z: int = 0, axis: int = 0, group: int = 1,
         if vol is None:
             raise BadRequest("no_volume")
         sshape = [vol.shape[a] for a in range(3) if a != (int(axis) % 3)]
-        try:
-            footprint = np.frombuffer(data, dtype=np.uint8).reshape(sshape).astype(bool)
-            written = SESSION_MANAGER.paint_sphere(state, z, axis, group, radius, footprint,
-                                                   label=label if label >= 0 else None)
-        except ValueError as exc:
-            raise BadRequest("paint_failed", detail=str(exc)) from exc
+        footprint = _pixels(data, "uint8", sshape).astype(bool)
+        written = SESSION_MANAGER.paint_sphere(state, z, axis, group, radius, footprint,
+                                               label=label if label >= 0 else None)
         return _edit_reply(state, label=written)
 
 
@@ -419,11 +429,8 @@ def api_paint_balls(session_id: str, group: int = 1, radius: float = 1.0, snap: 
     ``group``, merged into adjacent same-color cells (group 0 erases), or with
     cell ``label`` exactly when ``label >= 0``."""
     with _editing(session_id, image) as state:
-        try:
-            written = SESSION_MANAGER.paint_balls(state, body.get("centers") or [], radius, group, bool(snap),
-                                                  label=label if label >= 0 else None)
-        except ValueError as exc:
-            raise BadRequest("paint_failed", detail=str(exc)) from exc
+        written = SESSION_MANAGER.paint_balls(state, body.get("centers"), radius, group, bool(snap),
+                                              label=label if label >= 0 else None)
         return _edit_reply(state, label=written)
 
 
@@ -494,8 +501,9 @@ def api_pick_ray(session_id: str, body: dict = Depends(_json_body)) -> dict:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    lab, grp, vc = SESSION_MANAGER.pick_ray(
-        state, body.get("ro"), body.get("rd"), body.get("boxMin"), body.get("boxMax"))
+    with _checking_values():
+        lab, grp, vc = SESSION_MANAGER.pick_ray(
+            state, body.get("ro"), body.get("rd"), body.get("boxMin"), body.get("boxMax"))
     return {"label": lab, "group": grp, "voxel": vc}
 
 
