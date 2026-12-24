@@ -249,7 +249,7 @@
 
     let slice = (typeof _vs.slice === "number") ? _vs.slice
               : (typeof cfg.currentSlice === "number") ? cfg.currentSlice : (depthOf(0) >> 1);
-    let shownSlice = slice;   // the one on screen, which edits are made on, while `slice` loads
+    let shownSlice = cfg.currentSlice ?? slice;   // the one on screen, which edits are made on, while `slice` loads
     slider.min = "0";
     slider.max = String(Math.max(0, depthOf(curAxis) - 1));
     slider.value = String(slice);

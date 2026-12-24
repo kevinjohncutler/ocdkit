@@ -152,15 +152,35 @@ def test_a_late_slice_does_not_move_the_strokes_on_another_axis(page, viewer_ser
     assert np.argwhere(state.current_mask_volume != before).tolist() == [[2, 20, x] for x in range(3)]
 
 
-def test_the_slice_chosen_while_another_axis_loads_is_shown(page, viewer_server, tmp_path, monkeypatch):
+def _late_slice(monkeypatch, *late):
+    """The image of the slice ``(z, axis)`` takes a while."""
     encode = SESSION_MANAGER.encode_slice_png
 
-    def late(state, z, axis=0):
-        if (z, axis) == (20, 1):                               # the first slice of that axis
+    def slow(state, z, axis=0):
+        if (z, axis) == late:
             time.sleep(0.8)
         return encode(state, z, axis)
 
-    monkeypatch.setattr(SESSION_MANAGER, "encode_slice_png", late)
+    monkeypatch.setattr(SESSION_MANAGER, "encode_slice_png", slow)
+
+
+def test_a_stroke_while_the_page_goes_back_to_its_slice(page, viewer_server, tmp_path, monkeypatch):
+    """A page shows the slice of the server until the one that it had shown before is there."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
+    page.evaluate("window.__volumeMode.showSlice(1)")
+    page.wait_for_timeout(300)
+    state.volume_slice = 3                                     # what a restart of the server does
+    _late_slice(monkeypatch, 1, 0)
+    page.reload(wait_until="commit")
+    page.wait_for_function("() => window.__volumeMode")
+    page.evaluate(STROKE)
+    page.wait_for_timeout(1500)
+    assert page.evaluate("window.__volumeMode.getSlice()") == 1
+    assert [z for z in range(6) if state.current_mask_volume[z].any()] == [3]
+
+
+def test_the_slice_chosen_while_another_axis_loads_is_shown(page, viewer_server, tmp_path, monkeypatch):
+    _late_slice(monkeypatch, 20, 1)                            # the first slice of that axis
     _open(page, viewer_server, _segmentable(tmp_path))
     page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
     page.evaluate("window.__volumeMode.showSlice(6)")
