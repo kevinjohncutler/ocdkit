@@ -279,6 +279,25 @@ def test_another_stack_does_not_wait_for_a_segmentation(page, viewer_server, tmp
     assert np.count_nonzero(tifffile.imread(tmp_path / "bars_masks_edited.tif")) == 3
 
 
+def test_the_page_says_what_the_next_image_waits_for(page, viewer_server, tmp_path):
+    """A stroke after Segment goes to the server after it, and the next image after both."""
+    _open(page, viewer_server, _segmentable(tmp_path))
+    other = str(_stack(tmp_path, "b"))
+    _slow(page, "segment", 2000)
+    status = page.locator("#volumeStatus")
+    with page.expect_navigation(wait_until="networkidle", timeout=20000):
+        page.evaluate("(path) => { runSegmentation(); " + STROKE + "; ViewerFileNav.openImageByPath(path); }", other)
+        page.wait_for_function("document.getElementById('volumeStatus').classList.contains('visible')", timeout=1500)
+        assert status.inner_text() == "The next image opens when the segmentation and your edits are done"
+    assert np.count_nonzero(tifffile.imread(tmp_path / "bars_masks_edited.tif")) > 3
+
+    _slow(page, "paint_sphere/", 1000)                         # a slow line, and an image that is not there
+    page.evaluate("() => { " + STROKE + "; ViewerFileNav.openImageByPath('/no/such/image.tif'); }")
+    page.wait_for_function("document.getElementById('volumeStatus').classList.contains('visible')", timeout=900)
+    assert status.inner_text() == "The next image opens when your edits are done"
+    page.wait_for_function("!document.getElementById('volumeStatus').classList.contains('visible')", timeout=5000)
+
+
 @pytest.mark.parametrize("leaves", [False, True], ids=["on the image", "past the image"])
 def test_no_answer_replaces_the_slice_under_a_stroke(page, viewer_server, tmp_path, leaves):
     """Strokes are held with the mouse while the slice is segmented: a stroke stays what it

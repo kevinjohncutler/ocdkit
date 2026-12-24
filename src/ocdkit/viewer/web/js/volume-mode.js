@@ -465,8 +465,17 @@
     function sendEdit(path, query, init, failed) {
       return enqueueEdit(() => post(path, query + (query ? "&" : "?") + IMAGE, init, failed));
     }
-    // (awaited before another image opens; a segmentation still running is then dropped)
-    window.__viewerVolumeEditsSent = () => lastEdit;
+    // Awaited before another image opens. A segmentation still running is then dropped, but
+    // the edits made after it wait for it, so the page says what it is waiting for.
+    window.__viewerVolumeEditsSent = async () => {
+      const done = lastEdit;
+      const segmenting = waiting > editsWaiting ? "the segmentation and " : "";
+      const text = `The next image opens when ${segmenting}your edits are done`;
+      const timer = setTimeout(() => showStatus(text, 2 ** 31 - 1), 300);   // (most edits take less)
+      await done;
+      clearTimeout(timer);
+      if (statusEl.textContent === text) showStatus(text, 0);
+    };
     function edited(j) {
       waiting -= 1;
       if (j === undefined) return;
