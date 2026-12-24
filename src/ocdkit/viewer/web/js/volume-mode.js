@@ -352,10 +352,35 @@
     // the picture is still the one of the old axis, and nothing may be edited on it.
     let sliceThere = window.__viewerImagePending === false;
     window.__viewerSliceMissing = () => mode !== "3d" && !sliceThere;
+    // An image that fails is loaded once more. If that fails too, the next choice of a
+    // slice or of the axis tries again.
+    let imageFailed = false, retried = false;
     window.__onViewerImageFailed = () => {
+      const seq = axisSeq;
+      if (!sliceThere && !retried) {
+        retried = true;
+        setTimeout(() => { if (seq === axisSeq && !sliceThere) openAxisImage(); }, 500);
+        return;
+      }
+      imageFailed = !sliceThere;
       imageIsDone();
-      if (!sliceThere) showSlice(slice);                // try once more
+      if (imageFailed) showStatus("The slice for this axis did not load: choose a slice to try again", ERROR_MS);
     };
+    function openAxisImage() {
+      if (typeof window.__viewer_reinitialize !== "function") return;
+      const dim = sliceDims(curAxis);
+      imageFailed = false;
+      rehomeOnReady = true;
+      window.__viewer_reinitialize({
+        width: dim.width, height: dim.height, imageUrl: sliceUrl(imageSlice, curAxis) + "&t=" + Date.now(),
+        imageName: (cfg.imageName || "volume") + " [" + AXES[curAxis] + "]",
+        isVolume: true, hasVolumeMask: hasMask, volumeDepth: depthOf(curAxis),
+        volumeShape: vshape, currentSlice: imageSlice, sessionId: cfg.sessionId,
+        directoryEntries: [], directoryIndex: null,
+        hasPrev: false, hasNext: false,
+      });
+      // mask reloads via __onViewerImageReady once the new image is decoded
+    }
     window.__onViewerImageReady = function () {
       const late = !endWait;                            // it covered a slice that did not wait for it
       imageIsDone();
@@ -418,6 +443,11 @@
       if (!saveTimer) saveTimer = setTimeout(saveVolStateNow, 250);
       wanted = z;
       moveOn();
+      if (imageFailed) {
+        retried = false;
+        awaitImage(imageSlice);
+        openAxisImage();
+      }
       if (!pump) pump = pumpSlices().finally(() => { pump = null; });
       return pump;
     }
@@ -440,7 +470,7 @@
         try { await Promise.race([loadSlice(z, axis, seq), overtaken]); } catch (e) { console.warn("[viewer] slice", z, "failed:", e); }
         clearTimeout(timer);
         moveOn = () => {};
-        if (wanted === null && seq === axisSeq && shownSlice !== z) {
+        if (wanted === null && seq === axisSeq && shownSlice !== z && sliceThere) {
           showStatus(`Slice ${z + 1} did not load: slice ${shownSlice + 1} is still shown`, ERROR_MS);
           continue;
         }
@@ -468,7 +498,7 @@
       }
       const [raw, mask] = await Promise.all([rawReady, maskReady, imageDone]);
       await window.__viewerStrokeEnd();
-      if (dropped()) return;
+      if (dropped() || imageFailed) return;
       // no answer about the labels: keep the slice on screen, and do not show this one without them
       if (withMask && !mask) {
         if (window.__viewerCheckSession) window.__viewerCheckSession(sliceUrl(z, axis));
@@ -812,12 +842,15 @@
     // switch slicing axis: dimensions change, so reinit the 2D view
     async function setAxis(a) {
       a = a | 0;
-      if (a === curAxis) return;
+      if (a === curAxis) {
+        if (imageFailed) showSlice(slice);
+        return;
+      }
       await persistIfEdited();
       await window.__viewerStrokeEnd();
       wanted = null;
       curAxis = a;
-      sliceThere = false;
+      sliceThere = retried = false;
       axisSeq += 1;                                     // a slice of the old axis that still loads is dropped
       const dep = depthOf(a);
       slice = shownSlice = firstSlice(a);
@@ -827,22 +860,8 @@
       if (axisRow) axisRow.querySelectorAll("[data-axis]").forEach((x) =>
         setSegActive(x, parseInt(x.getAttribute("data-axis"), 10) === a));
       paintSliceIcon(a);
-      const dim = sliceDims(a);
-      const url = "/api/volume_slice/" + encodeURIComponent(cfg.sessionId) +
-                  "?z=" + slice + "&axis=" + a + "&t=" + Date.now();
-      if (typeof window.__viewer_reinitialize === "function") {
-        rehomeOnReady = true;
-        awaitImage(slice);
-        window.__viewer_reinitialize({
-          width: dim.width, height: dim.height, imageUrl: url,
-          imageName: (cfg.imageName || "volume") + " [" + AXES[a] + "]",
-          isVolume: true, hasVolumeMask: hasMask, volumeDepth: dep,
-          volumeShape: vshape, currentSlice: slice, sessionId: cfg.sessionId,
-          directoryEntries: [], directoryIndex: null,
-          hasPrev: false, hasNext: false,
-        });
-        // mask reloads via __onViewerImageReady once the new image is decoded
-      }
+      awaitImage(slice);
+      openAxisImage();
       saveVolState();
     }
     if (axisRow) {

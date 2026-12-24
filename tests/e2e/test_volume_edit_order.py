@@ -516,12 +516,46 @@ def test_nothing_is_edited_until_the_new_axis_is_on_screen(page, viewer_server, 
     assert changed.tolist() == [SHAPE[1] // 2]
 
 
+AXIS_1 = "document.querySelector('[data-axis=\"1\"]').click()"
+AXIS_1_SHOWN = "window.__volumeMode.getAxis() === 1 && !window.__viewerSliceMissing()"
+
+
 def test_a_failed_image_of_an_axis_is_loaded_again(page, viewer_server, tmp_path):
+    """As if it had not failed: fitted to the window too."""
     state = _open(page, viewer_server, _stack(tmp_path, "a"))
-    page.evaluate(ONE_IMAGE_FAILS)
-    page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
-    page.wait_for_function("window.__volumeMode.getAxis() === 1 && !window.__viewerSliceMissing()", timeout=10000)
-    _shows(page, state, 1, SHAPE[1] // 2)
+    views = []
+    for fail in (False, True):
+        page.evaluate("document.querySelector('[data-axis=\"0\"]').click()")
+        page.wait_for_function("window.__volumeMode.getAxis() === 0 && !window.__viewerSliceMissing()")
+        page.evaluate("viewState.scale *= 5")
+        if fail:
+            page.evaluate(ONE_IMAGE_FAILS)
+        page.evaluate(AXIS_1)
+        page.wait_for_function(AXIS_1_SHOWN, timeout=10000)
+        page.wait_for_function("window.__viewerMaskApplied === false")          # (this slice has no labels)
+        _shows(page, state, 1, SHAPE[1] // 2)
+        views.append(page.evaluate("[viewState.scale, viewState.offsetX, viewState.offsetY]"))
+    assert views[0] == pytest.approx(views[1])
+
+
+@pytest.mark.parametrize("again", [AXIS_1, "void window.__volumeMode.showSlice(5)"])
+def test_an_axis_that_did_not_load_can_be_chosen_again(page, viewer_server, tmp_path, again):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate("""() => {
+        const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+        window.__fail = true;
+        Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(url) {
+            src.set.call(this, window.__fail ? '/api/no_such_image.png' : url);
+        } }); }""")
+    page.evaluate(AXIS_1)
+    page.get_by_text("The slice for this axis did not load").wait_for()
+    assert page.evaluate("window.__viewerSliceMissing()")
+    page.evaluate("window.__fail = false")
+    page.evaluate(again)
+    z = SHAPE[1] // 2 if again == AXIS_1 else 5
+    page.wait_for_function(AXIS_1_SHOWN + f" && window.__viewerVolumeSlice().volumeSlice === {z}", timeout=10000)
+    page.wait_for_function("(any) => Boolean(window.__viewerMaskApplied) === any", arg=bool(state.current_mask_volume[:, z].any()))
+    _shows(page, state, 1, z)
 
 
 def test_a_late_image_is_the_picture_that_it_says(page, viewer_server, tmp_path):
