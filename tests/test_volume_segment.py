@@ -8,6 +8,7 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import imageio.v2 as imageio
 import numpy as np
 import pytest
 
@@ -182,6 +183,34 @@ def test_the_answer_says_that_the_last_cells_are_not_on_disk(page, monkeypatch):
             assert not SESSION_MANAGER.flush_autosave(page.state)
             assert "No space left on device" in page.segment(2, route=route)["saveError"]
         assert SESSION_MANAGER.flush_autosave(page.state)
+
+
+@pytest.mark.parametrize("dtype, background, first, second", [
+    ("int32", -1, 1, 2), ("int16", 0, 300, -7), ("float32", np.nan, 1, 2), ("int64", 0, 1, 2**32 + 1),
+    ("uint32", 0, 5, 2**32 - 3), ("uint64", 0, 1, 2**40)])
+def test_labels_of_a_plugin_never_wrap_around(page, dtype, background, first, second):
+    """Negative ones are background, as in a mask file, and too high ones are renumbered."""
+    def run(image, params):
+        mask = np.full(image.shape, background, dtype)
+        mask[2:5, 2:5], mask[2:5, 8:20] = first, second
+        return mask
+
+    REGISTRY.register(SegmentationPlugin(name="odd", version="1", description="", widgets=[], run=run))
+    page.segment(1)
+    page.segment(2)
+    ACTIVE_PLUGIN.select("odd")
+    before = page.labels[1:3].copy()
+    answer = np.frombuffer(base64.b64decode(page.segment(0)["mask"]), np.uint32).reshape(SHAPE[1:])
+    assert np.array_equal(page.labels[0], answer) and np.array_equal(page.labels[1:3], before)
+    cells = [answer[2:5, 2:5], answer[2:5, 8:20]][:1 if second < 0 else 2]
+    found = [int(np.unique(cell).item()) for cell in cells]
+    assert np.count_nonzero(answer) == sum(cell.size for cell in cells)
+    assert before.max() < min(found) and max(found) < 2**24 and len(set(found)) == len(cells)
+    # the same on a 2D image
+    imageio.imwrite(page.path.with_name("flat.png"), np.zeros(SHAPE[1:], np.uint8))
+    page.post("open_image", path=str(page.path.with_name("flat.png")))
+    flat = np.frombuffer(base64.b64decode(page.post("segment").json()["mask"]), np.uint32).reshape(SHAPE[1:])
+    assert flat.max() < 2**24 and np.array_equal(flat > 0, answer > 0)
 
 
 def test_high_labels_leave_room_for_new_cells(page):

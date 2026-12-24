@@ -118,6 +118,8 @@ class ActivePlugin:
         run was on this very image. After any other run they hold other cells, and
         the plugin runs in full.
         """
+        from .session import _file_labels
+
         source, *where = slice_of or (image,)
         run = (plugin.name, weakref.ref(source), tuple(where))
         with self._run_lock:
@@ -138,7 +140,7 @@ class ActivePlugin:
                 raise RuntimeError(f"plugin {plugin.name!r} returned mask with ndim={mask.ndim}")
             with self._lock:
                 self._last_run = run
-        return mask, extras, plugin_ms
+        return _file_labels(mask), extras, plugin_ms
 
 
 ACTIVE_PLUGIN = ActivePlugin()

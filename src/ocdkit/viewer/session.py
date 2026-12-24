@@ -192,9 +192,10 @@ _MAX_LABEL = 2**24            # the colors of cells are lists as long as the hig
 
 
 def _file_labels(arr: np.ndarray) -> np.ndarray:
-    """The labels of a mask file as the viewer keeps them. Labels too high for its lists
-    of colors (such as a background of -1 that was stored without a sign) are renumbered,
-    and also those that leave little room above them, where new cells get their labels."""
+    """The labels of a mask file or a segmentation as the viewer keeps them. Labels too high
+    for its lists of colors (such as a background of -1 that was stored without a sign) are
+    renumbered, and also those that leave little room above them, where new cells get their
+    labels."""
     arr = np.asarray(arr)
     if arr.size and arr.max() > _MAX_LABEL // 2:
         import fastremap
