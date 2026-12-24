@@ -18,6 +18,7 @@ import json
 import logging
 import math
 import os
+import re
 import secrets
 import threading
 import time
@@ -422,8 +423,11 @@ class SessionManager:
             "data:image/png;base64," + base64.b64encode(raw_bytes).decode("ascii")
         )
 
-    def _create_session_unlocked(self) -> SessionState:
-        session_id = secrets.token_urlsafe(16)
+    def _create_session_unlocked(self, session_id: Optional[str]) -> SessionState:
+        # A browser whose session is gone (the server was restarted) keeps its id: the
+        # pages that are open go on with it, and so does the cookie that a reload sends.
+        if not re.fullmatch(r"[\w-]{22}", session_id or "", re.ASCII):
+            session_id = secrets.token_urlsafe(16)
         initial_path = get_preload_image_path()
         if initial_path and initial_path.exists():
             initial_path = _absolute(initial_path)
@@ -460,7 +464,7 @@ class SessionManager:
             if state is None and session_id:
                 state = self._without_lock(self._restore_from_store_unlocked, session_id)
             if state is None:
-                state = self._without_lock(self._create_session_unlocked)
+                state = self._without_lock(self._create_session_unlocked, session_id)
             self._sessions[state.session_id] = state
             # Evict last: a browser that returns after a long time keeps its own session.
             self._touch_unlocked(state)

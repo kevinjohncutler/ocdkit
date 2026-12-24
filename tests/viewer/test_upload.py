@@ -107,6 +107,19 @@ def test_edits_are_found_when_the_same_file_is_sent_again(client, restart):
     assert _upload(client, session, 30, "other.png")["savedState"]["key"] != key
 
 
+def test_an_open_page_goes_on_after_a_restart(client):
+    """It sends the id that it has, and a reload sends the same one as a cookie."""
+    session = _session()
+    _upload(client, session, 30)
+    _restart()
+    assert _upload(client, session, 31)["sessionId"] == session
+    client.cookies.set(SESSION_COOKIE_NAME, session)
+    page = client.get("/").text
+    assert session in page and _value(session) == 31
+    for made_up in ("", "x", "a b" * 9, "x" * 5000):
+        assert SESSION_MANAGER.get_or_create(made_up).session_id not in (made_up, session)
+
+
 def test_an_upload_is_hashed_once(client, monkeypatch):
     hashed, file_digest = [], hashlib.file_digest
     monkeypatch.setattr(hashlib, "file_digest", lambda *args: hashed.append(1) or file_digest(*args))

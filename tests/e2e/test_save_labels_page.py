@@ -160,6 +160,9 @@ def test_the_edits_on_an_upload_outlive_the_server(page, tmp_path):
     assert np.count_nonzero(_download(page, a)) == painted
     _upload(page, a)
     assert _painted(page) == painted
+    assert np.count_nonzero(_download(page, a)) == painted      # (the page goes on in the same session)
+    _reload(page, a.name)
+    assert _painted(page) == painted
 
 
 @pytest.mark.parametrize("saved, groups, cells", [
