@@ -1573,19 +1573,27 @@ class SessionManager:
         """Hold the session while its image or mask is replaced, after writing a
         pending edit of the one it has."""
         with state.save_lock, state.lock:
-            self._leave_mask(state)
-            yield
+            image, labels, kept = state.current_path, state.current_mask_volume, self._leave_mask(state)
+            try:
+                yield
+            finally:
+                if kept and state.current_path == image and state.current_mask_volume is labels:
+                    self._unwritten.pop(kept, None)      # nothing came in their place: they are still
+                    self.schedule_autosave(state)        # open, and must not be in their own way
 
-    def _leave_mask(self, state: SessionState) -> None:
+    def _leave_mask(self, state: SessionState) -> Any:
         """Write the pending edit of a mask the session is about to drop. If that
-        fails the labels are kept, for when the volume is opened again."""
+        fails the labels are kept, for when the volume is opened again. Returns their key
+        in ``_unwritten``, or None."""
         with state.save_lock, state.lock:
             if not self.flush_autosave(state):
                 dest = self._lasting(state, self._mask_destination(state))
                 others = state.mask_conflict or dest in self._unwritten
-                self._unwritten[(state.session_id, state.current_path) if others else dest] = _Unwritten(
+                key = (state.session_id, state.current_path) if others else dest
+                self._unwritten[key] = _Unwritten(
                     dest, state.current_mask_volume, state.mask_source_path, state.mask_seen)
                 state.mask_unsaved = False
+                return key
 
     def flush_all(self) -> None:
         """Write every pending edit, before the server stops."""

@@ -377,6 +377,29 @@ def test_edit_that_cannot_be_saved_comes_back_with_its_volume(locked_folder, tmp
     assert _saved(locked_folder / "vol_masks_edited.tif")
 
 
+@pytest.mark.parametrize("button", ["open_mask", "auto_mask"])
+def test_edits_are_not_in_their_own_way_when_no_other_mask_was_opened(locked_folder, tmp_path, button):
+    """The labels stay open, so they are saved as soon as their folder can be written."""
+    from fastapi.testclient import TestClient
+    from ocdkit.viewer.app import create_app
+
+    state = _open(_volume(tmp_path, "bare", masks=False))
+    SESSION_MANAGER.set_mask(state, locked_folder / "vol_masks.tif")
+    _paint(state)
+    assert not SESSION_MANAGER.flush_autosave(state)
+    # a mask of another shape, and a volume that has no mask of its own
+    tifffile.imwrite(tmp_path / "wrong.tif", np.ones((3, 9, 9), np.uint8), photometric="minisblack")
+    r = TestClient(create_app()).post(f"/api/{button}", json={
+        "sessionId": state.session_id, "path": str(tmp_path / "wrong.tif")})
+    assert r.status_code == 400 if button == "open_mask" else r.json() == {"loaded": False, "path": None}
+    assert state.mask_unsaved and _painted(state.current_mask_volume)
+    locked_folder.chmod(0o755)
+    _paint(state, label=6, z=2)
+    assert SESSION_MANAGER.flush_autosave(state), state.save_error
+    edited = locked_folder / "vol_masks_edited.tif"
+    assert _saved(edited) and _saved(edited, 6, 2) and state.save_error is None
+
+
 def test_save_of_an_uploaded_volume_sends_the_file(tmp_path, monkeypatch):
     """The folder of an upload goes away with the server, so a file in it is not saved."""
     from fastapi.testclient import TestClient
