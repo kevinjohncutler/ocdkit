@@ -157,6 +157,24 @@ def test_2d_switching_modes_keeps_the_labels(page2d):
         assert np.array_equal(_mask(pg), labels), mode       # labels come back unchanged
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_2d_removing_one_cell_and_undo(page2d, mode):
+    """0, then G, then a click removes the cell under the cursor and nothing else; one undo brings it back."""
+    pg = page2d
+    _set_mode(pg, mode)
+    before = _mask(pg)
+    pg.mouse.move(*_client_xy(pg, 20, 20))
+    pg.keyboard.press("0")
+    pg.keyboard.press("g")
+    _click(pg, 20, 20)                                       # cell A, which touches B
+    want = before.copy()
+    want[10:40, 10:40] = 0
+    assert np.array_equal(_mask(pg), want)
+    pg.keyboard.press("Control+z")
+    pg.wait_for_timeout(150)
+    assert np.array_equal(_mask(pg), before)
+
+
 @pytest.mark.parametrize("mode", ["shuffle", "sequential"])
 def test_2d_label_mode_stroke_paints_the_label(page2d, mode):
     pg, labels = page2d, page2d._labels

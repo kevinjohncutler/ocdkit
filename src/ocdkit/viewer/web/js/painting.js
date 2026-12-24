@@ -2149,7 +2149,9 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
     } else {
       notifyMaskDirty(ctx, indices);
     }
-    const verify = collectComponentIndices(startIdx, 0, tracker, ctx);
+    // Background left over at the start point. Not after filling WITH background (removing a cell): then the start point
+    // belongs to the whole background, and recording it as a second change made the first undo do nothing.
+    const verify = paintLabel === 0 ? null : collectComponentIndices(startIdx, 0, tracker, ctx);
     if (verify && verify.length) {
       const verifyBefore = new Uint32Array(verify.length);
       const verifyAfter = new Uint32Array(verify.length);
