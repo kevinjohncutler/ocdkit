@@ -946,6 +946,10 @@
      *  rotates instead (as space pans in 2D). */
     setBrushHandler(h) { this._brushHandler = h || null; }
 
+    /** Whether a brush stroke is being painted. Only this view has its preview, and
+     *  updateLabels would replace it. */
+    isPainting() { return this._isPainting(); }
+
     /** World-space pick ray for a canvas pixel — same math as the render shader
      *  (WebGPU depth near=0/far=1, column-major invViewProj), so a pick matches
      *  exactly what's drawn. Returns {ro, rd, boxMin, boxMax} for the server. */
@@ -967,6 +971,7 @@
       const on = (type, fn, opts) => c.addEventListener(type, fn, { ...opts, signal });
       let drag = 0, lx = 0, ly = 0;   // 0 none, 1 rotate, 2 pan
       let painting = null;             // a 3D brush stroke: { tool, value, centers }
+      this._isPainting = () => !!painting;
       on("contextmenu", (e) => e.preventDefault());
       // ── 3D brush: hover preview and painting (draw / erase tools) ──
       const brushTool = () => {
@@ -997,7 +1002,14 @@
         return b;
       };
       on("pointerleave", () => { if (!painting && self._brush) self.setBrush(null); });
+      // Commit the stroke, if there is one (one undo step). Returns whether there was.
+      const endStroke = () => {
+        const p = painting; painting = null;
+        if (p && p.centers.length && self._brushHandler) self._brushHandler.onStroke(p.centers, p.value);
+        return !!p;
+      };
       on("pointerdown", (e) => {
+        endStroke();                                    // (a second finger breaks it off)
         const tool = e.button === 0 && !e.shiftKey && !spaceDown() ? brushTool() : null;
         if (tool) {                                     // paint (space + drag rotates instead)
           const h = self._brushHandler, value = h.value(tool);
@@ -1024,16 +1036,14 @@
         lx = e.clientX; ly = e.clientY; c.setPointerCapture(e.pointerId);
         if (self._brush) self.setBrush(null);
       });
-      on("pointerup", (e) => {
-        if (painting) {                                 // commit the stroke (one undo step)
-          const p = painting; painting = null;
-          try { c.releasePointerCapture(e.pointerId); } catch (_) {}
-          if (p.centers.length && self._brushHandler) self._brushHandler.onStroke(p.centers, p.value);
-          return;
-        }
-        const was = drag; drag = 0; try { c.releasePointerCapture(e.pointerId); } catch (_) {}
+      const release = (e) => {
+        try { c.releasePointerCapture(e.pointerId); } catch (_) {}
+        if (endStroke()) return;
+        const was = drag; drag = 0;
         if (was) ensureAnim();                          // full-quality frame on release
-      });
+      };
+      on("pointerup", release);
+      on("pointercancel", release);
 
       // ── Input loop (orbit / pan / zoom) ─────────────────────────────────
       // Pointer and wheel deltas accumulate between frames; each animation frame

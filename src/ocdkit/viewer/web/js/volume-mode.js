@@ -293,11 +293,7 @@
         await window.__viewerStrokeEnd();
         if (kind !== maskKind()) return;                     // the mode changed mid-fetch (its reload follows)
         if (seq !== maskSeq || z !== shownSlice || axis !== curAxis) return;   // so did the labels or the slice
-        if (queue !== sent) {                                // without the edits made since: load it after those
-          labelsOld = true;
-          await showEdited();
-          return;
-        }
+        if (queue !== sent) { await loadAfterEdits(); return; }
         if (labels) applyNColorPalette();   // set the per-group palette BEFORE the mask render
         window.__viewerSetMaskSlice(labels);
       } catch (e) { /* leave current mask on transient error */ }
@@ -487,6 +483,11 @@
       if (waiting) return;                              // (once, after the last of them)
       if (labelsOld) { labelsOld = false; await labelsChanged(); }
     }
+    // The labels that came for a view are without the edits made since: load them after those.
+    function loadAfterEdits() {
+      labelsOld = true;
+      return showEdited();
+    }
     // The server writes its labels a moment after the last edit, so the reply to that one
     // cannot say whether it worked. Ask once edits have settled.
     const SAVE_URL = "/api/save_mask/" + encodeURIComponent(cfg.sessionId) + "?" + IMAGE;
@@ -579,7 +580,7 @@
     let labelSeq = 0;
     async function refresh3DLabels() {
       mask3dStale = true;
-      const seq = ++labelSeq;           // a reply older than the latest change is dropped
+      const seq = ++labelSeq, sent = queue;   // a reply older than the latest change is dropped
       if (mode !== "3d" || !vgpu) return;
       const limit = vgpu.device.limits.maxTextureDimension3D;
       try {
@@ -589,7 +590,9 @@
           r = await request(volumeUrl("ncolor_volume", kind, limit));
           buf = await r.arrayBuffer();
         } while (kind !== maskKind());
+        while (vgpu && vgpu.isPainting()) await new Promise((later) => { setTimeout(later, 50); });
         if (!vgpu || seq !== labelSeq) return;
+        if (queue !== sent) { await loadAfterEdits(); return; }
         vgpu.updateLabels(labelArray(r.headers.get("X-Mask-Dtype"), buf));
         gpuKind = kind;
         mask3dStale = false;

@@ -170,6 +170,46 @@ def test_refused_edits_are_reported(gpu_browser, viewer_server, tmp_path):
         assert _status(pg) == "Stroke not saved: too many points"
 
 
+def _labeled(pg):
+    """How many voxels of the 3D view have a label."""
+    return pg.evaluate("window.__volumeGPU._labHost.reduce((n, v) => n + (v ? 1 : 0), 0)")
+
+
+@pytest.mark.parametrize("end", ["pointerup", "pointercancel"])
+def test_late_labels_do_not_bring_back_what_a_stroke_erases(gpu_browser, viewer_server, tmp_path, end):
+    with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
+        x, y = _center(pg)
+        _show(pg, "3d")
+        pg.evaluate("""() => {
+            selectToolMode('erase');
+            const send = window.fetch;
+            window.fetch = async (url, init) => {              // the labels take a second
+                const reply = await send(url, init);
+                if (String(url).includes('/api/ncolor_volume/')) await new Promise((r) => setTimeout(r, 1000));
+                return reply;
+            }; }""")
+        with pg.expect_response("**/api/paint_balls/**"):
+            _drag(pg, x - 60, y, 20)
+        first = _labeled(pg)
+        pg.mouse.move(x + 40, y)
+        pg.mouse.down()                                        # held while the labels of the first one arrive
+        pg.mouse.move(x + 60, y, steps=6)
+        both = _labeled(pg)
+        assert both < first
+        pg.wait_for_timeout(1500)
+        assert _labeled(pg) == both
+        if end == "pointercancel":
+            pg.evaluate("document.getElementById('volumeViewer').dispatchEvent(new PointerEvent('pointercancel'))")
+            pg.mouse.move(x + 90, y, steps=6)                  # (no longer part of the stroke)
+        else:
+            pg.mouse.up()
+        for _ in range(8):
+            assert _labeled(pg) == both
+            pg.wait_for_timeout(250)
+        assert np.count_nonzero(pg.volume.current_mask_volume) == both
+        pg.mouse.up()
+
+
 def test_failed_autosave_is_reported(gpu_browser, viewer_server, tmp_path):
     """The server saves some time after an edit; the replies to later edits carry the error."""
     with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
