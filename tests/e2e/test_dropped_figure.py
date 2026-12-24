@@ -83,14 +83,9 @@ def test_zoom_of_a_kept_figure_is_sharp_and_has_no_note(page_of):
     assert zoomed(page) == [[600], None]
 
 
-def test_dropped_hdr_figure_shows_its_small_picture(playwright_instance, viewer_server):
+def test_dropped_hdr_figure_shows_its_small_picture(gpu_browser, viewer_server):
+    page = gpu_browser.new_page(viewport={"width": 900, "height": 600})
     try:
-        chrome = playwright_instance.chromium.launch(
-            channel="chrome", headless=True, args=["--headless=new", "--enable-unsafe-webgpu"])
-    except Exception as e:                              # noqa: BLE001 - Chrome is not installed
-        pytest.skip(f"needs Google Chrome: {e}")
-    try:
-        page = chrome.new_page(viewport={"width": 900, "height": 600})
         page.goto(viewer_server["url"])                 # WebGPU needs a page with an address
         if not page.evaluate("navigator.gpu && navigator.gpu.requestAdapter().then(a => !!a)"):
             pytest.skip("needs WebGPU")
@@ -103,4 +98,4 @@ def test_dropped_hdr_figure_shows_its_small_picture(playwright_instance, viewer_
         (width,), note = zoomed(page)
         assert 0 < width < 600 and "Run the cell again" in note
     finally:
-        chrome.close()
+        page.close()

@@ -12,9 +12,10 @@ the JS frontend.
 from __future__ import annotations
 
 import socket
+import sys
 import threading
 import time
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import pytest
 
@@ -111,17 +112,30 @@ def browser(playwright_instance):
     browser.close()
 
 
-@pytest.fixture(scope="package")
-def gpu_browser(playwright_instance):
+@contextmanager
+def _gpu_chrome(playwright):
     """The installed Google Chrome, for what needs WebGPU: the bundled Chromium has
     none. Chrome can still lack a graphics device, so a test asks for an adapter too."""
+    args = ["--headless=new", "--enable-unsafe-webgpu"]
+    if sys.platform == "linux":
+        # Headless Chrome draws its pages in software on Linux, and WebGPU can compute there but
+        # not draw on a page, unless both use the software Vulkan that Chrome brings along.
+        args += ["--enable-features=Vulkan", "--use-vulkan=swiftshader", "--use-angle=swiftshader"]
     try:
-        browser = playwright_instance.chromium.launch(
-            channel="chrome", headless=True, args=["--headless=new", "--enable-unsafe-webgpu"])
+        browser = playwright.chromium.launch(channel="chrome", headless=True, args=args)
     except Exception as exc:  # Chrome not installed
         pytest.skip(f"Google Chrome unavailable: {exc}")
-    yield browser
-    browser.close()
+    try:
+        yield browser
+    finally:
+        browser.close()
+
+
+@pytest.fixture(scope="package")
+def gpu_browser(playwright_instance):
+    """One Google Chrome with WebGPU for all tests."""
+    with _gpu_chrome(playwright_instance) as browser:
+        yield browser
 
 
 @pytest.fixture

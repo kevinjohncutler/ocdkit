@@ -72,14 +72,9 @@ def test_image_larger_than_a_texture_is_sharp_when_zoomed(page, tile_server):
     assert page.evaluate("largest") <= 1024
 
 
-def test_wide_image_is_drawn_with_webgpu(playwright_instance, tile_server):
+def test_wide_image_is_drawn_with_webgpu(gpu_browser, tile_server):
+    page = gpu_browser.new_page(viewport={"width": 1000, "height": 1100})
     try:
-        chrome = playwright_instance.chromium.launch(
-            channel="chrome", headless=True, args=["--headless=new", "--enable-unsafe-webgpu"])
-    except Exception as e:                              # noqa: BLE001 - Chrome is not installed
-        pytest.skip(f"needs Google Chrome: {e}")
-    try:
-        page = chrome.new_page(viewport={"width": 1000, "height": 1100})
         messages = []
         page.on("console", lambda m: messages.append(m.text) if m.type in ("error", "warning") else None)
         image = gray_blocks(600, 9000)
@@ -93,7 +88,7 @@ def test_wide_image_is_drawn_with_webgpu(playwright_instance, tile_server):
         assert np.abs(shown - source).max() <= 1
         assert not [m for m in messages if "exture" in m]
     finally:
-        chrome.close()
+        page.close()
 
 
 def test_figure_taller_than_the_largest_canvas_is_drawn(browser, tile_server):
