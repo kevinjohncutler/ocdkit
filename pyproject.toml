@@ -30,7 +30,11 @@ dependencies = [
     "dask[array]",
     "natsort",
     "numba",
-    "aicspylibczi",
+    # .czi files: aicspylibczi where it has wheels (it would have to be compiled
+    # for Python 3.14 and later, and on ARM Linux and Windows), otherwise czifile,
+    # which is pure Python and has the interface ocdkit.io uses from Python 3.12
+    "aicspylibczi; python_version < '3.14' and platform_machine != 'aarch64' and platform_machine != 'ARM64'",
+    "czifile>=2026.3.12; python_version >= '3.14' or (python_version >= '3.12' and (platform_machine == 'aarch64' or platform_machine == 'ARM64'))",
     "ncolor>=1.5.1",
     "cmap",
     "tqdm",

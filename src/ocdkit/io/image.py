@@ -17,7 +17,7 @@ def imread(filename):
     - ``.tif`` / ``.tiff`` -> tifffile
     - ``.npy`` -> numpy
     - ``.npz`` -> numpy (key ``arr_0``)
-    - ``.czi`` -> aicspylibczi
+    - ``.czi`` -> aicspylibczi, or czifile where that is not installed
     - everything else -> imagecodecs
     """
     ext = os.path.splitext(filename)[-1].lower()
@@ -31,7 +31,10 @@ def imread(filename):
         # aicspylibczi is ~5x faster than bioio for raw pixel reads (146 MB
         # CZI: 19 ms vs 108 ms). bioio's value is its uniform multi-format
         # API and xarray output; for ndarray reads we can skip that overhead.
-        from aicspylibczi import CziFile
+        try:
+            from aicspylibczi import CziFile
+        except ImportError:     # no wheels for this Python or processor
+            return _imread_czifile(filename)
         return CziFile(filename).read_image()[0]
     else:
         try:
@@ -41,6 +44,21 @@ def imread(filename):
         except Exception as e:
             io_logger.critical('ERROR: could not read file, %s' % e)
             return None
+
+
+def _imread_czifile(filename):
+    """Read a .czi file with czifile, with the axes that aicspylibczi returns: scene, time, channel, depth, row, column."""
+    from czifile import CziFile
+    scenes = []
+    with CziFile(filename) as czi:
+        for scene in czi.scenes.values():
+            arr, dims = scene.asarray(), list(scene.dims)
+            for d in 'TCZ':       # czifile leaves out axes of length one
+                if d not in dims:
+                    arr, dims = arr[None], [d] + dims
+            order = [d for d in dims if d not in 'TCZYXS'] + list('TCZYX') + [d for d in dims if d == 'S']
+            scenes.append(arr.transpose([dims.index(d) for d in order]))
+    return np.stack(scenes)
 
 
 def imwrite(filename, arr, **kwargs):

@@ -2,6 +2,7 @@
 
 import ntpath
 import os
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -112,21 +113,33 @@ class TestImageRoundtrips:
         loaded = imread(str(path))
         assert loaded.shape == arr.shape
 
-    def test_czi_roundtrip(self):
-        fixture = Path(__file__).parent / "fixtures" / "tiny_8x8.czi"
-        if not fixture.exists():
-            pytest.skip("CZI fixture not found")
-        data = imread(str(fixture))
-        assert data is not None
-        assert data.shape[-2:] == (8, 8)
+    @pytest.fixture(params=["aicspylibczi", "czifile"])
+    def czi_reader(self, request, monkeypatch):
+        """Each of the two .czi readers in turn: aicspylibczi has no wheels for Python 3.14, where czifile takes over."""
+        pytest.importorskip(request.param)
+        if request.param == "czifile":
+            monkeypatch.setitem(sys.modules, "aicspylibczi", None)
 
-    def test_czi_multichannel(self):
-        fixture = Path(__file__).parent / "fixtures" / "multichan_3c_4x4.czi"
-        if not fixture.exists():
-            pytest.skip("CZI fixture not found")
-        data = imread(str(fixture))
-        assert data is not None
-        assert data.shape[-2:] == (4, 4)
+    @pytest.mark.parametrize("name, shape", [("tiny_8x8.czi", (1, 1, 1, 1, 8, 8)),
+                                             ("multichan_3c_4x4.czi", (1, 1, 3, 1, 4, 4))])
+    def test_czi(self, czi_reader, name, shape):
+        from ocdkit.io.figure_server import CziSliceSource
+        fixture = str(Path(__file__).parent / "fixtures" / name)
+        data = imread(fixture)
+        assert data.shape == shape
+        planes = data.reshape(shape[2], *shape[-2:])
+        for c, plane in enumerate(planes):
+            source = CziSliceSource(fixture, c, lambda arr: arr.copy())
+            assert source.shape == shape[-2:]
+            np.testing.assert_array_equal(source.get_bytes(), plane)
+
+    def test_czi_readers_agree(self, monkeypatch):
+        pytest.importorskip("aicspylibczi")
+        pytest.importorskip("czifile")
+        fixture = str(Path(__file__).parent / "fixtures" / "multichan_3c_4x4.czi")
+        first = imread(fixture)
+        monkeypatch.setitem(sys.modules, "aicspylibczi", None)
+        np.testing.assert_array_equal(imread(fixture), first)
 
     def test_jpeg_roundtrip(self, tmp_path):
         arr = (np.random.rand(8, 8, 3) * 255).astype(np.uint8)
