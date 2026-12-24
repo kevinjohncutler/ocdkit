@@ -2219,7 +2219,7 @@ function beginPinchGesture() {
   log('pinch gesture start distance=' + distance.toFixed(2) + ' angle=' + (angle * RAD_TO_DEG).toFixed(2) + ' deg');
   wheelRotationBuffer = 0;
   isPanning = false;
-  isPainting = false;
+  endStroke();
   setHoverState(imageMid, canvasMid);
   updateHoverInfo(imageMid);
   renderHoverPreview();
@@ -2260,7 +2260,7 @@ function handleTouchPointerDown(evt, pointer) {
   if (!pointerState.options.touch.enablePan) {
     return;
   }
-  isPainting = false;
+  endStroke();
   isPanning = true;
   panPointerId = evt.pointerId;
   try {
@@ -4124,9 +4124,6 @@ function performClearMasks() {
     return false;
   }
   stopInteraction(null);
-  if (typeof paintingApi.cancelStroke === 'function') {
-    paintingApi.cancelStroke();
-  }
   replaceLabels(CLEARED, { mask: new Uint32Array(maskValues.length) });
   outlineState.fill(0);
   nColorValues = null;
@@ -10062,11 +10059,23 @@ canvas.addEventListener('wheel', (evt) => {
   }
 }, { passive: false });
 
-function startPointerPan(evt) {
-  isPainting = false;
+// End the stroke, if there is one, and keep what it has painted so far: as one step to undo,
+// and on a stack also on the server.
+function endStroke() {
+  if (isPainting) {
+    canvas.classList.remove('painting');
+    isPainting = false;   // (first, so that the overlays that wait for it are rebuilt)
+    if (typeof paintingApi.finalizeStroke === 'function') {
+      paintingApi.finalizeStroke();
+    }
+  }
   if (typeof paintingApi.cancelStroke === 'function') {
     paintingApi.cancelStroke();
   }
+}
+
+function startPointerPan(evt) {
+  endStroke();
   isPanning = true;
   lastPoint = getPointerPosition(evt);
   wheelRotationBuffer = 0;
@@ -10452,19 +10461,7 @@ function stopInteraction(evt) {
     }
   }
   const wasPainting = isPainting;
-  if (wasPainting) {
-    canvas.classList.remove('painting');
-  }
-  // Mark painting complete before finalize so deferred overlay rebuild can run
-  isPainting = false;
-  if (wasPainting) {
-    if (typeof paintingApi.finalizeStroke === 'function') {
-      paintingApi.finalizeStroke();
-    }
-  }
-  if (typeof paintingApi.cancelStroke === 'function') {
-    paintingApi.cancelStroke();
-  }
+  endStroke();
   const wasPanning = isPanning;
   isPanning = false;
   spacePan = false;
@@ -10624,15 +10621,7 @@ function handleContextMenuEvent(evt) {
     }
     activePointerId = null;
   }
-  if (isPainting) {
-    if (typeof paintingApi.finalizeStroke === 'function') {
-      paintingApi.finalizeStroke();
-    }
-  }
-  if (typeof paintingApi.cancelStroke === 'function') {
-    paintingApi.cancelStroke();
-  }
-  isPainting = false;
+  endStroke();
   isPanning = false;
   spacePan = false;
   updateCursor();

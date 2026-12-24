@@ -380,20 +380,41 @@ def test_the_stack_of_another_tab_is_not_saved_for_this_one(page, viewer_server,
     assert not (tmp_path / "b_masks_edited.tif").exists()
 
 
+def _pointers(pg, *events):
+    """Pointer events at columns of row 20, all before the page draws the next frame."""
+    pg.evaluate("""(events) => {
+        const { left, top } = canvas.getBoundingClientRect();
+        const places = events.map(([, x]) => imageToScreen({ x, y: 20 }));
+        events.forEach(([type, , pointerType = 'mouse', pointerId = 1, button = 0], i) => {
+            canvas.dispatchEvent(new PointerEvent(type, { pointerId, pointerType, bubbles: true, button,
+                buttons: button ? 4 : 1, clientX: left + places[i].x, clientY: top + places[i].y }));
+        }); }""", events)
+
+
 def test_a_quick_stroke_keeps_its_end(page, viewer_server, tmp_path):
     """The mouse moves on and is released before the page draws the next frame."""
     state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
-    page.evaluate("""() => {
-        const { left, top } = canvas.getBoundingClientRect();
-        const fire = (type, x) => {
-            const at = imageToScreen({ x, y: 20 });
-            canvas.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', bubbles: true,
-                button: 0, buttons: 1, clientX: left + at.x, clientY: top + at.y }));
-        };
-        fire('pointerdown', 10);
-        fire('pointermove', 25);
-        fire('pointermove', 40);
-        fire('pointerup', 40); }""")
+    _pointers(page, ("pointerdown", 10), ("pointermove", 25), ("pointermove", 40), ("pointerup", 40))
     page.evaluate("() => window.__viewerVolumeEditsSent()")
     painted = np.flatnonzero(state.current_mask_volume.any(axis=(0, 1)))
     assert painted[0] <= 10 and painted[-1] >= 39
+
+
+@pytest.mark.parametrize("breaks", [
+    [("pointerdown", 30, "mouse", 2, 1), ("pointerup", 30, "mouse", 2, 1)],
+    [("pointerdown", 30, "touch", 2), ("pointerup", 30, "touch", 2)],
+    [("pointerdown", 30, "touch", 2), ("pointerdown", 40, "touch", 3),
+     ("pointerup", 30, "touch", 2), ("pointerup", 40, "touch", 3)],
+], ids=["mouse pan", "touch pan", "pinch"])
+def test_a_stroke_that_is_broken_off_is_kept(page, viewer_server, tmp_path, breaks):
+    state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
+    _pointers(page, ("pointerdown", 10), ("pointermove", 25), *breaks, ("pointermove", 45), ("pointerup", 45))
+    shown = _shown(page)
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    page.wait_for_timeout(300)
+    painted = np.flatnonzero(shown.any(axis=0))
+    assert painted[0] <= 10 and 24 <= painted[-1] < 40
+    assert np.array_equal(state.current_mask_volume.any(axis=0), shown > 0)
+    assert np.array_equal(_shown(page) > 0, shown > 0)
+    page.evaluate("() => { undo(); return window.__viewerVolumeEditsSent(); }")
+    assert not state.current_mask_volume.any()
