@@ -725,6 +725,22 @@ def test_an_edited_mask_that_cannot_be_read_is_not_replaced(tmp_path):
     second.mask_unsaved = False
 
 
+def test_the_labels_can_be_downloaded_when_their_file_is_damaged(tmp_path):
+    """Another program was interrupted while it wrote the file."""
+    state, img, _ = _setup(tmp_path)
+    edited = tmp_path / "vol_masks_edited.tif"
+    _paint(state)
+    assert SESSION_MANAGER.flush_autosave(state)
+    damaged = edited.read_bytes()[:4000]                  # the header is complete, the pixels are not
+    edited.write_bytes(damaged)
+    _paint(state, label=6, z=2)
+    labels = _sent(_press_save(state), edited.name, f"{edited.name} cannot be read (", cells=3)
+    assert np.array_equal(labels, state.current_mask_volume) and edited.read_bytes() == damaged
+    assert state.mask_unsaved
+    edited.unlink()
+    assert SESSION_MANAGER.flush_autosave(state) and _saved(edited, 6, 2)
+
+
 def test_a_drive_that_does_not_answer_is_not_a_missing_file(tmp_path, monkeypatch):
     """Another window saved its cells while the drive was slow: they must not be replaced."""
     state, img, _ = _setup(tmp_path)

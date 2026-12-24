@@ -1630,8 +1630,8 @@ class SessionManager:
                 other_cells = not other_image and not may_replace()
             except FileNotFoundError:
                 other_image = other_cells = False
-            except OSError as exc:
-                raise _NotReplaced(dest, f"cannot be read ({exc.strerror or exc})") from exc
+            except Exception as exc:          # (damaged: what it holds is not known either)
+                raise _NotReplaced(dest, f"cannot be read ({getattr(exc, 'strerror', None) or exc})") from exc
             if other_image:
                 raise _NotReplaced(dest, "already exists and holds the cells of another image")
             if other_cells:
