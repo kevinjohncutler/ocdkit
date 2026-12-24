@@ -398,9 +398,9 @@ class SessionState:
     encoded_image_bytes: Optional[bytes] = None
     encoded_image_mime: str = "image/png"
     last_seen: float = 0.0  # unix time of most recent access (for TTL eviction)
-    # the name of the image that the browser had open, if it could not be opened again: an
-    # upload lasts only as long as the server runs
-    lost_image: Optional[str] = None
+    # the image that the browser had open, if it could not be opened again, as its ``name`` and
+    # whether it was an ``upload``: those last only as long as the server runs
+    lost_image: Optional[dict[str, Any]] = None
 
     def edits_key(self) -> str:
         """Where the edits on the current image are saved. An upload has no lasting path,
@@ -521,14 +521,15 @@ class SessionManager:
             directory = None
             files = []
             initial_path = None
-        lost = self._store_path(session_id)
+        last = self._store_entry(session_id)
         state = SessionState(
             session_id=session_id,
             current_path=initial_path,
             directory=directory,
             files=files,
             encoded_image=None,
-            lost_image=lost and lost.name,
+            lost_image=({"name": Path(last["path"]).name, "upload": bool(last.get("upload"))}
+                        if last.get("path") else None),
         )
         self._apply_image(state, image, is_rgb, is_volume, source)
         self._maybe_auto_mask(state)
@@ -561,11 +562,10 @@ class SessionManager:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _store_path(self, session_id: str) -> Optional[Path]:
-        """The image that the session showed last."""
+    def _store_entry(self, session_id: str) -> dict:
+        """What is stored of a session: the ``path`` of the image that it showed last, among others."""
         entry = self._store_load().get(session_id)
-        path = entry.get("path") if isinstance(entry, dict) else None
-        return Path(path) if path else None
+        return entry if isinstance(entry, dict) else {}
 
     @staticmethod
     def _store_uploads(entry: Any) -> dict:
@@ -577,10 +577,12 @@ class SessionManager:
         with self._store_lock:
             data = self._store_load()
             uploads = self._store_uploads(data.pop(state.session_id, None))
-            if path is not None and state.current_volume is None and is_upload(path):
-                uploads.pop(str(path), None)      # (the last one opened is the last in the list)
-                uploads[str(path)] = state.current_image.shape[:2]
             entry = {"path": str(path)} if path is not None else {}
+            if path is not None and is_upload(path):
+                entry["upload"] = True
+                if state.current_volume is None:
+                    uploads.pop(str(path), None)  # (the last one opened is the last in the list)
+                    uploads[str(path)] = state.current_image.shape[:2]
             if uploads:
                 entry["uploads"] = dict(list(uploads.items())[-50:])
             if entry:
@@ -596,12 +598,12 @@ class SessionManager:
     def upload_shape(self, session_id: str, path: str) -> Optional[tuple[int, int]]:
         """The height and width of the 2D image *path* if a browser sent it in this session.
         A page can show such an image longer than the server has its file."""
-        shape = self._store_uploads(self._store_load().get(session_id)).get(path)
+        shape = self._store_uploads(self._store_entry(session_id)).get(path)
         return shape and tuple(shape)
 
     def _restore_from_store_unlocked(self, session_id: str) -> Optional[SessionState]:
-        path = self._store_path(session_id)
-        if path is None or not path.exists():
+        path = self._store_entry(session_id).get("path")
+        if not path or not (path := Path(path)).exists():
             return None
         try:
             image, is_rgb, is_volume, source = self._load_image_from_path(path)

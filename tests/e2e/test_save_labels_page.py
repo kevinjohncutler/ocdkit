@@ -190,6 +190,22 @@ def test_earlier_uploads_stay_in_reach(page, tmp_path):
         _wait_for_image(page, name)
 
 
+def test_the_page_promises_no_edits_for_a_file_that_has_moved(page, tmp_path):
+    """They belong to the file in its folder: a copy that the browser sends has none of them."""
+    _images(tmp_path, SIZE, names=("a",))
+    _open(page, tmp_path / "a.png")
+    _stroke(page)
+    _wait_until_saved(page)
+    (tmp_path / "a.png").rename(tmp_path / "b.png")
+    SESSION_MANAGER._sessions.clear()               # the server restarts
+    page.reload(wait_until="networkidle")
+    notice = page.locator(".viewer-notice")
+    assert "could not open a.png again. Check that it is still in its folder." in notice.inner_text()
+    assert "come back" not in notice.inner_text() and notice.get_by_role("button").count() == 1
+    notice.get_by_role("button", name="Dismiss").click()
+    assert notice.count() == 0
+
+
 @pytest.mark.parametrize("stack", [False, True], ids=["image", "stack"])
 def test_the_page_asks_for_an_upload_that_a_restart_has_removed(page, tmp_path, stack):
     if stack:
