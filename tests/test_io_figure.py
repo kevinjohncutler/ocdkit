@@ -67,12 +67,12 @@ class TestInput:
 
 def test_save_and_reload_without_utf8_as_system_encoding(tmp_path):
     """Windows writes text files in its own code page unless told otherwise."""
-    code = (
+    code = (  # ASCII only: Python on Linux cannot read other characters from a command line in this locale
         "import locale, sys\n"
         "from ocdkit.io.figure import SvgFigure\n"
         "assert locale.getencoding().lower() not in ('utf-8', 'utf8'), locale.getencoding()\n"
-        f"SvgFigure({SVG!r}).savefig(sys.argv[1])\n"
-        f"assert SvgFigure(sys.argv[1]).root[0].text == {TEXT!r}\n"
+        f"SvgFigure({SVG!a}).savefig(sys.argv[1])\n"
+        f"assert SvgFigure(sys.argv[1]).root[0].text == {TEXT!a}\n"
     )
     env = {**os.environ, "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0", "LC_ALL": "en_US.ISO8859-1"}
     path = tmp_path / "a.svg"
