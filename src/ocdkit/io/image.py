@@ -152,7 +152,7 @@ def imwrite(filename, arr, **kwargs):
         try:
             encoded = imagecodecs.jpegxl_encode(arr, effort=effort, **kwargs)
         except imagecodecs.JpegxlError as exc:
-            if arr.dtype == np.float32 and arr.min() < 0 < arr.max():
+            if arr.dtype == np.float32 and (arr < 0).any() and (arr > 0).any():
                 # libjxl 0.12 and later, at any effort for some images
                 raise ValueError("This version of the JPEG XL encoder cannot store 32-bit floats of both signs "
                                  "exactly. Save the image as .tif or .npy instead.") from exc

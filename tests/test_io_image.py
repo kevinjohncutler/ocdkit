@@ -97,6 +97,7 @@ class TestJpegXL:
     def test_floats_of_both_signs(self, tmp_path, monkeypatch, old_encoder):
         """Exact, or an error that says what to do, but never changed values. libjxl refuses them from 0.12 on."""
         arr = _noise("float32", GRAY)
+        arr[0, 0] = np.nan
         if not old_encoder:
             def refuse(*args, **options):
                 raise imagecodecs.JpegxlError("JxlEncoderProcessOutput", None)
