@@ -37,6 +37,8 @@ import itertools
 import numpy as np
 import torch
 
+from ..utils.gpu import triton_ready
+
 __all__ = ['simplex_noise', 'simplex_noise_batched', 'simplex_tables']
 
 # Constants of opensimplex.constants (the same decimal literals).
@@ -766,7 +768,7 @@ if triton is not None:
 
 
 def _get_triton():
-    return _simplex_kernel if triton is not None else None
+    return _simplex_kernel if triton is not None and triton_ready() else None
 
 
 @functools.lru_cache(maxsize=16)

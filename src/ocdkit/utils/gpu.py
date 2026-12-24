@@ -4,6 +4,8 @@ Provides a single canonical way to detect the best available torch device
 (CUDA -> MPS -> CPU) and to clear accelerator caches.
 """
 
+import functools
+import logging
 import os
 import platform
 
@@ -40,6 +42,30 @@ def supports_grid3d(device, mode: str = 'bilinear') -> bool:
         except (NotImplementedError, RuntimeError):
             _grid3d_cap[key] = False
     return _grid3d_cap[key]
+
+
+@functools.lru_cache(maxsize=1)
+def triton_ready() -> bool:
+    """True if Triton kernels can run here, not only be imported.
+
+    PyTorch's Linux wheels bring Triton along, but at its first launch Triton compiles a small C file, which needs a C
+    compiler and the headers of this Python. Many containers, clusters, and system Pythons lack one of them, and the
+    launch then raises. This starts Triton once, so that callers (torch.compile on CUDA included, which also uses
+    Triton) can take their PyTorch path instead. Call it for CUDA devices only.
+    """
+    try:
+        import triton  # noqa: F401
+        from triton.runtime import driver
+    except ImportError:
+        return False
+    try:
+        driver.active.get_current_device()
+        return True
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            'Triton cannot start (%s), so the slower PyTorch code runs instead of the GPU kernels. Triton needs a C '
+            'compiler and the Python headers, for example: apt install gcc python3-dev', type(exc).__name__)
+        return False
 
 
 def resolve_device(device=None):
