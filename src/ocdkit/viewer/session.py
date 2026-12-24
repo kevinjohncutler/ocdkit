@@ -386,7 +386,8 @@ class SessionState:
     mask_source_path: Optional[Path] = None
     mask_seen: Optional[_Seen] = None  # the mask file as it was read or written last
     mask_unsaved: bool = False         # an edit is not in the file yet
-    save_error: Optional[str] = None   # why the last save failed, until one succeeds
+    save_error: Optional[str] = None   # why the last save failed, until one succeeds ...
+    save_error_path: Optional[Path] = None   # ... and the image that it was for
     mask_conflict: bool = False        # it failed because the file has cells of somebody else
     save_timer: Any = field(default=None, compare=False, repr=False)  # debounce timer for autosave
     # Whoever changes the mask or needs all of it unchanged holds ``lock``. A save
@@ -1482,9 +1483,12 @@ class SessionManager:
 
     def edit_status(self, state: SessionState) -> dict[str, Any]:
         """What the page has to know after each change of the mask. ``saveError`` is why
-        the edited mask could not be written to its file, or None."""
+        the edited mask could not be written to its file, or None. ``saveErrorPath`` is the
+        image of that mask if it is not the one that is open now."""
+        other = state.save_error and state.save_error_path != state.current_path
         return {"canUndo": self.can_undo(state), "canRedo": self.can_redo(state),
-                "saveError": state.save_error}
+                "saveError": state.save_error,
+                "saveErrorPath": str(state.save_error_path) if other else None}
 
     # ----- saving the edited mask to disk ----------------------------------
 
@@ -1562,6 +1566,7 @@ class SessionManager:
         except Exception as exc:
             state.mask_unsaved, state.mask_conflict = True, isinstance(exc, _OtherCells)
             state.save_error = f"{dest.name}: {getattr(exc, 'strerror', None) or exc}"
+            state.save_error_path = state.current_path
             logger.error("could not save the edited mask %s: %s", dest, exc)
             raise
         state.mask_source_path = state.mask_source_path or self._drawn_mask_path(state.current_path)

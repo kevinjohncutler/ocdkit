@@ -397,6 +397,22 @@ def test_the_cells_of_another_window_are_not_replaced(page, viewer_server, tmp_p
     window.context.close()
 
 
+def test_the_notice_names_the_stack_whose_edits_wait(page, viewer_server, tmp_path):
+    """Another stack was opened before the edits were found to be in the way of others."""
+    a, b = (_stack(tmp_path, name) for name in "ab")
+    state = _open(page, viewer_server, a)
+    tifffile.imwrite(tmp_path / "a_masks_edited.tif", np.ones(SHAPE, np.uint8))   # by another program
+    with page.expect_navigation(wait_until="networkidle"):
+        page.evaluate("(path) => { " + STROKE + "; ViewerFileNav.openImageByPath(path); }", str(b))
+    notice = page.locator(NOTICE)
+    assert notice.inner_text().startswith("The cells of a.tif are not saved to a file (a_masks_edited.tif: ")
+    with page.expect_navigation(wait_until="networkidle"):
+        notice.get_by_role("button", name="Open it").click()
+    assert state.current_path == a and np.count_nonzero(state.current_mask_volume) == 6 * 36 + 3
+    notice.get_by_role("button", name="Try again").wait_for(timeout=6000)   # and here they can be downloaded
+    state.mask_unsaved = False
+
+
 def test_only_the_reload_is_offered_once_the_session_is_lost(page, viewer_server, tmp_path, monkeypatch):
     _open(page, viewer_server, _stack(tmp_path, "a"))
     with _writes_fail(monkeypatch):

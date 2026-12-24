@@ -6,9 +6,9 @@
  * A notice says how many cells are in which file, or why there is none, and then offers
  * to try `again` (by default with the same labels).
  *
- * The server also writes the labels of a volume by itself. failed({ image, again }, reason)
+ * The server also writes the labels of a volume by itself. failed({ image, again, label }, reason)
  * tells that this did not work, and settled() that it did: a page has one label file, so it
- * has one notice about it.
+ * has one notice about it. `label` is the text of the button for `again`.
  */
 (function initViewerLabelFile(global) {
   'use strict';
@@ -41,10 +41,10 @@
     hide();
     if (global.__viewerSessionLost()) return;   // (that notice says what to do)
     failing = true;
-    const { image, again = () => save(request) } = request;
+    const { image, again = () => save(request), label = 'Try again' } = request;
     global.ViewerNotice.show(NOTICE, `The cells of ${image} are not saved to a file (${reason}).`, {
       actions: [
-        { label: 'Try again', onClick: again },
+        { label, onClick: again },
         { label: 'Dismiss', onClick: hide },
       ],
     });

@@ -519,10 +519,16 @@
     // Edits still on their way over a slow connection would be lost with the page.
     window.addEventListener("beforeunload", (e) => { if (editsWaiting) e.preventDefault(); });
     // The server could not write its labels to their file (a full disk, a read-only
-    // folder). The notice stays up until a save works.
-    function showSaveError(text) {
-      if (text) window.ViewerLabelFile.failed({ image: cfg.imageName, again: save }, text);
-      else window.ViewerLabelFile.settled();
+    // folder). The notice stays up until a save works. The labels can also be those of the
+    // stack at `path`, which was open before: they come back when it is opened again.
+    function showSaveError(text, path) {
+      if (!text) window.ViewerLabelFile.settled();
+      else if (!path) window.ViewerLabelFile.failed({ image: cfg.imageName, again: save }, text);
+      else {
+        window.ViewerLabelFile.failed({
+          image: path.split(/[\\/]/).pop(), label: "Open it", again: () => window.ViewerFileNav.openImageByPath(path),
+        }, text);
+      }
     }
     // The labels changed on the server (an edit, an undo, or a redo): bring the
     // colors, the slice, the 3D view, and the undo buttons in line.
@@ -533,10 +539,10 @@
 
     // ----- server-owned undo / redo (the mask volume is the source of truth) -----
     let srvCanUndo = false, srvCanRedo = false;
-    function showEditStatus({ canUndo, canRedo, saveError }) {
+    function showEditStatus({ canUndo, canRedo, saveError, saveErrorPath }) {
       srvCanUndo = !!canUndo; srvCanRedo = !!canRedo;
       if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
-      showSaveError(saveError);
+      showSaveError(saveError, saveErrorPath);
     }
     window.__viewerVolumeActive = () => true;            // (also before there is a mask)
     window.__viewerVolumeCanUndo = () => srvCanUndo;
