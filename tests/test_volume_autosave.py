@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 import pytest
@@ -475,6 +476,109 @@ def test_mask_from_scratch_does_not_replace_a_file_it_did_not_come_from(tmp_path
     assert edited.read_bytes() == before and "already exists" in second.save_error
     edited.unlink()
     assert SESSION_MANAGER.flush_autosave(second) and _saved(edited, label=6)
+
+
+# ----- one mask file, edited in two sessions or by another program ----------
+
+OTHERS = "vol_masks_edited.tif already exists and holds other cells"
+
+
+@pytest.mark.parametrize("masks", [True, False])
+def test_cells_of_another_session_are_never_replaced(tmp_path, masks):
+    """The first one to save has the file, and the second one gets its labels as a download."""
+    img, edited = _volume(tmp_path, masks=masks), tmp_path / "vol_masks_edited.tif"
+    first, second = _open(img), _open(img)
+    _paint(first)
+    _paint(second, label=6, z=2)
+    assert SESSION_MANAGER.flush_autosave(first)
+    assert not SESSION_MANAGER.flush_autosave(second) and "other cells" in second.save_error
+    _paint(first, label=7, z=1)                           # it goes on in its file
+    assert SESSION_MANAGER.flush_autosave(first)
+    labels = _sent(_press_save(second), edited.name, OTHERS, cells=1 + masks)
+    assert _painted(labels, 6, 2) and not _painted(labels)
+    assert _saved(edited) and _saved(edited, 7, 1) and not _saved(edited, 6, 2)
+    # after the download, opening the volume again shows what is in the file, and edits it
+    SESSION_MANAGER.set_image(second, img)
+    assert np.array_equal(second.current_mask_volume, imageio.imread(edited))
+    _paint(second, label=6, z=2)
+    assert SESSION_MANAGER.flush_autosave(second)
+    _paint(first, label=8, z=3)                           # and now the first one is behind
+    assert not SESSION_MANAGER.flush_autosave(first)
+    assert _saved(edited, 6, 2) and _saved(edited, 7, 1) and not _saved(edited, 8, 3)
+    first.mask_unsaved = False
+
+
+def test_edits_that_another_session_is_in_the_way_of_come_back(tmp_path):
+    """Only in their own session: the others see the file."""
+    img, elsewhere = _volume(tmp_path), _volume(tmp_path, "elsewhere", masks=False)
+    first, second = _open(img), _open(img)
+    _paint(first)
+    _paint(second, label=6, z=2)
+    for state in (first, second):
+        SESSION_MANAGER.set_image(state, elsewhere)
+    assert _painted(_open(img).current_mask_volume) and not _painted(_open(img).current_mask_volume, 6, 2)
+    for _ in range(2):
+        SESSION_MANAGER.set_image(second, img)
+        assert _painted(second.current_mask_volume, 6, 2) and not _painted(second.current_mask_volume)
+    SESSION_MANAGER.flush_all()                           # not when the server stops either
+    assert _saved(tmp_path / "vol_masks_edited.tif") and not _saved(tmp_path / "vol_masks_edited.tif", 6, 2)
+    _press_save(second)
+
+
+def test_edits_of_two_sessions_that_cannot_be_saved_both_come_back(locked_folder, tmp_path):
+    img, elsewhere = locked_folder / "vol.tif", _volume(tmp_path, "elsewhere", masks=False)
+    first, second = _open(img), _open(img)
+    _paint(first)
+    _paint(second, label=6, z=2)
+    for state in (first, second):
+        SESSION_MANAGER.set_image(state, elsewhere)
+    SESSION_MANAGER.set_image(second, img)
+    assert _painted(second.current_mask_volume, 6, 2)
+    assert _painted(_open(img).current_mask_volume)
+    second.mask_unsaved = False
+
+
+def test_a_mask_changed_by_another_program_is_not_replaced(tmp_path):
+    state, img, _ = _setup(tmp_path)
+    edited = tmp_path / "vol_masks_edited.tif"
+    _paint(state)
+    assert SESSION_MANAGER.flush_autosave(state)
+    os.utime(edited, (1e9, 1e9))                          # only its time: the cells are the same
+    _paint(state, label=6, z=2)
+    assert SESSION_MANAGER.flush_autosave(state) and _saved(edited, 6, 2)
+    tifffile.imwrite(edited, np.full((8, 30, 30), 9, np.uint8))
+    before = edited.read_bytes()
+    _paint(state, label=7, z=1)
+    assert not SESSION_MANAGER.flush_autosave(state) and edited.read_bytes() == before
+    edited.unlink()                                       # nothing is in the way any more
+    assert SESSION_MANAGER.flush_autosave(state) and _saved(edited, 7, 1) and state.save_error is None
+
+
+def test_edits_of_the_original_mask_do_not_replace_earlier_ones(tmp_path):
+    """The original was opened by hand, although there are edits of it already."""
+    state, img, masks = _setup(tmp_path)
+    _paint(state)
+    assert SESSION_MANAGER.flush_autosave(state)
+    SESSION_MANAGER.set_mask(state, masks)
+    _paint(state, label=6, z=2)
+    assert not SESSION_MANAGER.flush_autosave(state)
+    assert _painted(_sent(_press_save(state), "vol_masks_edited.tif", OTHERS), 6, 2)
+    assert _saved(tmp_path / "vol_masks_edited.tif")
+
+
+def test_of_the_sessions_that_save_at_once_one_wins(tmp_path):
+    img = _volume(tmp_path)
+    for _ in range(20):
+        (tmp_path / "vol_masks_edited.tif").unlink(missing_ok=True)
+        states = [_open(img) for _ in range(4)]
+        for label, state in enumerate(states, 5):
+            _paint(state, label=label)
+        with ThreadPoolExecutor(4) as pool:
+            saved = list(pool.map(SESSION_MANAGER.flush_autosave, states))
+        assert saved.count(True) == 1
+        assert _saved(tmp_path / "vol_masks_edited.tif", label=5 + saved.index(True))
+        for state in states:
+            state.mask_unsaved = False
 
 
 # ----- a volume and a 2D image (its projection, for example) of one stem ----

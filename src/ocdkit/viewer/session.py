@@ -23,11 +23,12 @@ import secrets
 import threading
 import time
 import weakref
+import zlib
 from collections import OrderedDict, deque
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, NamedTuple, Optional
 
 # Eviction limits — overridable via env vars in deployment.
 import os as _os
@@ -82,6 +83,44 @@ class _NotReplaced(FileExistsError):
 
     def __init__(self, path: Path, reason: str) -> None:
         super().__init__(errno.EEXIST, reason, str(path))
+
+
+class _OtherCells(_NotReplaced):
+    """The file has been written since it was read here, or was never read here."""
+
+    def __init__(self, path: Path) -> None:
+        super().__init__(path, "already exists and holds other cells, for example from another window")
+
+
+class _Seen(NamedTuple):
+    """A mask file as a session has read or written it last."""
+    path: Path
+    stamp: tuple
+    checksum: int
+
+    @staticmethod
+    def stamp_of(path: Path) -> tuple:
+        stat = os.stat(path)
+        return stat.st_mtime_ns, stat.st_size, stat.st_ino
+
+    @staticmethod
+    def checksum_of(labels: np.ndarray) -> int:
+        return zlib.crc32(np.ascontiguousarray(labels))
+
+    def is_in(self, path: Path) -> bool:
+        """Whether *path* still holds these labels. They decide if the stamp is another one:
+        a network drive can change it when nobody has written the file."""
+        return path == self.path and (self.stamp_of(path) == self.stamp
+                                      or self.checksum_of(imageio.imread(path)) == self.checksum)
+
+
+class _Unwritten(NamedTuple):
+    """The labels of a closed volume that could not be written to their file *dest*, and
+    what a session goes on with when the volume is opened again."""
+    dest: Path
+    labels: np.ndarray
+    source: Optional[Path]
+    seen: Optional[_Seen]
 
 
 def _absolute(path) -> Path:
@@ -345,8 +384,10 @@ class SessionState:
     redo_stack: Optional[list] = None
     # original mask file; edits autosave to its *_edited sibling (None: drawn here, no file yet)
     mask_source_path: Optional[Path] = None
+    mask_seen: Optional[_Seen] = None  # the mask file as it was read or written last
     mask_unsaved: bool = False         # an edit is not in the file yet
     save_error: Optional[str] = None   # why the last save failed, until one succeeds
+    mask_conflict: bool = False        # it failed because the file has cells of somebody else
     save_timer: Any = field(default=None, compare=False, repr=False)  # debounce timer for autosave
     # Whoever changes the mask or needs all of it unchanged holds ``lock``. A save
     # holds it only while it copies the labels, and ``save_lock`` (always taken
@@ -388,9 +429,10 @@ class SessionManager:
         self._lock = threading.Lock()
         self._store_lock = threading.Lock()
         self._opening = _KeyedLocks()        # by session id: its first image is read once
-        # Edited masks that could not be written when their volume was closed, as
-        # ``{file: (labels, mask_source_path)}``. They count as the contents of that file.
-        self._unwritten: dict[Path, tuple[np.ndarray, Optional[Path]]] = {}
+        # Edited masks that could not be written when their volume was closed. By file, they
+        # count as its contents. If the file has cells of somebody else, they are for their
+        # own session only, by ``(session id, image)``.
+        self._unwritten: dict[Any, _Unwritten] = {}
         self._max_count = max_count
         self._ttl_seconds = ttl_seconds
 
@@ -613,27 +655,42 @@ class SessionManager:
         """
         path, source = _absolute(path), _absolute(source_path or path)
         with self._replacing(state):
-            unwritten = self._unwritten.get(path)
-            if unwritten is None and not path.exists():
+            if self._take_back(state, path):
+                return
+            if not path.exists():
                 raise FileNotFoundError(path)
             if state.current_volume is None:
                 raise ValueError("masks require a loaded volume")
-            arr = np.asarray(imageio.imread(path)) if unwritten is None else unwritten[0]
+            stamp = _Seen.stamp_of(path)      # before it is read, so that any later change counts
+            arr = np.asarray(imageio.imread(path))
             if not _same_shape(arr.shape, state.current_volume.shape):
                 raise ValueError(
                     f"mask shape {tuple(arr.shape)} does not match "
                     f"volume shape {tuple(state.current_volume.shape)}"
                 )
-            state.current_mask_volume = _file_labels(arr.reshape(state.current_volume.shape))
-            state.current_ncolor_volume = None
-            state.label_group = None   # fresh mask → fresh stable color map
-            state.undo_stack = None
-            state.redo_stack = None
-            state.mask_source_path = source
-            if unwritten is not None:
-                state.mask_source_path = unwritten[1]
-                del self._unwritten[path]
-                self.schedule_autosave(state)   # try again
+            self._attach_mask(state, _file_labels(arr.reshape(state.current_volume.shape)), source,
+                              _Seen(path, stamp, _Seen.checksum_of(arr)))
+
+    @staticmethod
+    def _attach_mask(state: SessionState, labels: Optional[np.ndarray], source: Optional[Path],
+                     seen: Optional[_Seen]) -> None:
+        state.current_mask_volume = labels
+        state.current_ncolor_volume = None
+        state.label_group = None   # fresh mask → fresh stable color map
+        state.undo_stack = None
+        state.redo_stack = None
+        state.mask_source_path = source
+        state.mask_seen = seen
+
+    def _take_back(self, state: SessionState, key) -> bool:
+        """Go on with the labels that could not be written, if *key* has some for this volume."""
+        kept, volume = self._unwritten.get(key), state.current_volume
+        if kept is None or volume is None or kept.labels.shape != volume.shape:
+            return False
+        del self._unwritten[key]
+        self._attach_mask(state, kept.labels, kept.source, kept.seen)
+        self.schedule_autosave(state)      # try again
+        return True
 
     # The masks of an image are beside it, under its stem: ``foo.tif`` has ``foo_masks.tif``.
     # A stack and its projection (``foo.tif`` and ``foo.png``) share that name, so only a file
@@ -646,7 +703,7 @@ class SessionManager:
         older file is shown in its place, and no other one written."""
         unwritten = self._unwritten.get(path)
         if unwritten is not None:
-            return unwritten[0].shape == shape
+            return unwritten.labels.shape == shape
         try:
             return _has_shape(path, shape)
         except OSError:
@@ -721,6 +778,8 @@ class SessionManager:
             return None
         with self._replacing(state):
             image, shape = state.current_path, state.current_volume.shape
+            if self._take_back(state, (state.session_id, image)):
+                return str(self._mask_destination(state))
             source = self._auto_mask_path(image, shape)
             if source is None:
                 return None
@@ -788,12 +847,7 @@ class SessionManager:
         """Auto-attach a sidecar/env mask to a freshly loaded volume (best effort).
         If a prior ``*_edited`` autosave exists, resume from it instead of the
         original — so reopening the volume continues your edits automatically."""
-        state.current_mask_volume = None
-        state.current_ncolor_volume = None
-        state.label_group = None
-        state.undo_stack = None
-        state.redo_stack = None
-        state.mask_source_path = None
+        self._attach_mask(state, None, None, None)
         self.try_auto_mask(state)
 
     def _list_directory_images(self, directory: Path) -> list[Path]:
@@ -1449,7 +1503,10 @@ class SessionManager:
                 with suppress(OSError):
                     write()
                 write = None
-            return self._saved(dest, labels, write)
+            answer = self._saved(dest, labels, write)
+            if state.mask_conflict and "tiff" in answer:
+                state.mask_unsaved = False   # saved in the browser: opened again, the volume has the file's cells
+            return answer
 
     def _take_mask(self, state: SessionState) -> tuple[Optional[Path], Optional[np.ndarray]]:
         """The file the mask is to be saved to (None: nothing to save) and a copy of its
@@ -1464,16 +1521,23 @@ class SessionManager:
 
     def _put_mask(self, state: SessionState, dest: Path, labels: np.ndarray) -> None:
         """Write what ``_take_mask`` gave."""
-        source = state.mask_source_path
         try:
-            self._write_mask_atomic(dest, labels, replace=source is not None)
+            state.mask_seen = self._write_labels(dest, labels, state.mask_seen)
         except Exception as exc:
-            state.mask_unsaved = True
+            state.mask_unsaved, state.mask_conflict = True, isinstance(exc, _OtherCells)
             state.save_error = f"{dest.name}: {getattr(exc, 'strerror', None) or exc}"
             logger.error("could not save the edited mask %s: %s", dest, exc)
             raise
-        state.mask_source_path, state.save_error = source or dest, None
-        self._unwritten.pop(dest, None)
+        state.mask_source_path = state.mask_source_path or dest
+        state.save_error, state.mask_conflict = None, False
+        self._unwritten.pop((state.session_id, state.current_path), None)
+
+    def _write_labels(self, dest: Path, labels: np.ndarray, seen: Optional[_Seen]) -> _Seen:
+        """Write the labels of a volume, unless *dest* holds others than were *seen* there."""
+        if dest in self._unwritten:
+            raise _OtherCells(dest)
+        stamp = self._write_mask_atomic(dest, labels, lambda: seen is not None and seen.is_in(dest))
+        return _Seen(dest, stamp, _Seen.checksum_of(labels))
 
     @contextmanager
     def _replacing(self, state: SessionState):
@@ -1488,8 +1552,10 @@ class SessionManager:
         fails the labels are kept, for when the volume is opened again."""
         with state.save_lock:
             if not self.flush_autosave(state):
-                self._unwritten[self._mask_destination(state)] = (state.current_mask_volume,
-                                                                  state.mask_source_path)
+                dest = self._mask_destination(state)
+                others = state.mask_conflict or dest in self._unwritten
+                self._unwritten[(state.session_id, state.current_path) if others else dest] = _Unwritten(
+                    dest, state.current_mask_volume, state.mask_source_path, state.mask_seen)
                 state.mask_unsaved = False
 
     def flush_all(self) -> None:
@@ -1498,32 +1564,39 @@ class SessionManager:
             states = list(self._sessions.values())
         for state in states:
             self.flush_autosave(state)
-        for dest, (labels, source) in list(self._unwritten.items()):
+        for key in list(self._unwritten):
+            kept = self._unwritten.pop(key)      # (it must not be in its own way)
             try:
-                self._write_mask_atomic(dest, labels, replace=source is not None)
-                self._unwritten.pop(dest, None)
+                self._write_labels(kept.dest, kept.labels, kept.seen)
             except Exception as exc:
-                logger.error("could not save the edited mask %s: %s", dest, exc)
+                self._unwritten[key] = kept
+                logger.error("could not save the edited mask %s: %s", kept.dest, exc)
 
     @staticmethod
-    def _write_mask_atomic(dest: Path, arr: np.ndarray, replace: bool = True,
-                           **options: Any) -> None:
+    def _write_mask_atomic(dest: Path, arr: np.ndarray, may_replace: Callable[[], bool] = lambda: True,
+                           **options: Any) -> tuple:
         """Write the labels to a temp file of its own, then put that in place in
         one step, so neither a crash nor a second writer can corrupt the saved mask.
         *options* go to ``tifffile.imwrite``. Raises when it cannot be written, or when
-        *dest* exists and must not be replaced: never if its labels have another shape."""
+        *dest* exists and must stay: if its labels have another shape, or *may_replace*
+        says so. Returns the stamp of the new file."""
         import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
         tmp = dest.with_name(f"{dest.name}.{secrets.token_hex(4)}.tmp")
         with _WRITE_LOCKS(dest):
             try:
-                taken = os.path.exists(dest) and not (replace and _has_shape(dest, arr.shape))
+                exists = os.path.exists(dest)
+                other_image = exists and not _has_shape(dest, arr.shape)
+                other_cells = exists and not other_image and not may_replace()
             except OSError as exc:
                 raise _NotReplaced(dest, f"cannot be read ({exc.strerror or exc})") from exc
-            if taken:
+            if other_image:
                 raise _NotReplaced(dest, "already exists and holds the cells of another image")
+            if other_cells:
+                raise _OtherCells(dest)
             try:
                 tifffile.imwrite(str(tmp), arr, **options)
                 _os.replace(tmp, dest)
+                return _Seen.stamp_of(dest)
             except BaseException:
                 with suppress(OSError):
                     tmp.unlink()
