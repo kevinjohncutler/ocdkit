@@ -1664,9 +1664,45 @@ button:not(:disabled):hover {
 .panel-section:has(> .pane-icon--solo) .history-icon { width: 16px; height: 16px; flex: 0 0 auto; }   /* (the tool selector's icon size) */
 /* the pane icon collapses its pane: the header row stays, the rest hides */
 .pane-icon { cursor: pointer; }
-.panel-section.panel-collapsed > :not(.panel-header):not(.pane-icon--solo) { display: none; }
+/* (important: some rows set their display in the element) */
+.panel-section.panel-collapsed > :not(.panel-header):not(.pane-icon--solo) { display: none !important; }
 /* every collapsed pane is one row: the pane icon, its inset above and below, and the border */
 .panel-section.panel-collapsed { min-height: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset) + 2px); }
+/* Floating panes (ViewerUI.floatPanes): the columns lie over an image that fills the
+   window, and pass the pointer through to it beside their panes. A collapsed pane is
+   only its icon, at the outer edge. The columns keep clear of what the device puts at
+   the edges of the window (env() needs viewport-fit=cover in the page). */
+html[data-panes="float"] {
+  --pane-margin: 14px;
+  --pane-width: calc(var(--sidebar-width) - 40px);      /* of an open pane */
+  --pane-chip: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset) + 2px);
+  --pane-left: calc(env(safe-area-inset-left, 0px) + var(--pane-margin));      /* (where the panes begin) */
+  --pane-right: calc(env(safe-area-inset-right, 0px) + var(--pane-margin));
+  --pane-top: calc(env(safe-area-inset-top, 0px) + var(--pane-margin));
+  --pane-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--pane-margin));
+}
+/* (on a touch device the number stands beside its slider, which needs the room) */
+html[data-panes="float"]:has(.slider-native) { --pane-width: 300px; }
+html[data-panes="float"] .side-panel {
+  width: auto;
+  padding: var(--pane-top) 40px var(--pane-bottom);      /* (40px toward the image: the glass casts a shadow, which a scrolling column would cut off) */
+  pointer-events: none;
+  scrollbar-width: none;
+}
+html[data-panes="float"] .side-panel::-webkit-scrollbar { display: none; }
+html[data-panes="float"] .side-panel--left { left: 0; padding-left: var(--pane-left); }
+html[data-panes="float"] .side-panel--right { right: 0; padding-right: var(--pane-right); }
+html[data-panes="float"] .side-panel > * { pointer-events: auto; flex: none; width: var(--pane-width); }
+html[data-panes="float"] .side-panel > .panel-collapsed {
+  width: var(--pane-chip);
+  height: var(--pane-chip);
+  min-height: 0;
+  align-self: flex-start;
+}
+html[data-panes="float"] .side-panel--right > .panel-collapsed { align-self: flex-end; }
+html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header { display: block; }
+html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.pane-icon) { display: none; }
+
 /* the Image header: two round buttons at the right end, the theme toggle in unit 4
    and the eye (hide the image) in unit 5 (Home is in the View pane, with the
    rotate buttons) */
@@ -2378,6 +2414,11 @@ button:not(:disabled):hover {
 }
 
 /* When colormap doesn't support offset, hide thumb and disable interaction */
+/* the same on a touch device, where the browser's own slider lies under the drawing */
+.slider--gradient-track .slider-native-track { background: var(--cmap-gradient, linear-gradient(to right, #f00, #ff0, #0f0, #0ff, #00f, #f0f, #f00)); }
+.slider--gradient-track .slider-native-fill,
+.slider--gradient-track .slider-native-cap { display: none; }
+
 .slider--gradient-track.no-offset {
   pointer-events: none;
 }
