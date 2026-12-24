@@ -195,6 +195,29 @@ def test_failed_autosave_is_reported(gpu_browser, viewer_server, tmp_path):
         assert (tmp_path / "cells_masks_edited.tif").exists()
 
 
+def test_save_waits_for_a_fill(gpu_browser, viewer_server, tmp_path):
+    """The view first asks which cell is under the cursor. Save comes after both requests."""
+    with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
+        x, y = _center(pg)
+        cells = _cells(pg)
+        _show(pg, "3d")
+        pg.evaluate("selectToolMode('fill'); window.__viewerSetCurrentColor(0);")
+        for name in ("pick_ray", "fill_ray"):
+            pg.route(f"**/api/{name}/**", lambda route: (pg.wait_for_timeout(300), route.continue_()))
+        pg.mouse.click(x, y)
+        pg.keyboard.press("ControlOrMeta+s")
+        pg.get_by_text(f"Saved {cells - 1} cells to cells_masks_edited.tif.").wait_for(timeout=10000)
+        assert np.unique(tifffile.imread(tmp_path / "cells_masks_edited.tif")).size == cells
+
+        with pg.expect_response("**/api/pick_ray/**") as miss:      # beside the cells: nothing to fill
+            pg.mouse.click(x - 230, y - 230)
+        pg.wait_for_timeout(500)
+        assert miss.value.json()["label"] == 0 and _cells(pg) == cells - 1
+        pg.keyboard.press("ControlOrMeta+z")
+        pg.wait_for_timeout(500)
+        assert _cells(pg) == cells
+
+
 def test_volume_wider_than_a_texture(gpu_browser, viewer_server, tmp_path):
     """A graphics device holds 2048 voxels per axis: the view of a wider volume draws every
     2nd voxel along x, says so, and acts on the cells it shows. A volume the device refuses

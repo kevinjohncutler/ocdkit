@@ -9269,9 +9269,8 @@ async function responseError(response) {
   return new Error(words.join(': ') || 'HTTP ' + response.status);
 }
 
-async function requestMaskRebuild() {
-  const payload = getSegmentationSettingsPayload();
-  payload.mode = 'recompute';
+async function requestMaskRebuild(settings) {
+  const payload = { ...settings, mode: 'recompute' };
   if (window.pywebview && window.pywebview.api) {
     const api = window.pywebview.api;
     if (typeof api.resegment === 'function') {
@@ -9298,12 +9297,18 @@ async function requestMaskRebuild() {
 // meantime: the answer, or the error, is then dropped.
 async function updateSegmentation(request) {
   const image = shownImage;
-  try {
-    const raw = await request();
+  const settings = getSegmentationSettingsPayload();
+  const send = async () => {
+    const raw = await request(settings);
     const payload = typeof raw === 'string' ? JSON.parse(raw) : raw;
     if (payload && payload.error) {
       throw new Error(payload.error);
     }
+    return payload;
+  };
+  try {
+    // (on a stack, the edits made before it go first)
+    const payload = await (window.__viewerVolumeSegment ? window.__viewerVolumeSegment(send) : send());
     return await showSegmentation(payload, image);
   } catch (err) {
     // (another axis of a stack is a new image on the page, but still the same stack)
@@ -9797,9 +9802,8 @@ function decodeMaskLabels(encoded) {
 // palette. Resolves to whether the mask is shown.
 async function showSegmentation(payload, image = shownImage) {
   if (payload && payload.volumeSlice !== undefined) {
-    // The server put the cells into the labels of the stack, whatever is on screen now.
+    // The server put the cells into the labels of the stack, which the page has loaded again.
     canRebuildMask = Boolean(payload.canRebuild);
-    await window.__viewerVolumeSegmented(payload);
     return true;
   }
   if (!image.isCurrent()) return false;
@@ -9946,8 +9950,7 @@ async function _fetchSegmentationEndpoint(url, payload) {
   }
 }
 
-async function requestSegmentation() {
-  const settings = getSegmentationSettingsPayload();
+async function requestSegmentation(settings) {
   if (window.pywebview && window.pywebview.api && window.pywebview.api.segment) {
     return window.pywebview.api.segment(settings);
   }

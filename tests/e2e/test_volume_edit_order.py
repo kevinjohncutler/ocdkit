@@ -1,8 +1,9 @@
-"""Edits of a volume over a slow connection, and with a second image opened
+"""Edits and segmentations of a volume over a slow connection, and with a second image opened
 in the same session: each has to reach the stack it was made on, in the order it was made,
 nothing may replace the labels under a stroke, and a failed save has to be shown."""
 from __future__ import annotations
 
+import contextlib
 import time
 
 import numpy as np
@@ -12,6 +13,7 @@ tifffile = pytest.importorskip("tifffile")
 
 from ocdkit.viewer.session import SESSION_MANAGER
 
+NOTICE = "[data-notice='volume-save']"
 SHAPE = (6, 40, 50)
 STROKE = "window.__onViewerStroke([1000, 1001, 1002], [3])"
 
@@ -44,6 +46,16 @@ def _slow(pg, path, ms=400):
             if (String(url).includes('/api/' + path)) await new Promise((r) => setTimeout(r, ms));
             return send(url, init);
         }; }""", [path, ms])
+
+
+@contextlib.contextmanager
+def _writes_fail(monkeypatch, *error):
+    def fail(*args, **kwargs):
+        raise OSError(*error or (28, "No space left on device"))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SESSION_MANAGER, "_write_mask_atomic", fail)
+        yield
 
 
 def _segmentable(folder):
@@ -104,6 +116,42 @@ def test_a_stroke_does_not_go_into_the_stack_of_another_tab(page, viewer_server,
     assert np.count_nonzero(state.current_mask_volume) == 6 * 36 + 3
 
 
+def test_segment_waits_for_the_stroke_before_it_and_an_undo_for_segment(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _segmentable(tmp_path))
+    z = page.evaluate("window.__volumeMode.getSlice()")
+    _slow(page, "paint_sphere/")
+    page.evaluate(STROKE + "; runSegmentation()")
+    _segmented(page)
+    assert _rows(state.current_mask_volume[z]) == (4, 9)       # the stroke in row 20 is replaced
+    _slow(page, "segment")
+    page.evaluate("() => { runSegmentation(); undo(); undo(); }")
+    _segmented(page)
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    assert _rows(state.current_mask_volume[z]) == (20, 20)     # both segmentations are taken back
+    assert SESSION_MANAGER.can_undo(state)
+
+
+def test_segment_takes_the_slice_it_was_asked_for(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _segmentable(tmp_path))
+    page.evaluate("window.__volumeMode.showSlice(2)")
+    _slow(page, "paint_sphere/")
+    page.evaluate(STROKE + "; runSegmentation(); window.__volumeMode.showSlice(4)")
+    _segmented(page)
+    assert [z for z in range(6) if state.current_mask_volume[z].any()] == [2]
+
+
+def test_another_stack_does_not_wait_for_a_segmentation(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _segmentable(tmp_path))
+    dialogs = []
+    page.on("dialog", lambda dialog: (dialogs.append(dialog.message), dialog.accept()))
+    _slow(page, "segment", 60000)
+    page.evaluate("() => { " + STROKE + "; runSegmentation(); }")
+    with page.expect_navigation(wait_until="networkidle", timeout=10000):
+        page.evaluate("(path) => { ViewerFileNav.openImageByPath(path); }", str(_stack(tmp_path, "b")))
+    assert state.current_path == tmp_path / "b.tif" and not dialogs
+    assert np.count_nonzero(tifffile.imread(tmp_path / "bars_masks_edited.tif")) == 3
+
+
 @pytest.mark.parametrize("leaves", [False, True], ids=["on the image", "past the image"])
 def test_no_answer_replaces_the_slice_under_a_stroke(page, viewer_server, tmp_path, leaves):
     """Strokes are held with the mouse while the slice is segmented: a stroke stays what it
@@ -148,6 +196,13 @@ def test_a_failed_save_of_the_last_edit_is_shown(page, viewer_server, tmp_path, 
     notice.get_by_role("button", name="Try again").click()
     notice.wait_for(state="detached")
     assert np.count_nonzero(tifffile.imread(tmp_path / "a_masks_edited.tif")) == 6 * 36 + 3
+
+
+def test_a_segmentation_that_is_not_on_disk_is_shown(page, viewer_server, tmp_path, monkeypatch):
+    _open(page, viewer_server, _segmentable(tmp_path))
+    with _writes_fail(monkeypatch):
+        page.evaluate("() => runSegmentation()")
+        page.locator(NOTICE).get_by_text("No space left on device").wait_for(timeout=6000)
 
 
 def test_a_quick_stroke_keeps_its_end(page, viewer_server, tmp_path):

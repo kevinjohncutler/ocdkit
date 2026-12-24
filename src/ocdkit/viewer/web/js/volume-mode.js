@@ -275,7 +275,7 @@
     }
     let maskSeq = 0;
     async function updateMaskSlice() {
-      const seq = ++maskSeq, z = shownSlice, axis = curAxis, sent = edits;
+      const seq = ++maskSeq, z = shownSlice, axis = curAxis, sent = queue;
       if (typeof window.__viewerSetMaskSlice !== "function") return;
       try {
         let labels = null, kind = maskKind();
@@ -290,7 +290,7 @@
         await window.__viewerStrokeEnd();
         if (kind !== maskKind()) return;                     // the mode changed mid-fetch (its reload follows)
         if (seq !== maskSeq || z !== shownSlice || axis !== curAxis) return;   // so did the labels or the slice
-        if (edits !== sent) {                                // without the edits made since: load it after those
+        if (queue !== sent) {                                // without the edits made since: load it after those
           labelsOld = true;
           await showEdited();
           return;
@@ -439,21 +439,38 @@
         return null;
       }
     }
-    // Send an edit to the server, which owns the labels, then show the labels it has:
-    // the edited ones, or after a refused edit the ones before it, so that a stroke
-    // which was not saved does not stay in the view. Edits go one at a time, in the order
-    // they were made: an undo must not arrive before the stroke it takes back.
-    let edits = Promise.resolve(), editsWaiting = 0, labelsOld = false;
-    function sendEdit(path, query, init, failed) {
-      editsWaiting += 1;
-      // (the image tells the server which mask is meant, if it has opened another one)
-      query += (query ? "&" : "?") + "image=" + encodeURIComponent(cfg.imagePath);
-      edits = edits.then(() => post(path, query, init, failed)).then(edited).catch(console.error);
-      return edits.then(showEdited);
+    // (the image tells the server which mask is meant, if it has opened another one)
+    const IMAGE = "image=" + encodeURIComponent(cfg.imagePath || "");
+    // Edits and segmentations go to the server, which owns the labels, one at a time and in
+    // the order they were made: an undo must not arrive before the stroke it takes back.
+    // Then the view shows the labels the server has: the edited ones, or after a refused
+    // edit the ones before it, so that a stroke which was not saved does not stay there.
+    // `send` resolves to the reply, to null if it failed, or to nothing if there was
+    // nothing to edit.
+    let queue = Promise.resolve(), waiting = 0, labelsOld = false;
+    function enqueue(send) {
+      waiting += 1;
+      const reply = queue.then(send);
+      queue = reply.catch(() => null).then(edited).catch(console.error);
+      return queue.then(showEdited).then(() => reply);
     }
-    window.__viewerVolumeEditsSent = () => edits;        // (awaited before another image opens)
+    let lastEdit = queue, editsWaiting = 0;
+    function enqueueEdit(send) {
+      editsWaiting += 1;
+      const shown = enqueue(() => send().finally(() => { editsWaiting -= 1; }));
+      lastEdit = queue;
+      return shown;
+    }
+    function sendEdit(path, query, init, failed) {
+      return enqueueEdit(() => post(path, query + (query ? "&" : "?") + IMAGE, init, failed));
+    }
+    // (awaited before another image opens; a segmentation still running is then dropped)
+    window.__viewerVolumeEditsSent = () => lastEdit;
     function edited(j) {
-      editsWaiting -= 1;
+      waiting -= 1;
+      if (j === undefined) return;
+      clearTimeout(saveCheck);
+      saveCheck = setTimeout(checkSaved, 2000);
       if (j) {
         hasMask = true; window.__viewerMaskEdited = false;
         srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
@@ -462,11 +479,9 @@
       if (!j || j.changed !== false) labelsOld = true;
     }
     async function showEdited() {
-      if (editsWaiting) return;                         // (once, after the last of them)
+      if (waiting) return;                              // (once, after the last of them)
       if (labelsOld) { labelsOld = false; await labelsChanged(); }
       else if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();   // (nothing left to undo)
-      clearTimeout(saveCheck);
-      saveCheck = setTimeout(checkSaved, 2000);
     }
     // The server writes its labels a moment after the last edit, so the reply to that one
     // cannot say whether it worked. Ask once edits have settled.
@@ -500,7 +515,7 @@
 
     // ----- server-owned undo / redo (the mask volume is the source of truth) -----
     let srvCanUndo = false, srvCanRedo = false;
-    window.__viewerVolumeActive = () => !!(cfg.isVolume && (hasMask || editsWaiting));
+    window.__viewerVolumeActive = () => !!(cfg.isVolume && (hasMask || waiting));
     window.__viewerVolumeCanUndo = () => srvCanUndo;
     window.__viewerVolumeCanRedo = () => srvCanRedo;
     window.__viewerVolumeUndo = () => sendEdit("undo", "", {}, "Undo failed");
@@ -510,11 +525,7 @@
     // (names the file too: app.js no longer knows it after an axis switch)
     window.__viewerVolumeSlice = () => (cfg.isVolume
       ? { image_path: cfg.imagePath || "", volumeSlice: slice, volumeAxis: curAxis } : {});
-    window.__viewerVolumeSegmented = async function (j) {
-      hasMask = true; mask3dStale = true; window.__viewerMaskEdited = false;
-      srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-      await labelsChanged();
-    };
+    window.__viewerVolumeSegment = enqueue;
 
     // ----- 3D colour picker + 3D fill (whole-cell merge / delete) -----
     let pickedLabel = 0;     // the cell identity captured by the picker → merge target for fill
@@ -579,19 +590,17 @@
       // no 3D fill/erase on labels you cannot see (picking a color is fine)
       if (toolMode !== "picker" && window.__viewerLabelsVisible && !window.__viewerLabelsVisible()) return;
       const init = { headers: { "content-type": "application/json" }, body: JSON.stringify(ray) };
-      await edits;                                      // (pick among the labels as they are after those)
-      const picking = toolMode === "picker";
-      const hit = await post("pick_ray", "", init, picking ? "Nothing picked" : "Fill not saved");
-      if (!hit) return;
-      const label = hit.label | 0;
-      if (picking) {
+      if (toolMode === "picker") {
+        await queue;                                    // (pick among the labels as they are after those)
+        const hit = await post("pick_ray", "", init, "Nothing picked");
+        if (!hit) return;
+        const label = hit.label | 0;
         // empty space → pick the ZERO marker (currentLabel 0) so the next stroke/
         // fill deletes; a cell → pick its colour.
         pickedLabel = label;
         if (window.__viewerSetCurrentColor) window.__viewerSetCurrentColor(label ? (nColorOn() ? (hit.group | 0) : label) : 0);
         return;
       }
-      if (!label) return;                               // fill/erase on empty → nothing to fill
       // fill: erase OR the zero-marker (currentLabel 0) → delete; a picked cell →
       // identity-merge; otherwise the current colour. Fills the CONNECTED COMPONENT
       // under the cursor (one ray call → server picks voxel + fills contiguous region).
@@ -600,7 +609,11 @@
       const q = erasing ? "?erase=1"
               : (!nColorOn() ? "?target=" + group
               : (pickedLabel ? "?target=" + pickedLabel : "?group=" + group));
-      await sendEdit("fill_ray", q, init, "Fill not saved");
+      await enqueueEdit(async () => {
+        const hit = await post("pick_ray", "", init, "Fill not saved");
+        if (hit && !hit.label) return undefined;        // fill/erase on empty → nothing to fill
+        return hit && post("fill_ray", q + "&" + IMAGE, init, "Fill not saved");
+      });
     };
 
     // ----- 3D-view brush: paint balls on the render (draw / erase tools) -----
