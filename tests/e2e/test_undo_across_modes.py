@@ -241,6 +241,39 @@ def test_a_stroke_during_the_coloring_comes_before_it(labeled):
     assert np.array_equal(_shown(page), _cells())
 
 
+def _overlay(page):
+    """The affinity graph and the outlines, which are drawn from it."""
+    return page.evaluate("""() => {
+      const count = (values) => values.reduce((sum, value) => sum + (value ? 1 : 0), 0);
+      const graph = affinityGraphInfo && affinityGraphInfo.values;
+      return [graph ? count(graph) : null, count(outlineState)];
+    }""")
+
+
+def test_undo_brings_back_the_display_as_it_was(labeled):
+    """The labels of a file have no affinity graph, those of a segmentation have one."""
+    page = labeled
+    assert _overlay(page) == [None, 0]
+    _clear(page)
+    page.keyboard.press("ControlOrMeta+z")
+    assert _overlay(page) == [None, 0]
+
+    page.evaluate("() => { affinitySegEnabled = false; }")   # so that the page builds the graph
+    _segment(page)
+    _segment(page)   # in the same step, as with a slider
+    segmented = _overlay(page)
+    assert segmented[0] and segmented[1]
+    _clear(page)
+    page.keyboard.press("ControlOrMeta+z")
+    assert _overlay(page) == segmented
+    page.keyboard.press("ControlOrMeta+z")
+    assert _overlay(page) == [None, 0]
+    page.keyboard.press("ControlOrMeta+Shift+z")
+    assert _overlay(page) == segmented
+    page.keyboard.press("ControlOrMeta+Shift+z")
+    assert _overlay(page) == [None, 0]
+
+
 def test_the_steps_need_little_memory(labeled):
     page = labeled
     _switch(page)

@@ -2029,7 +2029,6 @@ let affinityGeometryDirty = true;
 function markAffinityGeometryDirty() {
   affinityGeometryDirty = true;
   if (affinityGraphInfo) {
-    affinityGraphInfo.path = null;
     affinityGraphInfo.vertices = null;
   }
 }
@@ -3976,9 +3975,14 @@ function pushHistory(indices, before, after) {
 // Replace the labels of the whole image, as one step to undo. `mask` is what the image
 // shows, and `cells` has the cell labels if these are color groups. The step also has the
 // color mode, which says what the numbers in the mask mean: undone in order, every step
-// changes a mask of the kind that it was made on.
-function replaceLabels(kind, { mask, cells = null, active = nColorActive, label = currentLabel }) {
-  const mode = () => ({ nColorActive, hasCells: Boolean(nColorInstanceMask), currentLabel });
+// changes a mask of the kind that it was made on. And it has whether there was an affinity
+// graph, which also draws the outlines: the labels of a file come without one.
+function replaceLabels(kind, {
+  mask, cells = null, active = nColorActive, label = currentLabel, hadGraph = hasAffinityGraph(),
+}) {
+  const mode = () => ({
+    nColorActive, hasCells: Boolean(nColorInstanceMask), currentLabel, hasGraph: hadGraph,
+  });
   const step = {
     kind,
     ...ViewerHistory.diff(maskValues, mask),
@@ -4024,15 +4028,18 @@ function labelsWritten() {
 }
 
 // Bring the display and the controls in line after all labels were replaced. Another color
-// mode shows the same cells, so the affinity graph stays, with the edits made to it.
-function showReplacedLabels(kind) {
+// mode shows the same cells, so the affinity graph stays, with the edits made to it. Other
+// labels get a new one, if they had one.
+function showReplacedLabels(kind, hadGraph) {
   nColorValues = null;
   resetNColorAssignments();
   updateMaxLabelFromMask();
   if (kind === COLOR_MODE) {
     rebuildOutlineFromAffinity();
-  } else {
+  } else if (hadGraph) {
     rebuildLocalAffinityGraph();
+  } else {
+    clearAffinityGraphData();
   }
   clearColorCaches();
   markPaletteDirty();
@@ -4074,9 +4081,13 @@ function showChangedPixels(indices) {
 }
 
 function showStep(step, side) {
+  if (step.mode) {   // what comes back later: a graph can come after the labels
+    step.mode[side === 'before' ? 'after' : 'before'].hasGraph = hasAffinityGraph();
+  }
   applyStep(step, side);
   if (step.lengths) {
-    showReplacedLabels(step.kind);
+    // (a step that an earlier version saved does not say)
+    showReplacedLabels(step.kind, !step.mode || step.mode[side].hasGraph !== false);
   } else {
     showChangedPixels(step.indices);
   }
@@ -6339,6 +6350,10 @@ function drawAffinityGraphWebgl() {
 
 // Affinity graph rendering is handled exclusively by WebGL.
 
+function hasAffinityGraph() {
+  return Boolean(affinityGraphInfo && affinityGraphInfo.values);
+}
+
 function clearAffinityGraphData() {
   resetAffinityUpdateQueue();
   affinityGraphInfo = null;
@@ -6607,7 +6622,6 @@ function buildAffinityGraphSegments() {
   const { width, height, values, stepCount } = affinityGraphInfo;
   if (!values || values.length === 0 || stepCount === 0) {
     affinityGraphInfo.segments = null;
-    affinityGraphInfo.path = null;
     affinityGraphInfo.vertices = null;
     markAffinityGeometryDirty();
     return;
@@ -6615,15 +6629,6 @@ function buildAffinityGraphSegments() {
   const planeStride = width * height;
   const segments = new Array(stepCount);
   let totalEdges = 0;
-  let path = null;
-  const canUsePath = typeof Path2D === 'function';
-  if (canUsePath) {
-    try {
-      path = new Path2D();
-    } catch (err) {
-      path = null;
-    }
-  }
   for (let s = 0; s < stepCount; s += 1) {
     const [dyRaw, dxRaw] = affinitySteps[s];
     const dy = dyRaw | 0;
@@ -6643,10 +6648,6 @@ function buildAffinityGraphSegments() {
       }
       indices.add(idx);
       totalEdges += 1;
-      if (path) {
-        path.moveTo(x + 0.5, y + 0.5);
-        path.lineTo(nx + 0.5, ny + 0.5);
-      }
     }
     segments[s] = {
       color: AFFINITY_OVERLAY_COLOR,
@@ -6671,7 +6672,6 @@ function buildAffinityGraphSegments() {
     }
   }
   affinityGraphInfo.segments = segments;
-  affinityGraphInfo.path = path || null;
   affinityGraphInfo.vertices = vertices;
   affinityGeometryDirty = true;
 }
@@ -9835,10 +9835,14 @@ function applySegmentationMask(payload) {
   const labels = groups ? groups.labels : decodeMaskLabels(payload.mask);
   if (groups) growNColorPalette(groups.n);
   const last = ViewerHistory.last();
+  let hadGraph;
   if (last && last.kind === SEGMENTATION) {
     applyStep(ViewerHistory.dropLast(), 'before');   // a slider is one step, however far it goes
+    hadGraph = last.mode && last.mode.before.hasGraph;
   }
-  replaceLabels(SEGMENTATION, { mask: groups ? groups.colors : labels, cells: nColorActive ? labels : null });
+  replaceLabels(SEGMENTATION, {
+    mask: groups ? groups.colors : labels, cells: nColorActive ? labels : null, hadGraph,
+  });
   // Update max label for dynamic palette sizing
   updateMaxLabelFromMask();
   // Switching to a new mask implicitly leaves current color mode as-is; caller controls nColorActive.
