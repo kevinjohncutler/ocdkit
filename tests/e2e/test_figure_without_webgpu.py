@@ -124,9 +124,12 @@ def test_images_come_back_after_the_graphics_process_ended(own_gpu_browser, addr
 
 def test_a_figure_shown_again_after_the_graphics_process_ended_can_be_zoomed(own_gpu_browser, addresses):
     # A notebook makes the output of a cell again when it is scrolled back into view. Its zoom
-    # view then found textures of the lost device, and the page stopped.
+    # view then found textures of the lost device, and the page stopped. The full-size image
+    # comes in only after the loss here, and must not leave such textures either.
     page = own_gpu_browser.new_page(viewport={"width": 1200, "height": 500})
     page.add_init_script(TELL_LOSS)
+    held = []
+    page.route("**/hires*", lambda route: held.append(route))
     page.goto(addresses[0])
     page.wait_for_function(DRAWN, timeout=20000)
     open_zoom(page)
@@ -135,6 +138,11 @@ def test_a_figure_shown_again_after_the_graphics_process_ended_can_be_zoomed(own
     colors = colors_at(page, ZOOM)
     own_gpu_browser.new_browser_cdp_session().send("Browser.crashGpuProcess")
     page.wait_for_function("window.deviceLost")
+    assert held
+    for route in held:
+        route.continue_()
+    page.unroute("**/hires*")
+    page.wait_for_timeout(500)
     page.evaluate("""async () => {
         const html = await (await fetch(location)).text();
         document.body.replaceChildren(document.createRange().createContextualFragment(html)); }""")

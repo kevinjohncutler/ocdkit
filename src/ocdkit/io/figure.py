@@ -6474,6 +6474,7 @@ _STATIC_HDR_CONTROLLER_JS = r"""
         return r.arrayBuffer();
       })
         .then(function (buf) {
+          if (lost) return Promise.reject(410);   // (a texture of the lost device would stay in the cache)
           // _RawF16Source bytes: struct('<II', w, h) header + w*h*4 float16 RGBA,
           // LINEAR. No image decode — write the raw bits straight into the texture.
           var hdr = new Uint32Array(buf, 0, 2);
