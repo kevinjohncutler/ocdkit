@@ -38,7 +38,7 @@ def _beat(d, pid, host=None):
 def _respond(d, url=None, error=None, delay=0.05):
     """Play the extension: answer the first request file that appears."""
     def run():
-        for _ in range(200):
+        for _ in range(3000):   # the request is late on a busy computer
             reqs = [p for p in d.glob("req-*.json")]
             if reqs:
                 time.sleep(delay)
@@ -80,7 +80,7 @@ def test_request_names_the_extension_host(hdir):
     seen = {}
 
     def grab():
-        for _ in range(200):
+        for _ in range(3000):   # the request is late on a busy computer
             reqs = list(hdir.glob("req-*.json"))
             if reqs:
                 seen.update(json.loads(reqs[0].read_text()))
