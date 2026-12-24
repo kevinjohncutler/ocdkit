@@ -139,6 +139,13 @@ def gpu_browser(playwright_instance):
 
 
 @pytest.fixture
+def own_gpu_browser(playwright_instance):
+    """The same for one test only, which may end its graphics process."""
+    with _gpu_chrome(playwright_instance) as browser:
+        yield browser
+
+
+@pytest.fixture
 def page(browser, viewer_server):
     """A fresh page (and context) per test, pointed at the running viewer."""
     context = browser.new_context(viewport={"width": 1280, "height": 800})

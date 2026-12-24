@@ -375,6 +375,18 @@ def test_lost_graphics_device(gpu_browser, viewer_server, tmp_path):
         pg.wait_for_function("window.__volumeMode.gpu()")
 
 
+def test_3d_view_comes_back_after_the_graphics_process_ended(own_gpu_browser, viewer_server, tmp_path):
+    with _volume_page(own_gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
+        _show(pg, "3d")
+        colored = _colored(pg)
+        pg.evaluate("window.firstView = window.__volumeMode.gpu()")
+        own_gpu_browser.new_browser_cdp_session().send("Browser.crashGpuProcess")
+        pg.wait_for_function("window.__volumeMode.gpu() && window.__volumeMode.gpu() !== window.firstView")
+        pg.wait_for_timeout(500)
+        assert pg.evaluate("window.__volumeMode.getMode()") == "3d"
+        assert colored > 0.2 and _colored(pg) == pytest.approx(colored, abs=0.01)
+
+
 def test_failed_3d_load_can_be_tried_again(gpu_browser, viewer_server, tmp_path):
     with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
         style = pg.evaluate("window.__viewerMaskDisplayMode()")

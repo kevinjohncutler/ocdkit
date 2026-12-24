@@ -283,21 +283,12 @@
 
   // ── WebGPU renderer ──────────────────────────────────────────────────────
   const MAX_SDR_REGIONS = 32;
-  let _devicePromise = null;
-  function getDevice() {
-    if (!_devicePromise) {
-      _devicePromise = (async () => {
-        if (typeof navigator === 'undefined' || !navigator.gpu) throw new Error('WebGPU unavailable');
-        const adapter = await navigator.gpu.requestAdapter();
-        if (!adapter) throw new Error('no WebGPU adapter');
-        const dev = await adapter.requestDevice();
-        if (dev.addEventListener) dev.addEventListener('uncapturederror', (e) => {
-          try { console.error('[HdrColormap] WebGPU:', e.error && e.error.message); } catch (_) { /* ignore */ }
-        });
-        return dev;
-      })();
-    }
-    return _devicePromise;
+  /** The page's one device (gpu_device.js, loaded before this file). Rejects when there is none. */
+  async function getDevice() {
+    const dev = await self.OcdGpu.getDevice();
+    if (!dev) throw new Error('WebGPU unavailable');
+    dev.onuncapturederror = (e) => console.error('[HdrColormap] WebGPU:', e.error && e.error.message);
+    return dev;
   }
 
   // Pre-warm the ONE shared device at module load so the first GPU tile/image

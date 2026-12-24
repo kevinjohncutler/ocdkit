@@ -87,6 +87,10 @@
   <script src="js/mat4.js?v=6"></script>
   <script src="js/volume3d-overlays.js?v=6"></script>
   <script src="js/volume3d-overlays-gpu.js?v=6"></script>
+  <script>
+    // (shared with the figures, so it is not next to this page: a server gives it another address)
+    document.write(`<script src="${location.protocol === "file:" ? "../../plot/web" : "/hdr-static"}/gpu_device.js?v=6"><\/script>`);
+  </script>
   <script src="js/volume3d-gpu.js?v=6"></script>
   <script>
     (async function () {

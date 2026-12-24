@@ -202,13 +202,8 @@
      *  later on (the GPU process restarted, the computer slept): the view is dead then,
      *  and a new one has to take its place. */
     static async create(canvas, volume, opts = {}) {
-      if (typeof navigator === "undefined" || !navigator.gpu) return null;
-      let adapter, device;
-      try {
-        adapter = await navigator.gpu.requestAdapter({ powerPreference: "high-performance" });
-        if (!adapter) return null;
-        device = await adapter.requestDevice();
-      } catch (e) { return null; }
+      const device = await window.OcdGpu.openDevice({ powerPreference: "high-performance" });
+      if (!device) return null;
       const ctx = canvas.getContext("webgpu");
       if (!ctx) return null;
 

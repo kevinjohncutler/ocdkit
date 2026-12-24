@@ -19,6 +19,12 @@ def _spectra_gl_js() -> str:
     except Exception as e:                       # pragma: no cover - environment dependent
         return f"/* SpectraGL unavailable: {e} */ self.SpectraGL=self.SpectraGL||null;"
 
+def _gpu_device_js() -> str:
+    """The JS that finds a WebGPU device able to draw on the page, which the viewer needs
+    to choose between WebGPU and WebGL2."""
+    from pathlib import Path
+    return (Path(__file__).parents[1] / "plot" / "web" / "gpu_device.js").read_text(encoding="utf-8")
+
 def _scatter_gl_js() -> str:
     """Read the ScatterGL panel JS from ocdkit (the linked discrete-object-scatter
     panel, interchangeable with SpectraGL). Same fresh-read + no-op-shim policy."""
@@ -104,6 +110,7 @@ _GRID_HTML = r"""<!DOCTYPE html><html><head><meta charset="utf-8"><title>key sli
  #acts button.hdr-off{opacity:0.4}    /* HDR on = opaque, off (SDR) = translucent */
 </style></head><body>
 <div id="wrap"><canvas id="c"></canvas><canvas id="speccv" data-spectra-density="1"></canvas><canvas id="specovl" data-spectra-overlay="1"></canvas><svg id="ovl" xmlns="http://www.w3.org/2000/svg"></svg><canvas id="speclabhdr" style="position:absolute;left:0;top:0;pointer-events:none"></canvas><div id="labs"></div></div><div id="hud">init…</div><div id="sgtip"></div><div id="acts"><button id="hdrbtn" title="HDR: on"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 28 18"><mask id="hdrcut"><rect x="1.5" y="1.5" width="25" height="15" rx="3" ry="3" fill="white"/><text x="14" y="12.3" text-anchor="middle" font-family="Helvetica, Arial, sans-serif" font-weight="700" font-size="9.5" fill="black">HDR</text></mask><rect x="1.5" y="1.5" width="25" height="15" rx="3" ry="3" fill="currentColor" mask="url(#hdrcut)"/></svg></button><button id="savebtn" title="Save as PNG"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 640"><path fill="currentColor" d="M160 144C151.2 144 144 151.2 144 160L144 480C144 488.8 151.2 496 160 496L480 496C488.8 496 496 488.8 496 480L496 237.3C496 233.1 494.3 229 491.3 226L416 150.6L416 240C416 257.7 401.7 272 384 272L224 272C206.3 272 192 257.7 192 240L192 144L160 144zM240 144L240 224L368 224L368 144L240 144zM96 160C96 124.7 124.7 96 160 96L402.7 96C419.7 96 436 102.7 448 114.7L525.3 192C537.3 204 544 220.3 544 237.3L544 480C544 515.3 515.3 544 480 544L160 544C124.7 544 96 515.3 96 480L96 160zM256 384C256 348.7 284.7 320 320 320C355.3 320 384 348.7 384 384C384 419.3 355.3 448 320 448C284.7 448 256 419.3 256 384z"/></svg></button><button id="copybtn" title="Copy as PNG"><svg width="20" height="20" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="currentColor" fill-rule="evenodd" d="M4.75 3A1.75 1.75 0 003 4.75v9.5c0 .966.784 1.75 1.75 1.75h1.5a.75.75 0 000-1.5h-1.5a.25.25 0 01-.25-.25v-9.5a.25.25 0 01.25-.25h9.5a.25.25 0 01.25.25v1.5a.75.75 0 001.5 0v-1.5A1.75 1.75 0 0014.25 3h-9.5zm5 5A1.75 1.75 0 008 9.75v9.5c0 .966.784 1.75 1.75 1.75h9.5A1.75 1.75 0 0021 19.25v-9.5A1.75 1.75 0 0019.25 8h-9.5zM9.5 9.75a.25.25 0 01.25-.25h9.5a.25.25 0 01.25.25v9.5a.25.25 0 01-.25.25h-9.5a.25.25 0 01-.25-.25v-9.5z"/></svg></button></div>
+<script>__GPU_DEVICE__</script>
 <script>__SPECTRA_GL__</script>
 <script>__SCATTER_GL__</script>
 <script>
@@ -468,16 +475,16 @@ function WebGPUBackend(){
   }
   return {
   name:'webgpu',
+  lost(){ return device.lost; },
   async init(canvas){
-    if(!navigator.gpu) return false;
     const _t0=performance.now();
-    const adapter=await navigator.gpu.requestAdapter();
-    if(!adapter) return false;
-    FLOAT_FILT=adapter.features.has('float32-filterable');
-    // A device allows textures of 8192 px unless more is asked for.
-    this.maxTex=adapter.limits.maxTextureDimension2D;
-    device=await adapter.requestDevice({requiredFeatures:FLOAT_FILT?['float32-filterable']:[],
-      requiredLimits:{maxTextureDimension2D:this.maxTex}});
+    device=await OcdGpu.openDevice({}, adapter=>{
+      FLOAT_FILT=adapter.features.has('float32-filterable');
+      // A device allows textures of 8192 px unless more is asked for.
+      this.maxTex=adapter.limits.maxTextureDimension2D;
+      return {requiredFeatures:FLOAT_FILT?['float32-filterable']:[],
+        requiredLimits:{maxTextureDimension2D:this.maxTex}}; });
+    if(!device) return false;
     const _tDev=performance.now();
     ctx=canvas.getContext('webgpu'); if(!ctx) return false;
     format=navigator.gpu.getPreferredCanvasFormat();
@@ -893,19 +900,39 @@ async function init(){ try{
   // headroom is often event-driven, not poll-readable — listen for changes too
   try{ screen.addEventListener && screen.addEventListener('change', pollHeadroom); }catch(e){}
   try{ matchMedia('(dynamic-range: high)').addEventListener('change', pollHeadroom); }catch(e){}
-  setCmap(CMAP); buildControls(); buildTitle();
-  fetchOutline();
-  fetchOutlineGroups();    // no-op unless info.has_outline_groups
+  buildControls(); buildTitle();
   fetchHighlightGroups();  // no-op unless info.has_highlight_groups
   loadSpectra();          // live spectra-density raster in the panel (static)
-  loadExc();              // rgb_live per-excitation compose (retries until projected)
   loadCellInfo();         // cell bboxes + id map (snap-to-cell / hover-highlight)
   // GPU render now that pipelines are live; tiles fill in as the background
   // projection finishes (ncolor first, then mean/max/rgb).
-  render();
-  poll();
+  fillBackend();
+  if(useGpu) backend.lost().then(renewBackend);
   }catch(err){ hud.textContent='INIT ERROR: '+(err&&err.message||err);
     console.error('grid init failed:', err); }
+}
+// Everything the graphics device holds. render() shows the tiles as they come in.
+function fillBackend(){
+  setCmap(CMAP);
+  fetchOutline();
+  fetchOutlineGroups();    // no-op unless info.has_outline_groups
+  loadExc();              // rgb_live per-excitation compose (retries until projected)
+  render();
+  poll();
+}
+// The browser took the graphics device away, and all that was on it (its GPU process ended,
+// the computer slept). Fetch it again for a new one, unless one was lost only seconds ago:
+// another does not help then.
+let _lostAt=-Infinity;
+async function renewBackend(){
+  const again=performance.now()-_lostAt<10000; _lostAt=performance.now();
+  const b=WebGPUBackend();
+  if(again || !await b.init(canvas).catch(()=>false)){
+    hud.textContent='The browser lost its graphics device: reload the page to see the images.';
+    return; }
+  backend=b; texCache.clear(); _detail.clear(); _paintedAll=_warmDone=false;
+  fillBackend();
+  b.lost().then(renewBackend);
 }
 let _paintedAll=false;
 async function poll(){
@@ -2286,6 +2313,7 @@ def grid_html(sid: str, *, panel: str = "spectra", hdr_cmap: str = "",
     safe = ref_token_re if ref_token_re and _re.fullmatch(r"[\w\\+*?.|()\[\]^$-]+", ref_token_re) else ""
     re_js = ("/%s/g" % safe) if safe else "null"
     values = {
+        "__GPU_DEVICE__": _gpu_device_js(),
         "__SPECTRA_GL__": _spectra_gl_js(),
         "__SCATTER_GL__": _scatter_gl_js(),
         "__PANEL_KIND__": panel if panel in ("spectra", "scatter") else "spectra",

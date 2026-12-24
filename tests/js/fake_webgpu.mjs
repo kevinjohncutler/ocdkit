@@ -62,9 +62,11 @@ globalThis.GPUShaderStage = { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 };
 globalThis.GPUTextureUsage = { COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8 };
 globalThis.GPUBufferUsage = { COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64 };
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: {
-  gpu: { requestAdapter: async () => ({ requestDevice: async () => fakeDevice() }) } } });
+  gpu: { requestAdapter: async () => ({ requestDevice: async () => fakeDevice() }), getPreferredCanvasFormat: () => "bgra8unorm" } } });
+globalThis.document = { createElement: () => makeCanvas() };
 globalThis.fetch = async () => ({ text: async () => "" });
-globalThis.window = { devicePixelRatio: 1, HdrHeadroom: require(path.join(src, "plot/web/hdr_headroom.js")) };
+globalThis.window = { devicePixelRatio: 1, HdrHeadroom: require(path.join(src, "plot/web/hdr_headroom.js")),
+                      OcdGpu: require(path.join(src, "plot/web/gpu_device.js")) };
 
 export const { VolumeGPU } = require(path.join(src, "viewer/web/js/volume3d-gpu.js"));
 
