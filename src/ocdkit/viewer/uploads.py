@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import os
 import shutil
@@ -36,6 +37,14 @@ def is_upload(path: Path) -> bool:
     """Whether *path* is an image that a browser sent, in no folder of the user."""
     root = os.environ.get(UPLOAD_DIR_ENV)
     return root is not None and path.resolve().is_relative_to(Path(root).resolve())
+
+
+@functools.cache                       # no upload is ever changed, so each is read once
+def upload_id(path: Path) -> str:
+    """The name and a hash of the content of an upload. They are the same when the same
+    file is sent again, while its folder is a new one each time."""
+    with open(path, "rb") as file:
+        return f"{hashlib.file_digest(file, 'sha256').hexdigest()} {path.name}"
 
 
 def remove_uploads() -> None:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import io
 import json
 import os
@@ -23,7 +24,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from ocdkit.viewer.app import create_app  # noqa: E402
 from ocdkit.viewer.session import SESSION_COOKIE_NAME, SESSION_MANAGER  # noqa: E402
-from ocdkit.viewer.uploads import save_upload  # noqa: E402
+from ocdkit.viewer.uploads import remove_uploads, save_upload  # noqa: E402
 
 from .test_cli_plugins import MODULE, SRC, running_server  # noqa: E402
 
@@ -81,6 +82,39 @@ def test_uploads_with_the_same_name_stay_apart(client):
     again = _open(client, session, path=first["imagePath"])
     assert again["savedState"]["exists"] and client.get(edits).content == b"cells of the first"
     assert _value(session) == 90
+
+
+def _restart():
+    """What a stop and a start of the server do to its uploads and sessions."""
+    remove_uploads()
+    SESSION_MANAGER._sessions.clear()
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_edits_are_found_when_the_same_file_is_sent_again(client, restart):
+    session = _session()
+    first = _upload(client, session, 30)
+    key = first["savedState"]["key"]
+    assert client.put(f"/api/state/{key}", params={"base": 0, "page": "one"}, content=b"my cells").is_success
+    _upload(client, session, 31)
+    if restart:
+        _restart()
+        assert not Path(first["imagePath"]).exists()
+    again = _upload(client, session, 30)
+    assert again["imagePath"] != first["imagePath"]
+    assert again["savedState"] == {"key": key, "exists": True}
+    client.delete(f"/api/state/{key}")
+    assert _upload(client, session, 30, "other.png")["savedState"]["key"] != key
+
+
+def test_an_upload_is_hashed_once(client, monkeypatch):
+    hashed, file_digest = [], hashlib.file_digest
+    monkeypatch.setattr(hashlib, "file_digest", lambda *args: hashed.append(1) or file_digest(*args))
+    session = _session()
+    config = _upload(client, session, 32)
+    for _ in range(3):
+        assert _open(client, session, path=config["imagePath"])["savedState"] == config["savedState"]
+    assert len(hashed) == 1
 
 
 def test_sessions_do_not_see_each_others_uploads(client):

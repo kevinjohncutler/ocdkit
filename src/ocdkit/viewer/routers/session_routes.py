@@ -78,12 +78,15 @@ def _edit_reply(state: SessionState, **result) -> dict:
             "canRedo": SESSION_MANAGER.can_redo(state), "saveError": state.save_error}
 
 
+_OTHER_IMAGE = "another image was opened in this session; reload the page"
+
+
 def _check_open(state: SessionState, image: Optional[str]) -> None:
     """Refuse a request about ``image`` (the page config's imagePath, empty for the sample)
     if the session has opened another one since, in another tab for example. None skips
     the check."""
     if image is not None and image != str(state.current_path or ""):
-        raise ImageNotOpen(detail="another image was opened in this session; reload the page")
+        raise ImageNotOpen(detail=_OTHER_IMAGE)
 
 
 @contextmanager
@@ -548,12 +551,18 @@ def api_save_mask(session_id: str, pending: int = 0, image: Optional[str] = None
 async def api_save_labels(session_id: str, request: Request, image: str = "") -> dict:
     """Write the cell labels of the 2D ``image`` (the page config's imagePath, empty for
     the sample) to a file beside it, see :meth:`SessionManager.save_labels`. The body is
-    one little-endian uint32 per pixel, plain or as gzip."""
+    one little-endian uint32 per pixel, plain or as gzip. An image that this browser has
+    sent need not be open: the answer holds the file, which takes no more than the labels."""
     # (as when the page is loaded: a page can still save after a restart of the server)
     state = await run_in_threadpool(SESSION_MANAGER.get_or_create, session_id)
-    path, shape = state.current_path, state.current_image.shape[:2]
-    if image != str(path or "") or state.current_volume is not None:
-        raise ImageNotOpen(detail="another image was opened in this session; reload the page")
+    path = state.current_path
+    if state.current_volume is None and image == str(path or ""):
+        shape, has_folder = state.current_image.shape[:2], path is not None and not is_upload(path)
+    else:
+        path, has_folder = Path(image), False
+        shape = await run_in_threadpool(SESSION_MANAGER.upload_shape, session_id, image)
+        if shape is None:
+            raise ImageNotOpen(detail=_OTHER_IMAGE)
     size = 4 * shape[0] * shape[1]
     body = bytearray()
     async for chunk in request.stream():
@@ -568,7 +577,6 @@ async def api_save_labels(session_id: str, request: Request, image: str = "") ->
     if len(body) != size:
         raise BadRequest("the labels do not have the size of the image")
     labels = np.frombuffer(body, "<u4").reshape(shape)
-    has_folder = path is not None and not is_upload(path)
     try:
         return {"ok": True, **await run_in_threadpool(
             SESSION_MANAGER.save_labels, path or Path("sample.tif"), labels, has_folder=has_folder)}

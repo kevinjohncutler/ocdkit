@@ -114,7 +114,7 @@ class StateStore:
 
     @staticmethod
     def key(image: str) -> str:
-        """The name of the edits on *image*, an absolute path."""
+        """The name of the edits on *image*, a text that no other image has (its absolute path)."""
         return hashlib.sha256(os.fsencode(image)).hexdigest()
 
     def _path(self, key: str) -> Path:

@@ -46,7 +46,7 @@ from .sample_image import (
     value_range,
 )
 from .state_store import STATE_STORE, NewFile, state_dir
-from .uploads import is_upload
+from .uploads import is_upload, upload_id
 from ._voxel_size import voxel_size
 
 logger = logging.getLogger("ocdkit.viewer")
@@ -314,10 +314,13 @@ class SessionState:
     last_seen: float = 0.0  # unix time of most recent access (for TTL eviction)
 
     def edits_key(self) -> str:
-        """Where the edits on the current image are saved. The sample image has no path:
-        every session has its own edits on it."""
+        """Where the edits on the current image are saved. An upload has no lasting path,
+        so its content names them. The sample image has none at all: every session has
+        its own edits on it."""
         path = self.current_path
-        return STATE_STORE.key(str(path.resolve()) if path else f"sample image of {self.session_id}")
+        if path is None:
+            return STATE_STORE.key(f"sample image of {self.session_id}")
+        return STATE_STORE.key(f"upload {upload_id(path)}" if is_upload(path) else str(path.resolve()))
 
 
 class SessionManager:
@@ -463,12 +466,24 @@ class SessionManager:
             return {}
         return data if isinstance(data, dict) else {}
 
-    def _store_save(self, session_id: str, path: Optional[Path]) -> None:
+    @staticmethod
+    def _store_uploads(entry: Any) -> dict:
+        uploads = entry.get("uploads") if isinstance(entry, dict) else None
+        return uploads if isinstance(uploads, dict) else {}
+
+    def _store_save(self, state: SessionState) -> None:
+        path = state.current_path
         with self._store_lock:
             data = self._store_load()
-            data.pop(session_id, None)
-            if path is not None:
-                data[session_id] = {"path": str(path)}
+            uploads = self._store_uploads(data.pop(state.session_id, None))
+            if path is not None and state.current_volume is None and is_upload(path):
+                uploads.pop(str(path), None)      # (the last one opened is the last in the list)
+                uploads[str(path)] = state.current_image.shape[:2]
+            entry = {"path": str(path)} if path is not None else {}
+            if uploads:
+                entry["uploads"] = dict(list(uploads.items())[-50:])
+            if entry:
+                data[state.session_id] = entry
             data = dict(list(data.items())[-200:])    # keep the store bounded
             try:
                 with NewFile(_session_store_path()) as new:
@@ -476,6 +491,12 @@ class SessionManager:
                     new.put_in_place()
             except OSError:
                 pass
+
+    def upload_shape(self, session_id: str, path: str) -> Optional[tuple[int, int]]:
+        """The height and width of the 2D image *path* if a browser sent it in this session.
+        A page can show such an image longer than the server has its file."""
+        shape = self._store_uploads(self._store_load().get(session_id)).get(path)
+        return shape and tuple(shape)
 
     def _restore_from_store_unlocked(self, session_id: str) -> Optional[SessionState]:
         entry = self._store_load().get(session_id)
@@ -761,7 +782,7 @@ class SessionManager:
             state.files = files
             self._apply_image(state, image, is_rgb, is_volume, source)
             self._maybe_auto_mask(state)
-        self._store_save(state.session_id, path)   # survive server restart / --reload
+        self._store_save(state)   # survive server restart / --reload
 
     def build_config(
         self, state: SessionState, *, embed_image: bool = True

@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from ocdkit.viewer.app import create_app  # noqa: E402
 from ocdkit.viewer.session import SESSION_MANAGER  # noqa: E402
+from ocdkit.viewer.uploads import remove_uploads  # noqa: E402
 
 SHAPE = (40, 60)
 
@@ -124,14 +125,42 @@ def _check_download(answer, name, reason):
     assert tifffile.imread(data).dtype == np.uint8
 
 
+def _upload(client, session, name="cells.png", shape=SHAPE):
+    image = io.BytesIO()
+    imageio.imwrite(image, np.zeros(shape, np.uint8), format="png")
+    client.post("/api/upload_image", data={"sessionId": session.session_id},
+                files={"file": (name, image.getvalue())})
+    return str(SESSION_MANAGER.get_or_create(session.session_id).current_path)
+
+
 def test_an_uploaded_image_has_no_folder(client):
     session = SESSION_MANAGER.get_or_create(None)
-    image = io.BytesIO()
-    imageio.imwrite(image, np.zeros(SHAPE, np.uint8), format="png")
-    client.post("/api/upload_image", data={"sessionId": session.session_id},
-                files={"file": ("cells.png", image.getvalue())})
+    _upload(client, session)
     _check_download(_save(client, session, _labels()), "cells_masks_edited.tif", "no folder")
     assert not list(session.current_path.parent.glob("cells_masks*"))
+
+
+@pytest.mark.parametrize("gone", ["another tab", "restart"])
+def test_an_uploaded_image_that_is_gone_can_still_be_saved(client, folder, gone):
+    """The labels are on the page, and the server has kept the size."""
+    session = SESSION_MANAGER.get_or_create(None)
+    image = _upload(client, session)
+    if gone == "restart":
+        remove_uploads()
+        SESSION_MANAGER._sessions.clear()
+        assert not os.path.exists(image)
+    else:
+        _upload(client, session, "other.png", (8, 8))
+    _check_download(_save(client, session, _labels(), image), "cells_masks_edited.tif", "no folder")
+    assert _save(client, session, _labels()[:-1], image).status_code == 400
+    # only what this browser has sent, and never an image in a folder of the user
+    other = SESSION_MANAGER.get_or_create(None)
+    assert _save(client, other, _labels(), image).status_code == 409
+    first, second = _image(folder), _image(folder, "b.png")
+    SESSION_MANAGER.set_image(other, first)
+    SESSION_MANAGER.set_image(other, second)
+    assert _save(client, other, _labels(), str(first)).status_code == 409
+    assert sorted(p.name for p in folder.iterdir()) == ["a.png", "b.png"]
 
 
 def test_the_sample_has_no_folder(client, monkeypatch):
