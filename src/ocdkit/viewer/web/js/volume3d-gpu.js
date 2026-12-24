@@ -22,18 +22,20 @@
   // volume's GPU memory bandwidth (the ray-march's dominant cost) with NO change
   // to how it's sampled — still NEAREST (textureLoad), never interpolated. The
   // source data is untouched; this is only the normalized [0,1] display copy.
+  // Each value becomes the nearest half, ties to even, as in numpy. Not every
+  // browser with WebGPU has Float16Array, and it is no faster than this loop.
   const _toF16 = (src) => {
-    if (typeof Float16Array !== "undefined") {
-      return new Uint16Array(new Float16Array(src).buffer);
-    }
     const out = new Uint16Array(src.length);
-    const fb = new Float32Array(1), ib = new Int32Array(fb.buffer);
+    const f = new Float32Array(1), u = new Uint32Array(f.buffer);
     for (let i = 0; i < src.length; i++) {
-      fb[0] = src[i]; const x = ib[0];
-      let bits = (x >> 16) & 0x8000; const e = (x >> 23) & 0xff; const m = x & 0x7fffff;
-      if (e < 113) { out[i] = bits; }
-      else if (e > 142) { out[i] = bits | 0x7c00; }
-      else { out[i] = (bits | (((e - 112) << 10) | (m >> 13))) & 0xffff; }
+      f[0] = src[i];
+      const sign = (u[0] >>> 16) & 0x8000, a = u[0] & 0x7fffffff;
+      let h;
+      if (a > 0x7f800000) h = 0x7e00;                 // NaN
+      else if (a >= 0x477ff000) h = 0x7c00;           // 65520 and up: Infinity
+      else if (a >= 0x38800000) h = (a - 0x38000000 + 0xfff + ((a >> 13) & 1)) >> 13;
+      else { f[0] = Math.abs(src[i]) + 0.5; h = u[0] - 0x3f000000; }   // subnormal: steps of 2^-24, those of a float32 at 0.5
+      out[i] = sign | h;
     }
     return out;
   };
@@ -140,14 +142,9 @@
   function halfTable() {
     if (_HALF) return _HALF;
     _HALF = new Float32Array(65536);
-    if (typeof Float16Array !== "undefined") {
-      const u = new Uint16Array(65536); for (let i = 0; i < 65536; i++) u[i] = i;
-      _HALF.set(Float32Array.from(new Float16Array(u.buffer)));
-    } else {
-      for (let i = 0; i < 65536; i++) {
-        const s = i & 0x8000 ? -1 : 1, e = (i >> 10) & 0x1f, m = i & 0x3ff;
-        _HALF[i] = e === 0 ? s * m * 2 ** -24 : e === 31 ? (m ? NaN : s * Infinity) : s * (1 + m / 1024) * 2 ** (e - 15);
-      }
+    for (let i = 0; i < 65536; i++) {
+      const s = i & 0x8000 ? -1 : 1, e = (i >> 10) & 0x1f, m = i & 0x3ff;
+      _HALF[i] = e === 0 ? s * m * 2 ** -24 : e === 31 ? (m ? NaN : s * Infinity) : s * (1 + m / 1024) * 2 ** (e - 15);
     }
     return _HALF;
   }
@@ -1606,5 +1603,5 @@
     return device.createBuffer({ size, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   }
 
-  return { VolumeGPU, brickMax, brickAny, brickDims, BRICK };
+  return { VolumeGPU, brickMax, brickAny, brickDims, BRICK, _toF16, _halfTable: halfTable };
 });
