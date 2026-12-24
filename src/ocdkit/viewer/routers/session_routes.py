@@ -531,6 +531,17 @@ def api_fill_label(session_id: str, label: int = 0, group: int = -1,
         return _edit_reply(state, label=lab)
 
 
+@router.post("/clear_mask/{session_id}")
+def api_clear_mask(session_id: str, check: int = 0, image: Optional[str] = None) -> dict:
+    """Remove every label of the volume. With ``check``, only say how many ``cells`` that
+    would remove, and whether the undo history has room for them (``kept``): if not, they
+    can be brought back only until the next edit."""
+    with _editing(session_id, image) as state:
+        if check:
+            return {"ok": True, **SESSION_MANAGER.clear_check(state)}
+        return _edit_reply(state, changed=SESSION_MANAGER.clear_mask(state))
+
+
 @router.post("/save_mask/{session_id}")
 def api_save_mask(session_id: str, pending: int = 0, image: Optional[str] = None) -> dict:
     """The Save button on the volume ``image``: write its mask to the *_edited sibling now

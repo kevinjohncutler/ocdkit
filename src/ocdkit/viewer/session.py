@@ -322,6 +322,15 @@ class _Values:
         """``(label, count)`` of every label but the background."""
         return [(label, n) for label, n in zip(self.labels.tolist(), self.counts.tolist()) if label]
 
+    def boxes(self, where: np.ndarray, corner) -> dict:
+        """The box of each label, for values that lie at the voxels *where* (a mask) of a
+        volume cut out from *corner* on."""
+        from scipy import ndimage
+        codes = np.zeros(where.shape, np.min_scalar_type(len(self.labels)))
+        codes[where] = self.codes.astype(codes.dtype) + 1
+        return {label: tuple(slice(c + s.start, c + s.stop) for c, s in zip(corner, box))
+                for label, box in zip(self.labels.tolist(), ndimage.find_objects(codes, len(self.labels) or 1))}
+
 
 @dataclass
 class _Edit:
@@ -1320,6 +1329,27 @@ class SessionManager:
         self._record_edit(state, box, labels, groups)
         return target
 
+    @_locked
+    def clear_mask(self, state: SessionState) -> bool:
+        """Remove every label of the volume, as one undo step. Returns whether it had any."""
+        if self.ensure_ncolor(state) is None or not state.label_box:
+            return False
+        box = _union(state.label_box.values())
+        self._record_edit(state, box, np.broadcast_to(np.uint8(0), [s.stop - s.start for s in box]))
+        return True
+
+    @_locked
+    def clear_check(self, state: SessionState) -> dict[str, Any]:
+        """What ``clear_mask`` would do: remove that many ``cells``, in a step that is
+        ``kept`` in the undo history or that takes more memory than all of it may. Such a
+        step pushes out the ones before it, and the next edit pushes it out in turn."""
+        count = {} if self.ensure_ncolor(state) is None else state.label_count
+        if not count:
+            return {"cells": 0, "kept": True}
+        voxels = math.prod(s.stop - s.start for s in _union(state.label_box.values()))
+        codes = sum(count.values()) * np.min_scalar_type(len(count) - 1).itemsize if len(count) > 1 else 1
+        return {"cells": len(count), "kept": -(-voxels // 8) + codes + 1 <= self.UNDO_BYTES}   # (_Edit.nbytes)
+
     def _march_ray(self, state: SessionState, ro, rd, box_min, box_max):
         """March a world-space ray exactly as the render shader (n = (p-boxMin)/span,
         sample mv[z,y,x]); return the first labelled voxel ``(vz, vy, vx)`` or None.
@@ -1429,9 +1459,10 @@ class SessionManager:
             self.ensure_ncolor(state)
             return
         count, boxes, color = state.label_count, state.label_box, state.label_group
+        found = new.boxes(changed, [s.start for s in box])
         for lab, n in new.cells():
             count[lab] = count.get(lab, 0) + n
-            boxes[lab] = _union([box, boxes.get(lab, box)])
+            boxes[lab] = _union([found[lab], boxes.get(lab, found[lab])])
         recolored = [lab for lab, g in groups.items() if color.get(lab, g) != g]
         color.update(groups)
         added = [lab for lab, _ in new.cells() if lab not in color]

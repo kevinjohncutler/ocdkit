@@ -4171,6 +4171,15 @@ function performClearMasks() {
 }
 
 async function promptClearMasks({ skipConfirm = false } = {}) {
+  if (window.__viewerVolumeClear) {     // a stack, whose labels are on the server
+    stopInteraction(null);
+    return window.__viewerVolumeClear(({ kept }) => (skipConfirm && kept) || showConfirmDialog(
+      'Clear all masks? This removes every mask label from the whole stack. ' + (kept
+        ? 'You can undo (Cmd/Ctrl+Z) to restore.'
+        : 'They are too many for the undo history: undo (Cmd/Ctrl+Z) restores them only until your next edit, and earlier edits can no longer be undone.'),
+      { confirmText: 'Clear', cancelText: 'Cancel' },
+    ));
+  }
   if (!skipConfirm && !hasAnyMaskPixels() && !nColorActive) {
     return false;
   }

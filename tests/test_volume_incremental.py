@@ -66,7 +66,7 @@ def _random_edit(state, rng):
     z = int(rng.integers(shape[axis]))
     h, w = (n for a, n in enumerate(shape) if a != axis)
     voxel = [int(rng.integers(n)) for n in shape]
-    op = rng.choice(["disk", "disk", "balls", "component", "cell", "slice"], p=[.3, .15, .2, .15, .15, .05])
+    op = rng.choice(["disk", "balls", "component", "cell", "slice", "clear"], p=[.42, .2, .15, .15, .05, .03])
     if op == "disk":
         yy, xx = np.mgrid[:h, :w]
         disk = (yy - rng.uniform(0, h)) ** 2 + (xx - rng.uniform(0, w)) ** 2 < rng.uniform(1, 7) ** 2
@@ -75,6 +75,8 @@ def _random_edit(state, rng):
     if op == "balls":
         return M.paint_balls(state, rng.uniform(-2, [n + 2 for n in shape[::-1]], (int(rng.integers(1, 4)), 3)),
                              float(rng.uniform(0.5, 5)), group, label=label if rng.random() < 0.4 else None)
+    if op == "clear":
+        return M.clear_mask(state) and None
     if op == "slice":
         labels = ndimage.zoom(rng.integers(0, 4, (h // 6 + 1, w // 6 + 1)), 6, order=0)[:h, :w] * 100
         return M.set_mask_slice(state, z, labels.astype(np.uint16).tobytes(), "uint16", axis)
@@ -245,6 +247,21 @@ def test_undo_history_is_limited_by_its_size(monkeypatch):
     M.redo(state)
     M.paint_sphere(state, 9, 0, 0, 0, rng.random(SHAPE[1:]) < 0.5, label=5)
     assert len(state.undo_stack) == 1                              # the last edit can always be undone
+
+
+def test_clearing_says_whether_undo_keeps_it_and_undo_gives_all_of_it_back(monkeypatch):
+    state = _state(_cells(0))
+    M.ensure_ncolor(state)
+    labels, boxes = state.current_mask_volume.copy(), dict(state.label_box)
+    assert M.clear_mask(state) and not state.current_mask_volume.any()
+    assert M.clear_check(state) == {"cells": 0, "kept": True} and not M.clear_mask(state)
+    [step] = state.undo_stack
+    assert M.undo(state) and np.array_equal(state.current_mask_volume, labels)
+    _check(state)
+    assert state.label_box == boxes                        # (a later edit of a cell stays as small as it was)
+    for limit in (step.nbytes, step.nbytes - 1):
+        monkeypatch.setattr(M, "UNDO_BYTES", limit)
+        assert M.clear_check(state) == {"cells": len(boxes), "kept": step.nbytes <= limit}
 
 
 def test_edits_from_several_threads_do_not_mix(monkeypatch):

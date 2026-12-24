@@ -110,6 +110,21 @@ def test_labels_loaded_into_an_open_3d_view(gpu_browser, viewer_server, tmp_path
         assert _cells(pg) == 99
 
 
+def test_clear_all_masks_in_3d(gpu_browser, viewer_server, tmp_path):
+    with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
+        _show(pg, "3d")
+        assert _colored(pg) > 0.2
+        pg.click("#clearMasksButton")
+        with pg.expect_response("**/api/ncolor_volume/**"):
+            pg.click(".omni-confirm-primary")
+        pg.wait_for_timeout(300)
+        assert _cells(pg) == 0 and _colored(pg) < 0.01
+        with pg.expect_response("**/api/ncolor_volume/**"):
+            pg.click("#undoButton")
+        pg.wait_for_timeout(300)
+        assert _cells(pg) == 100 and _colored(pg) > 0.2
+
+
 def test_slices_show_an_edit_made_in_3d(gpu_browser, viewer_server, tmp_path):
     with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
         x, y = _center(pg)
