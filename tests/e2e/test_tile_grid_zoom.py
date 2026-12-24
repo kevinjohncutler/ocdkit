@@ -82,7 +82,9 @@ def test_wide_image_is_drawn_with_webgpu(gpu_browser, tile_server):
         if page.evaluate("backend.name") != "webgpu":
             pytest.skip("needs WebGPU")
         page.evaluate("view = {cx: 0.5, cy: 0.5, s: 1 / 25}; draw()")
-        page.wait_for_function("texCache.has('a/4')", timeout=10000)
+        # A device in software holds 8192 pixels, too few for the whole image: the page then
+        # draws the part in view at full size.
+        page.wait_for_function("texCache.has('a/4') || (_detail.size && !_detailReq.size)", timeout=10000)
         page.wait_for_timeout(300)
         shown, source = shown_and_source(page, image)
         assert np.abs(shown - source).max() <= 1
