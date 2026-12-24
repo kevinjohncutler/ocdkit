@@ -10982,6 +10982,7 @@ function initialize() {
     originalImageData = offCtx.getImageData(0, 0, imgWidth, imgHeight);
     const raw = await rawPromise;
     const saved = await opening.saved;
+    await strokeEnd();                              // (on a slice shown meanwhile)
     if (!opening.isCurrent()) return;
     setSourceRaw(raw);
     hdrSetImage();                                  // HDR image layer

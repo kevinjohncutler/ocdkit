@@ -357,8 +357,8 @@
         rehomeOnReady = false;
         if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
       }
+      if (hasMask && (late || !_restoring)) updateMaskSlice();
       if (late) showSlice(slice);
-      else if (!_restoring && hasMask) updateMaskSlice();
     };
 
     // Edits persist via __onViewerStroke (which writes LABELS to the volume).
@@ -391,28 +391,25 @@
     // One slice loads at a time, every loaded slice is shown, and the next one is
     // whichever was asked for last, so a fast drag skips slices but keeps moving.
     // (Discarding a slice because a newer one had been asked for meant that nothing
-    // was drawn until the drag stopped.) One that takes longer than PATIENCE_MS, perhaps
-    // because a request never gets an answer, is given up once another is asked for.
+    // was drawn until the drag stopped.) After PATIENCE_MS the next one no longer waits for
+    // it, as a request may never get an answer; it is still shown if it comes first.
     // Resolves once the last one asked for is shown.
     const PATIENCE_MS = 3000;
-    let wanted = null, pump = null, axisSeq = 0, loadSeq = 0, saveTimer = 0, giveUp = () => {};
+    let wanted = null, pump = null, axisSeq = 0, loadSeq = 0, shownSeq = 0, saveTimer = 0, moveOn = () => {};
     function saveVolStateNow() {
       clearTimeout(saveTimer);
       saveTimer = 0;
       saveVolState();
     }
     window.addEventListener("pagehide", () => { if (saveTimer) saveVolStateNow(); });
-    function setSliceNumber(z) {
+    function showSlice(z) {
+      z = Math.max(0, Math.min(depthOf(curAxis) - 1, z | 0));
       slice = z;
       slider.value = String(z);
       paintLabel();
-    }
-    function showSlice(z) {
-      z = Math.max(0, Math.min(depthOf(curAxis) - 1, z | 0));
-      setSliceNumber(z);
       if (!saveTimer) saveTimer = setTimeout(saveVolStateNow, 250);
       wanted = z;
-      giveUp();
+      moveOn();
       if (!pump) pump = pumpSlices().finally(() => { pump = null; });
       return pump;
     }
@@ -424,19 +421,19 @@
         const start = performance.now();
         let timer;
         const overtaken = new Promise((res) => {
-          giveUp = () => {
+          moveOn = () => {
             if (wanted === null || performance.now() - start < PATIENCE_MS) return;
-            sliceCache.delete(axis + ":" + z);          // (its request may be the one without an answer)
+            sliceCache.delete(axis + ":" + z);          // (asked for again, it is requested again)
             imageIsDone();
             res();
           };
-          timer = setTimeout(giveUp, PATIENCE_MS + 10);
+          timer = setTimeout(moveOn, PATIENCE_MS + 10);
         });
         try { await Promise.race([loadSlice(z, axis, seq), overtaken]); } catch (e) { console.warn("[viewer] slice", z, "failed:", e); }
         clearTimeout(timer);
-        giveUp = () => {};
-        if (wanted === null && seq === axisSeq && shownSlice !== z) {     // failed: name the one on screen
-          setSliceNumber(shownSlice);
+        moveOn = () => {};
+        if (wanted === null && seq === axisSeq && shownSlice !== z) {
+          showStatus(`Slice ${z + 1} did not load: slice ${shownSlice + 1} is still shown`, ERROR_MS);
           continue;
         }
         // let the browser paint this slice and handle input before the next one
@@ -454,7 +451,7 @@
     // block so the frame never shows a new image over the old mask.
     async function loadSlice(z, axis, seq) {
       const id = ++loadSeq, kind = maskKind(), known = maskSeq, withMask = hasMask;
-      const dropped = () => seq !== axisSeq || id !== loadSeq;    // for another axis or slice
+      const dropped = () => seq !== axisSeq || id < shownSeq;     // another axis, or a later one is shown
       const rawReady = rawSlice(z, axis);
       let maskReady = Promise.resolve(null);
       if (withMask) {
@@ -484,6 +481,7 @@
         window.__viewerSetSliceImageEl(img, raw);
       }
       shownSlice = z;
+      shownSeq = id;
       if (fits()) {
         if (mask.labels) applyNColorPalette();
         window.__viewerSetMaskSlice(mask.labels);
@@ -665,7 +663,7 @@
     // (names the file too: app.js no longer knows it after an axis switch, and the label that
     // is chosen, so that no new cell gets it and later strokes with it stay a cell of their own)
     window.__viewerVolumeSlice = () => ({
-      image_path: cfg.imagePath || "", volumeSlice: shownSlice, volumeAxis: curAxis,
+      image_path: cfg.imagePath || "", volumeSlice: mode === "3d" ? slice : shownSlice, volumeAxis: curAxis,
       ...(nColorOn() ? {} : { currentLabel: window.__viewerCurrentLabel() }),
     });
     window.__viewerVolumeSegment = enqueue;

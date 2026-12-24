@@ -397,7 +397,8 @@ def test_a_slice_whose_labels_do_not_come_is_not_shown_without_them(page, viewer
     page.evaluate("void window.__volumeMode.showSlice(1)")          # (its image is still in the page)
     page.wait_for_timeout(600)
     _shows(page, state, 0, 2)
-    assert page.evaluate("[window.__volumeMode.getSlice(), window.__viewerVolumeSlice().volumeSlice]") == [2, 2]
+    assert page.evaluate("window.__viewerVolumeSlice().volumeSlice") == 2
+    page.get_by_text("Slice 2 did not load: slice 3 is still shown").wait_for()
     page.context.set_offline(False)
     page.evaluate("window.__volumeMode.showSlice(1)")
     _shows(page, state, 0, 1)
@@ -425,6 +426,52 @@ def test_a_request_without_an_answer_does_not_stop_the_slices(page, viewer_serve
     page.wait_for_timeout(3500)                             # the late answer does not cover it
     _shows(page, state, axis, 5)
     assert page.evaluate("window.__viewerVolumeSlice().volumeSlice") == 5
+
+
+def test_slow_slices_are_drawn_while_stepping(page, viewer_server, tmp_path):
+    """Each takes longer than the next one waits for it."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
+    _slow(page, "volume_slice_raw", 3600)
+    page.evaluate("""() => {
+        window.__drawn = [];
+        const set = window.__viewerSetSliceRaw;
+        window.__viewerSetSliceRaw = (...a) => { window.__drawn.push(window.__volumeMode.getSlice()); return set(...a); };
+    }""")
+    for z in (0, 1, 2, 0, 1, 2, 0):                         # (4 and 5 were read ahead)
+        page.evaluate("(z) => void window.__volumeMode.showSlice(z)", z)
+        page.wait_for_timeout(1000)
+    assert page.evaluate("window.__drawn.length") >= 1
+    page.wait_for_timeout(4500)
+    assert page.evaluate("Array.from(sourceU16)") == state.source_u16[0].ravel().tolist()
+
+
+@pytest.mark.parametrize("late", ["png", "values"])
+def test_a_late_image_does_not_move_a_stroke(page, viewer_server, tmp_path, late):
+    """The image of an axis comes while the user paints on a slice that did not wait for it."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
+    page.evaluate("""(late) => {
+        const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src'), send = window.fetch;
+        let first = true;
+        const wait = (what) => (what === late && first ? (first = false, 5500) : 0);
+        Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(url) {
+            setTimeout(() => src.set.call(this, url), wait('png'));
+        } });
+        window.fetch = async (url, init) => {
+            if (String(url).includes('/api/volume_slice_raw')) await new Promise((r) => setTimeout(r, wait('values')));
+            return send(url, init);
+        }; }""", late)
+    page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
+    page.evaluate("void window.__volumeMode.showSlice(4)")
+    page.wait_for_timeout(300)
+    page.evaluate("void window.__volumeMode.showSlice(5)")
+    page.wait_for_timeout(4000)
+    assert page.evaluate("Array.from(sourceU16)") == state.source_u16[:, 5].ravel().tolist()
+    page.evaluate("isPainting = true")
+    page.wait_for_timeout(2500)                             # (the image has come)
+    page.evaluate("() => { window.__onViewerStroke([100, 101, 102], [3]); isPainting = false; }")
+    page.wait_for_timeout(1500)
+    assert np.flatnonzero(state.current_mask_volume.any((0, 2))).tolist() == [5]
+    _shows(page, state, 1, 5)
 
 
 def test_segment_works_on_the_slice_on_screen(page, viewer_server, tmp_path):
