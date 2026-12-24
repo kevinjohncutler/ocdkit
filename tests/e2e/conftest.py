@@ -63,7 +63,8 @@ def viewer_server():
 
     port = _free_port()
     config = uvicorn.Config(
-        create_app(), host="127.0.0.1", port=port, log_level="warning"
+        create_app(), host="127.0.0.1", port=port, log_level="warning",
+        timeout_keep_alive=600,      # (else a request on a connection that it is closing fails)
     )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, name="ViewerE2E", daemon=True)

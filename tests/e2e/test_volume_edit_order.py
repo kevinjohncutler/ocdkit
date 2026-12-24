@@ -18,6 +18,23 @@ from .test_state_save import _stroke
 NOTICE = "[data-notice='label-file']"
 SHAPE = (6, 40, 50)
 STROKE = "window.__onViewerStroke([1000, 1001, 1002], [3])"
+# (in the page: requests that are made while Playwright takes back a route can hang)
+ONE_IMAGE_FAILS = """() => {
+    const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+    let failed = false;
+    Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(url) {
+        const fail = !failed && String(url).includes('/api/volume_slice/');
+        failed = failed || fail;
+        src.set.call(this, fail ? '/api/no_such_image.png' : url);
+    } }); }"""
+ONE_MASK_FAILS = """(() => {
+    const send = window.fetch;
+    let failed = false;
+    window.fetch = (url, init) => {
+        if (failed || !String(url).includes('/api/mask_slice/')) return send(url, init);
+        failed = true;
+        return Promise.reject(new TypeError('Failed to fetch'));
+    }; })()"""
 
 
 def _stack(folder, name, masks=True):
@@ -381,7 +398,7 @@ def test_slices_load_after_the_axis_changes_twice(page, viewer_server, tmp_path)
 
 def test_slices_load_after_the_image_of_an_axis_failed(page, viewer_server, tmp_path):
     state = _open(page, viewer_server, _stack(tmp_path, "a"))
-    page.route("**/api/volume_slice/**", lambda route: route.abort(), times=1)
+    page.evaluate(ONE_IMAGE_FAILS)
     page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
     page.wait_for_timeout(500)
     page.evaluate("void window.__volumeMode.showSlice(6)")
@@ -472,6 +489,78 @@ def test_a_late_image_does_not_move_a_stroke(page, viewer_server, tmp_path, late
     page.wait_for_timeout(1500)
     assert np.flatnonzero(state.current_mask_volume.any((0, 2))).tolist() == [5]
     _shows(page, state, 1, 5)
+
+
+def test_nothing_is_edited_until_the_new_axis_is_on_screen(page, viewer_server, tmp_path):
+    """The picture of the old axis stays until the new one comes."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    before = state.current_mask_volume.copy()
+    page.evaluate("""() => {
+        const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+        Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(url) {
+            setTimeout(() => src.set.call(this, url), 3000);
+        } }); }""")
+    page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
+    page.wait_for_timeout(200)
+    _stroke(page)
+    page.get_by_text("The slice for this axis has not loaded yet").wait_for()
+    page.evaluate("() => { floodFill({ x: 5, y: 5 }); pickColor({ x: 5, y: 5 }); runSegmentation(); }")
+    page.get_by_text("Segmentation failed: The slice for this axis has not loaded yet").wait_for(state="attached")
+    page.wait_for_timeout(500)
+    assert (state.current_mask_volume == before).all()
+    page.wait_for_function("!window.__viewerSliceMissing() && sourceU16.length === 300 && window.__viewerMaskApplied === false")
+    _shows(page, state, 1, SHAPE[1] // 2)
+    page.evaluate(STROKE.replace("1000, 1001, 1002", "100, 101, 102"))
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    changed = np.flatnonzero((state.current_mask_volume != before).any((0, 2)))
+    assert changed.tolist() == [SHAPE[1] // 2]
+
+
+def test_a_failed_image_of_an_axis_is_loaded_again(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate(ONE_IMAGE_FAILS)
+    page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
+    page.wait_for_function("window.__volumeMode.getAxis() === 1 && !window.__viewerSliceMissing()", timeout=10000)
+    _shows(page, state, 1, SHAPE[1] // 2)
+
+
+def test_a_late_image_is_the_picture_that_it_says(page, viewer_server, tmp_path):
+    """Without 16-bit values another slice takes the place of its pixels meanwhile."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
+    page.evaluate("""() => {
+        const send = window.fetch;
+        let first = true;
+        window.fetch = async (url, init) => {
+            if (!String(url).includes('/api/volume_slice_raw')) return send(url, init);
+            const ms = first ? 5000 : 0;
+            first = false;
+            await new Promise((r) => setTimeout(r, ms));
+            return new Response('', { status: 503 });
+        };
+        const ready = window.__onViewerImageReady;
+        window.__onViewerImageReady = () => {
+            window.__late = Array.from(originalImageData.data).filter((v, i) => i % 4 === 0);
+            ready();
+        }; }""")
+    page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
+    page.evaluate("void window.__volumeMode.showSlice(4)")
+    page.wait_for_timeout(300)
+    page.evaluate("void window.__volumeMode.showSlice(5)")
+    page.wait_for_function("window.__late", timeout=15000)
+    assert page.evaluate("window.__late") == state.current_volume[:, SHAPE[1] // 2].ravel().tolist()
+
+
+def test_the_opening_slice_has_labels_when_the_saved_one_fails(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate("window.__volumeMode.showSlice(1)")
+    page.wait_for_timeout(500)
+    page.add_init_script(ONE_MASK_FAILS)
+    page.reload(wait_until="networkidle")
+    page.get_by_text("did not load").wait_for(state="attached")
+    page.wait_for_function("window.__viewerMaskApplied", timeout=5000)
+    z = page.evaluate("window.__viewerVolumeSlice().volumeSlice")
+    labels = page.evaluate("Array.from(window.__viewerGetMask(), (v) => +(v > 0))")
+    assert z != 1 and labels == state.current_mask_volume[z].ravel().tolist()
 
 
 def test_segment_works_on_the_slice_on_screen(page, viewer_server, tmp_path):

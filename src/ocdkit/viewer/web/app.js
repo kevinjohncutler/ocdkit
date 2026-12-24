@@ -4337,7 +4337,7 @@ function setBrushKernelMode(nextMode) {
 }
 
 function floodFill(point) {
-  if (labelsHiddenBlock()) return;
+  if (editBlocked()) return;
   // Volume mode: fill is a whole-3D-cell op on the server (merge / delete).
   if (window.__viewerVolumeFill && window.__viewerVolumeFill(point.x, point.y)) return;
   if (typeof paintingApi.floodFill === 'function') {
@@ -4346,6 +4346,7 @@ function floodFill(point) {
 }
 
 function pickColor(point) {
+  if (sliceMissing()) return;
   // Volume mode: pick a whole cell's identity + colour from the server.
   if (window.__viewerVolumePick && window.__viewerVolumePick(point.x, point.y)) return;
   if (typeof paintingApi.pickColor === 'function') {
@@ -9338,6 +9339,7 @@ async function requestMaskRebuild(settings) {
 // Request a mask and show it. Resolves to false if another image was opened in the
 // meantime: the answer, or the error, is then dropped.
 async function updateSegmentation(request) {
+  if (sliceMissing()) throw new Error(SLICE_MISSING);
   const image = shownImage;
   const settings = getSegmentationSettingsPayload();
   const send = async () => {
@@ -10142,10 +10144,16 @@ function startPointerPan(evt) {
 }
 
 // Editing labels you cannot see is never intended: block strokes and fills while
-// labels are hidden, and say why.
-function labelsHiddenBlock() {
-  if (maskVisible) return false;
+// labels are hidden, or the slice they would go to is not on screen, and say why.
+function editBlocked() {
+  if (maskVisible) return sliceMissing();
   showViewerHint('Labels are hidden: show them to paint or fill');
+  return true;
+}
+const SLICE_MISSING = 'The slice for this axis has not loaded yet';
+function sliceMissing() {
+  if (!window.__viewerSliceMissing || !window.__viewerSliceMissing()) return false;
+  showViewerHint(SLICE_MISSING);
   return true;
 }
 window.__viewerLabelsVisible = () => maskVisible;
@@ -10167,7 +10175,7 @@ function showViewerHint(text) {
 }
 
 function beginBrushStroke(evt, worldPoint) {
-  if (labelsHiddenBlock()) return null;
+  if (editBlocked()) return null;
   let result = null;
   if (typeof paintingApi.beginStroke === 'function') {
     result = paintingApi.beginStroke(worldPoint) || null;
@@ -10979,11 +10987,16 @@ function initialize() {
     if (gl && webglPipelineRequested && !webglPipelineReady) {
       initializeWebglPipelineResources(img);
     }
-    originalImageData = offCtx.getImageData(0, 0, imgWidth, imgHeight);
+    const pixels = offCtx.getImageData(0, 0, imgWidth, imgHeight);
+    originalImageData = pixels;
     const raw = await rawPromise;
     const saved = await opening.saved;
     await strokeEnd();                              // (on a slice shown meanwhile)
     if (!opening.isCurrent()) return;
+    if (originalImageData !== pixels) {             // that slice took the place of this image
+      offCtx.drawImage(img, 0, 0);
+      originalImageData = pixels;
+    }
     setSourceRaw(raw);
     hdrSetImage();                                  // HDR image layer
     computeHistogram();

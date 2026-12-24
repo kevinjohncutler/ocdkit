@@ -348,11 +348,19 @@
     }
     awaitImage(shownSlice);
     if (window.__viewerImagePending === false) imageIsDone();
-    window.__onViewerImageFailed = () => imageIsDone();
+    // False from the choice of an axis until a slice along it is on screen: until then
+    // the picture is still the one of the old axis, and nothing may be edited on it.
+    let sliceThere = window.__viewerImagePending === false;
+    window.__viewerSliceMissing = () => mode !== "3d" && !sliceThere;
+    window.__onViewerImageFailed = () => {
+      imageIsDone();
+      if (!sliceThere) showSlice(slice);                // try once more
+    };
     window.__onViewerImageReady = function () {
       const late = !endWait;                            // it covered a slice that did not wait for it
       imageIsDone();
       shownSlice = imageSlice;
+      sliceThere = true;
       if (rehomeOnReady) {
         rehomeOnReady = false;
         if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
@@ -481,6 +489,7 @@
         window.__viewerSetSliceImageEl(img, raw);
       }
       shownSlice = z;
+      sliceThere = true;
       shownSeq = id;
       if (fits()) {
         if (mask.labels) applyNColorPalette();
@@ -805,8 +814,10 @@
       a = a | 0;
       if (a === curAxis) return;
       await persistIfEdited();
+      await window.__viewerStrokeEnd();
       wanted = null;
       curAxis = a;
+      sliceThere = false;
       axisSeq += 1;                                     // a slice of the old axis that still loads is dropped
       const dep = depthOf(a);
       slice = shownSlice = firstSlice(a);
@@ -1528,6 +1539,7 @@
         }
       } catch (e) { /* fall back to defaults */ }
       _restoring = false;
+      if (sliceThere && !shownSeq && hasMask) updateMaskSlice();     // the image stayed, without its labels
     })();
   }
 
