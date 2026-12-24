@@ -847,6 +847,7 @@ def run_desktop(
     # Note: ``webview.start(icon=...)`` only does anything on Linux GTK/Qt;
     # the Cocoa backend ignores it. macOS dock-icon setting is handled inside
     # ``on_start`` via ``set_window_icon`` → ``NSApplication.setApplicationIconImage_``.
+    webview.settings["ALLOW_DOWNLOADS"] = True      # saved masks of a picked file; asks where to put them
     try:
         webview.start(on_start)
     finally:

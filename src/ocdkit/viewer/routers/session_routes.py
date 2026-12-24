@@ -7,6 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 from typing import Optional
+from urllib.parse import quote
 
 import numpy as np
 from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
@@ -515,15 +516,44 @@ def api_fill_label(session_id: str, label: int = 0, group: int = -1,
 
 
 @router.post("/save_mask/{session_id}")
-def api_save_mask(session_id: str) -> dict:
-    """Force an immediate save of the edited mask to its *_edited sibling (the
-    debounced server autosave also does this automatically after edits settle)."""
+async def api_save_mask(session_id: str, request: Request, width: int = 0, height: int = 0, path: str = "") -> dict:
+    """Write the masks to a TIFF file next to the image (``SessionManager.save_masks``).
+    For a 2D image, the body holds its cell labels (uint32) and ``path`` says which image
+    they belong to. A volume's labels are on the server, which also autosaves them after
+    edits settle if they came from a file. An uploaded image has no folder here, so its
+    masks are returned as a download (``/api/saved_mask``)."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
-    path = SESSION_MANAGER.save_edited_mask(state)
-    return {"ok": path is not None, "path": path}
+    body = await request.body()
+    try:
+        if path and state.path_key(Path(path)) != state.path_key():
+            raise ValueError("Another image was opened in the meantime.")
+        labels = np.frombuffer(body, "<u4").reshape(height, width) if body else None
+        source = state.current_path
+        if source is None or _UPLOAD_DIR.resolve() in source.resolve().parents:
+            name = (source.stem if source is not None else "sample") + "_masks.tif"
+            state.mask_download = (name, SESSION_MANAGER.masks_as_tiff(state, labels))
+            return {"ok": True, "path": None, "name": name, "download": f"/api/saved_mask/{state.session_id}"}
+        saved = SESSION_MANAGER.save_masks(state, labels)
+    except (ValueError, OSError) as exc:
+        raise BadRequest("masks_not_saved", detail=str(exc)) from exc
+    return {"ok": True, "path": str(saved), "name": saved.name}
+
+
+@router.get("/saved_mask/{session_id}")
+def api_saved_mask(session_id: str) -> Response:
+    """The masks last saved for an uploaded image, as a file to download."""
+    try:
+        state = SESSION_MANAGER.get(session_id)
+    except KeyError as exc:
+        raise UnknownSession() from exc
+    if state.mask_download is None:
+        raise NotFound("no_mask")
+    name, data = state.mask_download
+    return Response(content=data, media_type="image/tiff",
+                    headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(name)}", "Cache-Control": "no-store"})
 
 
 @router.get("/volume_bundle/{session_id}")

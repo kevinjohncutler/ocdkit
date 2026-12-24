@@ -2593,9 +2593,7 @@ if (resetViewButton) {
   });
 }
 if (saveStateButton) {
-  saveStateButton.addEventListener('click', () => {
-    saveViewerState({ immediate: true }).catch(() => {});
-  });
+  saveStateButton.addEventListener('click', () => { saveMasks(); });
 }
 // rotate: in 3D, 90 degrees about the chosen axis (the View pane's axis button);
 // in 2D, the image in its plane
@@ -4476,10 +4474,13 @@ function collectViewerState() {
 // The 2D image's *_masks sidecar (GET /api/sidecar_mask), applied as a
 // segmentation: cell labels, or their N-color groups when N-color is on.
 async function loadSidecarMask() {
+  const imagePath = currentImagePath;
   try {
     const res = await fetch('/api/sidecar_mask/' + encodeURIComponent(sessionId));
     if (!res.ok) return false;
-    await showSegmentation(await res.json());
+    const sidecar = await res.json();
+    if (currentImagePath !== imagePath) return false;      // (another image was opened meanwhile)
+    await showSegmentation(sidecar);
     if (typeof ViewerHistory.clear === 'function') ViewerHistory.clear();
     updateHistoryButtons();
     scheduleStateSave();
@@ -9244,6 +9245,52 @@ function instanceLabelsFromGroups(groups, saved, width, height) {
   return out;
 }
 
+// The cell labels of a 2D mask, whatever the coloring mode shows.
+function currentCellLabels() {
+  if (!nColorActive) return maskValues;
+  const saved = (nColorInstanceMask && nColorInstanceMask.length === maskValues.length) ? nColorInstanceMask : null;
+  return instanceLabelsFromGroups(maskValues, saved, imgWidth, imgHeight);
+}
+
+// Save: write the masks to a TIFF file next to the image, and say where.
+let saveMasksStatusTimer = null;
+function showSaveMasksStatus(text, title) {
+  const el = document.getElementById('saveMasksStatus');
+  if (!el) return;
+  el.textContent = text;
+  el.title = title || '';
+  el.hidden = false;
+  clearTimeout(saveMasksStatusTimer);
+  saveMasksStatusTimer = setTimeout(() => { el.hidden = true; }, 10000);
+}
+async function saveMasks() {
+  saveViewerState({ immediate: true }).catch(() => {});
+  flashButton(saveStateButton);
+  try {
+    const volume = typeof window.__viewerVolumeActive === 'function' && window.__viewerVolumeActive();
+    const labels = volume ? null : currentCellLabels();
+    const query = new URLSearchParams({ width: imgWidth, height: imgHeight, path: currentImagePath || '' });
+    const res = await fetch('/api/save_mask/' + encodeURIComponent(sessionId) + '?' + query, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: labels ? new Uint8Array(labels.buffer, labels.byteOffset, labels.byteLength) : null,
+    });
+    const out = await res.json();
+    if (!res.ok) throw new Error(out.detail || out.error || 'HTTP ' + res.status);
+    if (out.download) {
+      const link = document.createElement('a');
+      link.href = out.download;
+      link.download = out.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+    }
+    showSaveMasksStatus((out.download ? 'Downloaded ' : 'Saved ') + out.name, out.path || '');
+  } catch (err) {
+    showSaveMasksStatus('Not saved. ' + (err && err.message ? err.message : err));
+  }
+}
+
 // A volume: the server holds the cell labels, so switching the coloring mode
 // only reloads the slice as groups (N-color) or labels (shuffled / sequential).
 function toggleVolumeColorMode() {
@@ -11006,6 +11053,11 @@ window.addEventListener('keydown', (evt) => {
     evt.preventDefault();
     return;
   }
+  if (modifier && !evt.altKey && !evt.shiftKey && key === 's') {
+    evt.preventDefault();
+    if (!evt.repeat) saveMasks();
+    return;
+  }
   if (modifier && key === 'y') {
     redo();
     evt.preventDefault();
@@ -11243,6 +11295,7 @@ function reinitializeForNewImage(config) {
   }
   currentImagePath = config.imagePath || null;
   currentImageName = config.imageName || null;
+  CONFIG.hasSidecarMask = Boolean(config.hasSidecarMask);
   localStateKey = `VIEWER_STATE:${config.imagePath || config.imageName || 'default'}`;
   directoryEntries = Array.isArray(config.directoryEntries) ? config.directoryEntries : [];
   directoryIndex = typeof config.directoryIndex === 'number' ? config.directoryIndex : null;

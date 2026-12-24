@@ -16,6 +16,7 @@ import json
 import math
 import os
 import secrets
+import sys
 import threading
 import time
 from collections import OrderedDict
@@ -127,6 +128,8 @@ class SessionState:
     redo_stack: Optional[list] = None
     mask_source_path: Optional[Path] = None  # original mask file; edits autosave to its *_edited sibling
     save_timer: Any = field(default=None, compare=False, repr=False)  # debounce timer for autosave
+    own_masks: set = field(default_factory=set)  # mask files this session created, which later saves replace
+    mask_download: Optional[tuple] = None  # (file name, TIFF bytes) of masks saved for an uploaded image
     encoded_image: Optional[str] = None
     encoded_image_bytes: Optional[bytes] = None
     encoded_image_mime: str = "image/png"
@@ -367,11 +370,12 @@ class SessionManager:
     def _edited_mask_path(self, source: Path) -> Path:
         """``foo_masks.tif`` → ``foo_masks_edited.tif`` (never overwrites the
         original). An already-``_edited`` source maps to itself, so resuming +
-        re-saving keeps a single edited file (no ``_edited_edited``)."""
+        re-saving keeps a single edited file (no ``_edited_edited``). Edits of a
+        mask in another format, such as PNG, are saved as TIFF."""
         source = Path(source)
-        if source.stem.endswith("_edited"):
-            return source
-        return source.with_name(source.stem + "_edited" + source.suffix)
+        stem = source.stem if source.stem.endswith("_edited") else source.stem + "_edited"
+        suffix = source.suffix if source.suffix.lower() in (".tif", ".tiff") else ".tif"
+        return source.with_name(stem + suffix)
 
     def _auto_mask_path(self, image_path: Optional[Path]) -> Optional[Path]:
         """Find a default mask next to the image: env override, else a sibling named
@@ -386,10 +390,12 @@ class SessionManager:
         # Prefer the BASE mask (so it stays the source + _maybe_auto_mask resumes
         # from its *_edited sibling); fall back to a standalone *_edited only when
         # no base exists.
+        # Saved masks are TIFF files, also next to a PNG image.
         for suffix in ("_masks", "_cp_masks", "_masks_edited", "_cp_masks_edited"):
-            cand = image_path.with_name(image_path.stem + suffix + image_path.suffix)
-            if cand.is_file():
-                return cand
+            for ext in dict.fromkeys((image_path.suffix, ".tif")):
+                cand = image_path.with_name(image_path.stem + suffix + ext)
+                if cand.is_file():
+                    return cand
         return None
 
     def try_auto_mask(self, state: SessionState) -> Optional[str]:
@@ -1133,32 +1139,74 @@ class SessionManager:
             if state is None or state.current_mask_volume is None or state.mask_source_path is None:
                 return
             arr = state.current_mask_volume.copy()       # snapshot under lock; write outside
-            dest = self._edited_mask_path(state.mask_source_path)
-        self._write_mask_atomic(dest, arr)
+            dest = self._mask_save_path(state, state.mask_source_path)
+        try:
+            self._write_mask_atomic(dest, arr)
+        except Exception as exc:
+            print(f"[viewer] could not save {dest}: {exc}", file=sys.stderr)
+
+    def _mask_save_path(self, state: SessionState, source: Path) -> Path:
+        """Where edits of the mask file ``source`` are saved: in the file itself if
+        this session created it, else in its ``*_edited`` sibling."""
+        return source if source in state.own_masks else self._edited_mask_path(source)
+
+    def masks_as_tiff(self, state: SessionState, labels: Optional[np.ndarray] = None) -> bytes:
+        """The same file as :meth:`save_masks`, as bytes, for an image without a folder."""
+        import tifffile
+        buffer = io.BytesIO()
+        tifffile.imwrite(buffer, self._labels_to_save(state, labels))
+        return buffer.getvalue()
+
+    def _labels_to_save(self, state: SessionState, labels: Optional[np.ndarray]) -> np.ndarray:
+        with self._lock:
+            volume = state.current_volume is not None
+            if volume:
+                labels = state.current_mask_volume
+            if labels is None:
+                raise ValueError("There are no masks to save.")
+            if not volume and (state.current_image is None or tuple(labels.shape) != tuple(state.current_image.shape[:2])):
+                raise ValueError(f"The masks ({labels.shape}) do not fit the image.")
+            return _narrow_labels(labels).copy()
 
     def save_edited_mask(self, state: SessionState) -> Optional[str]:
-        """Force an immediate save (e.g. on page unload). Returns the path written."""
+        """Save a volume's edited mask now. Returns the path written, or None if it came from no file."""
         if state.current_mask_volume is None or state.mask_source_path is None:
             return None
-        dest = self._edited_mask_path(state.mask_source_path)
-        self._write_mask_atomic(dest, state.current_mask_volume.copy())
-        return str(dest)
+        return str(self.save_masks(state))
+
+    def save_masks(self, state: SessionState, labels: Optional[np.ndarray] = None) -> Path:
+        """Write the masks to a TIFF file next to the image and return its path:
+        ``<image>_masks.tif``, or the ``*_edited`` sibling of a mask file that was
+        already there. The page sends the ``labels`` of a 2D image; a volume's are here."""
+        path = state.current_path
+        if path is None or not path.is_file():
+            raise ValueError("Masks are saved next to the image, and this image is not a file on disk.")
+        labels = self._labels_to_save(state, labels)
+        volume = state.current_volume is not None
+        with self._lock:
+            source = state.mask_source_path if volume else self._auto_mask_path(path)
+            new = path.with_name(path.stem + "_masks.tif")
+            if source is None and not new.exists():
+                dest = new
+                state.own_masks.add(dest)
+            else:                                 # (new: a mask file that was not loaded, such as one of another shape)
+                dest = self._mask_save_path(state, source or new)
+        self._write_mask_atomic(dest, labels)
+        if volume and source is None:
+            state.mask_source_path = dest
+        return dest
 
     @staticmethod
     def _write_mask_atomic(dest: Path, arr: np.ndarray) -> None:
-        """Write the label volume to a temp file then atomically replace, so a
+        """Write the labels to a temp file then atomically replace, so a
         crash mid-write can never corrupt the saved mask."""
+        import tifffile                           # volume-aware writer (imageio.imwrite is 2D-only)
         tmp = dest.with_name(dest.name + ".tmp")
         try:
-            import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
             tifffile.imwrite(str(tmp), arr)
             _os.replace(tmp, dest)
-        except Exception:
-            try:
-                if tmp.exists():
-                    tmp.unlink()
-            except Exception:
-                pass
+        finally:
+            tmp.unlink(missing_ok=True)
 
     def mask_slice(self, state: SessionState, z: int, axis: int = 0, kind: str = "group"):
         """Raw label bytes for mask slice ``z`` along ``axis`` →

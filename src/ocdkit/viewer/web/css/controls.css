@@ -874,6 +874,7 @@ button:not(:disabled):hover {
   min-height: 1.2rem;
   opacity: 0.8;
 }
+#saveMasksStatus { overflow-wrap: anywhere; }   /* (long file names) */
 
 .hint {
   margin-top: auto;
