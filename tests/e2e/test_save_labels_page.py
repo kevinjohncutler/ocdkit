@@ -12,6 +12,7 @@ import tifffile
 from ocdkit.viewer.session import SESSION_MANAGER
 from ocdkit.viewer.uploads import remove_uploads
 
+from .test_label_modes_drawing import _click
 from .test_state_save import _images, _open, _painted, _reload, _stroke, _wait_for_image, _wait_until_saved
 
 NOTICE = "[data-notice='label-file']"
@@ -247,15 +248,91 @@ def test_the_page_asks_for_an_upload_that_a_restart_has_removed(page, tmp_path, 
     assert notices.count() == 0
 
 
-@pytest.mark.parametrize("saved, groups, cells", [
-    ("0000 0000 0000", "1000 0100 0011", "1000 0100 0011"),   # one new cell, over corners
-    ("1100 0022 0022", "1100 0011 0011", "1100 0022 0022"),   # two of one color meet in a corner
-    ("1100 1122 0022", "1100 1111 0011", "1100 1122 0022"),   # or in an edge
-    ("1100 0000 0022", "1100 0010 0011", "1100 0010 0011"),   # a stroke joins them
-], ids=["new", "corner", "edge", "joined"])
-def test_the_cells_behind_the_colors(page, saved, groups, cells):
+@pytest.mark.parametrize("saved, colored, groups, cells", [
+    ("0000 0000 0000", "0000 0000 0000", "1000 0100 0011", "1000 0100 0011"),   # one new cell, over corners
+    ("1100 0022 0022", "1100 0011 0011", "1100 0011 0011", "1100 0022 0022"),   # two of one color meet in a corner
+    ("1100 1122 0022", "1100 1111 0011", "1100 1111 0011", "1100 1122 0022"),   # or in an edge
+    ("1100 1122 0022", "1100 1122 0022", "1100 1111 0011", "1100 1111 0011"),   # a fill makes them one
+    ("1100 0000 0022", "1100 0000 0011", "1100 0010 0011", "1100 0010 0011"),   # or a stroke
+    ("1100 1100 0022", "1100 1100 0022", "3300 3300 0022", "1100 1100 0022"),   # another color for a cell
+    ("1111 1111 0000", "1111 1111 0000", "1133 1133 0000", "1122 1122 0000"),   # for a part of it
+    ("1111 1111 0000", "1111 1111 0000", "2233 2233 0000", "1122 1122 0000"),   # one for each part
+], ids=["new", "corner", "edge", "filled", "joined", "recolored", "divided", "divided-anew"])
+def test_the_cells_behind_the_colors(page, saved, colored, groups, cells):
     def grid(text):
         return [int(digit) for digit in text.replace(" ", "")]
 
-    assert page.evaluate("""([groups, saved]) => Array.from(instanceLabelsFromGroups(
-        Uint32Array.from(groups), Uint32Array.from(saved), 4, 3))""", [grid(groups), grid(saved)]) == grid(cells)
+    assert page.evaluate("""(grids) => {
+      const [now, labels, before] = grids.map((grid) => Uint32Array.from(grid));
+      return Array.from(instanceLabelsFromGroups(now, labels, colorsOfCells(labels, before), 4, 3));
+    }""", [grid(groups), grid(saved), grid(colored)]) == grid(cells)
+
+
+@pytest.mark.parametrize("ncolor", [True, False], ids=["colors", "labels"])
+def test_cells_merged_with_the_fill_tool_are_one_cell(page, tmp_path, ncolor):
+    """In the file as on the page, also after an undo, a reload, and a save of an earlier version."""
+    def fill(source, target):
+        page.keyboard.press("i")
+        _click(page, *source)
+        page.keyboard.press("g")
+        _click(page, *target)
+
+    def saved(cells):
+        file = tmp_path / "a_masks_edited.tif"
+        old = file.stat().st_ino if file.exists() else None
+        page.locator("#saveStateButton").click()
+        for _ in range(100):                          # every save is a new file
+            if file.exists() and file.stat().st_ino != old:
+                break
+            page.wait_for_timeout(100)
+        page.get_by_text(f"Saved {cells} cells").wait_for(timeout=10000)
+        return tifffile.imread(file)
+
+    before = _cells()
+    merged = np.where(before == 900, 3, before)
+    _images(tmp_path, SIZE, names=("a",))
+    imageio.imwrite(tmp_path / "a_masks.png", before)
+    _open(page, tmp_path / "a.png")
+    page.wait_for_function("() => nColorActive && maskValues.some((v) => v)")
+    if not ncolor:
+        page.keyboard.press("n")
+        page.wait_for_function("() => !nColorActive")
+    fill((150, 150), (250, 150))
+    assert np.array_equal(saved(2), merged)
+    page.keyboard.press("ControlOrMeta+z")
+    assert np.array_equal(saved(3), before)
+    page.keyboard.press("ControlOrMeta+Shift+z")
+    _wait_until_saved(page)
+    _reload(page, "a.png")
+    assert np.array_equal(saved(2), merged)
+
+    # the other color mode shows the same cells, there and back
+    for _ in range(2):
+        was_on = page.evaluate("() => nColorActive")
+        page.keyboard.press("n")
+        page.wait_for_function("(was) => nColorActive !== was", arg=was_on, timeout=10000)
+        assert np.array_equal(saved(2), merged)
+
+    if ncolor:   # an earlier version did not save the colors of the cells
+        page.evaluate("() => { nColorCellColors = null; scheduleStateSave(); }")
+        _wait_until_saved(page)
+        _reload(page, "a.png")
+        assert np.array_equal(saved(2), merged)
+
+
+def test_cells_of_a_stack_merged_with_the_fill_tool_are_one_cell(page, tmp_path):
+    volume, labels = _volume(tmp_path)
+    labels[2:6, 10:30, 10:30], labels[2:6, 10:30, 30:50], labels[2:6, 40:60, 10:30] = 1, 2, 3
+    tifffile.imwrite(tmp_path / "v_masks.tif", labels)
+    page.evaluate("(path) => ViewerFileNav.openImageByPath(path)", str(volume))
+    page.wait_for_function("() => window.__viewerVolumeLabels && (window.__viewerVolumeLabels() || []).length",
+                           timeout=20000)
+    page.wait_for_function("() => maskValues.some((v) => v)")
+    page.keyboard.press("i")
+    _click(page, 20, 20)
+    page.keyboard.press("g")
+    _click(page, 40, 20)
+    page.locator("#saveStateButton").click()
+    page.get_by_text("Saved 2 cells to v_masks_edited.tif.").wait_for(timeout=10000)
+    saved = tifffile.imread(tmp_path / "v_masks_edited.tif")
+    assert np.array_equal(saved, np.where(labels == 2, 1, labels))

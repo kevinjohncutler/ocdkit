@@ -3980,7 +3980,7 @@ function replaceLabels(kind, {
   mask, cells = null, active = nColorActive, label = currentLabel, hadGraph = hasAffinityGraph(),
 }) {
   const mode = () => ({
-    nColorActive, hasCells: Boolean(nColorInstanceMask), currentLabel, hasGraph: hadGraph,
+    nColorActive, hasCells: Boolean(nColorInstanceMask), cellColors: nColorCellColors, currentLabel, hasGraph: hadGraph,
   });
   const step = {
     kind,
@@ -3990,6 +3990,7 @@ function replaceLabels(kind, {
   };
   maskValues.set(mask);
   nColorInstanceMask = cells;
+  nColorCellColors = cells && colorsOfCells(cells, mask);
   nColorActive = active;
   currentLabel = label;
   step.mode.after = mode();
@@ -4011,6 +4012,7 @@ function applyStep(step, side) {
       nColorInstanceMask = nColorInstanceMask || new Uint32Array(maskValues.length);
       ViewerHistory.apply(step.cells, nColorInstanceMask, side);
     }
+    nColorCellColors = mode.cellColors || null;
     if (mode.nColorActive !== nColorActive) {
       nColorActive = mode.nColorActive;
       currentLabel = mode.currentLabel;   // a group or a cell, as the mask has them
@@ -4411,6 +4413,7 @@ function collectLabels() {
     affinityGraph: modelAffinityGraph,
     nColorActive,
     nColorInstanceMask,
+    nColorCellColors,
     currentMaxLabel,
     pointsPayload: pointsOverlayData || null,
   };
@@ -4477,7 +4480,7 @@ async function loadSidecarMask(opening) {
 
 // One label per cell, also while the mask holds color groups.
 function cellLabels() {
-  return nColorActive ? instanceLabelsFromGroups(maskValues, nColorInstanceMask, imgWidth, imgHeight) : maskValues;
+  return nColorActive ? instanceLabelsFromGroups(maskValues, nColorInstanceMask, nColorCellColors, imgWidth, imgHeight) : maskValues;
 }
 
 // The Save button: a file with the cell labels. The edits are also saved with their steps
@@ -4646,6 +4649,8 @@ function restoreViewerState(saved) {
   }
   if (saved.nColorInstanceMask) {
     nColorInstanceMask = saved.nColorInstanceMask;
+    nColorCellColors = saved.nColorCellColors
+      || colorsOfCells(nColorInstanceMask, groupsBeforeEdits(saved.mask, saved.undoStack || []));
   }
   if (Number.isFinite(saved.nColorHueOffset)) {
     nColorHueOffset = saved.nColorHueOffset;
@@ -7899,6 +7904,7 @@ nColorPaletteColors = generateNColorSwatches(DEFAULT_NCOLOR_COUNT);
 let nColorActive = true;
 let nColorValues = null; // per-pixel group IDs for N-color display only
 let nColorInstanceMask = null;
+let nColorCellColors = null; // the color that each of those cells got, see colorsOfCells()
 renderNColorSwatches();
 updateNColorPanel();
 updateLabelShuffleControls();
@@ -9004,40 +9010,54 @@ function updateLabelShuffleControls() {
   }
 }
 
+// The color of each cell right after the coloring, as [label, color, label, color, ...]. A
+// pixel that has another color since then was painted, and is no longer of that cell.
+function colorsOfCells(cells, groups) {
+  const colors = new Map();
+  for (let i = 0; i < cells.length; i += 1) {
+    if (cells[i] && groups[i] && !colors.has(cells[i])) colors.set(cells[i], groups[i]);
+  }
+  return Uint32Array.from([...colors].flat());
+}
+
+// The groups as they were colored, for a save of an earlier version, which does not have
+// the colors of the cells: without the strokes and fills since then.
+function groupsBeforeEdits(mask, steps) {
+  const groups = new Uint32Array(mask);
+  for (let i = steps.length - 1; i >= 0 && !steps[i].mode; i -= 1) {
+    ViewerHistory.apply(steps[i], groups, 'before');
+  }
+  return groups;
+}
+
 // The cell labels behind the color groups of a 2D mask. `saved` has the labels from when
-// N-color was switched on, or null. Each connected region of one group is a cell and keeps
-// the saved label of that group that covers most of it, so strokes painted in N-color mode
-// extend, merge, or erase cells just as they looked; a region without one becomes a new
-// cell. Two saved cells of one group stay apart where they only touch each other: the
-// coloring allows that for a contact of one pixel.
-function instanceLabelsFromGroups(groups, saved, width, height) {
+// N-color was switched on, or null, and `cellColors` the colors that they got. Each
+// connected region of one group is a cell, so strokes and fills in N-color mode extend,
+// merge, or erase cells just as they looked. Only two saved cells that the coloring itself
+// gave one group stay apart where they only touch each other: it allows that for a contact
+// of one pixel. A region keeps the saved label that covers most of it. A cell that was
+// recolored as a whole also keeps its label, and any other region is a new cell.
+function instanceLabelsFromGroups(groups, saved, cellColors, width, height) {
   const n = groups.length;
   const out = new Uint32Array(n);
   // the saved label of each pixel that still has the group of its cell
   const kept = new Uint32Array(n);
+  const labels = saved && saved.length === n ? saved : kept;
+  const used = new Set();   // the labels in `kept`, and those given to regions without one
+  const colors = new Map();
+  for (let k = 0; cellColors && k < cellColors.length; k += 2) colors.set(cellColors[k], cellColors[k + 1]);
   let nextLabel = 1;
-  if (saved && saved.length === n) {
-    const votes = new Map();   // label -> group -> pixels
-    for (let i = 0; i < n; i += 1) {
-      const l = saved[i];
-      if (!l) continue;
-      if (l >= nextLabel) nextLabel = l + 1;
-      const g = groups[i];
-      if (!g) continue;
-      let v = votes.get(l);
-      if (!v) { v = new Map(); votes.set(l, v); }
-      v.set(g, (v.get(g) || 0) + 1);
-    }
-    const groupOf = new Map();
-    votes.forEach((v, l) => {
-      let best = 0; let bestN = -1;
-      v.forEach((c, g) => { if (c > bestN) { bestN = c; best = g; } });
-      groupOf.set(l, best);
-    });
-    for (let i = 0; i < n; i += 1) {
-      if (saved[i] && groups[i] && groupOf.get(saved[i]) === groups[i]) kept[i] = saved[i];
-    }
+  for (let i = 0; i < n; i += 1) {
+    const l = labels[i];
+    if (!l) continue;
+    if (l >= nextLabel) nextLabel = l + 1;
+    if (groups[i] && colors.get(l) === groups[i]) { kept[i] = l; used.add(l); }
   }
+  const mostFrequent = (tally) => {
+    let label = 0; let bestN = 0;
+    tally.forEach((c, l) => { if (c > bestN || (c === bestN && l < label)) { bestN = c; label = l; } });
+    return label;
+  };
   const seen = new Uint8Array(n);
   const members = new Int32Array(n);   // of the region, those from `next` on still to visit
   for (let s = 0; s < n; s += 1) {
@@ -9046,10 +9066,12 @@ function instanceLabelsFromGroups(groups, saved, width, height) {
     let count = 0;
     members[count++] = s; seen[s] = 1;
     const tally = new Map();
+    const recolored = new Map();
     for (let next = 0; next < count; next += 1) {
       const i = members[next];
       const label = kept[i];
       if (label) tally.set(label, (tally.get(label) || 0) + 1);
+      else if (labels[i] && !used.has(labels[i])) recolored.set(labels[i], (recolored.get(labels[i]) || 0) + 1);
       const x = i % width; const y = (i - x) / width;
       const x0 = Math.max(x - 1, 0); const x1 = Math.min(x + 1, width - 1);
       for (let ny = Math.max(y - 1, 0); ny <= Math.min(y + 1, height - 1); ny += 1) {
@@ -9060,9 +9082,8 @@ function instanceLabelsFromGroups(groups, saved, width, height) {
         }
       }
     }
-    let label = 0; let bestN = 0;
-    tally.forEach((c, l) => { if (c > bestN || (c === bestN && l < label)) { bestN = c; label = l; } });
-    if (!label) label = nextLabel++;
+    const label = mostFrequent(tally) || mostFrequent(recolored) || nextLabel++;
+    used.add(label);
     for (let k = 0; k < count; k += 1) out[members[k]] = label;
   }
   return out;
