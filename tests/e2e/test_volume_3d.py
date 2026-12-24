@@ -214,13 +214,16 @@ def test_failed_autosave_is_reported(gpu_browser, viewer_server, tmp_path):
     """The server saves some time after an edit; the replies to later edits carry the error."""
     with _volume_page(gpu_browser, viewer_server, _write_cells(tmp_path)[0]) as pg:
         x, y = _center(pg)
-        errors = iter(["disk full", "disk full", None, "disk full"])
+        errors, now = iter(["disk full", "disk full", None, "disk full"]), [None]
 
         def add_error(route):
             reply = route.fetch()
-            route.fulfill(response=reply, json={**reply.json(), "saveError": next(errors)})
+            if "/fill_ray/" in route.request.url:
+                now[0] = next(errors)
+            route.fulfill(response=reply, json={**reply.json(), "saveError": now[0]})
 
-        pg.route("**/api/fill_ray/**", add_error)
+        for path in ("fill_ray", "ncolor_map"):                 # (both say how the last save went)
+            pg.route(f"**/api/{path}/**", add_error)
         _show(pg, "3d")
         _delete_at(pg, x, y)
         notice = pg.locator('[data-notice="label-file"]')       # stays up until a save works

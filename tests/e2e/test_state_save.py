@@ -286,7 +286,7 @@ def test_the_graph_of_a_model_is_kept_while_it_belongs_to_the_labels(page, tmp_p
       nColorActive = false;
       applySegmentationMask({ mask: encode(labels), affinityGraph: { width: 64, height: 64, steps, encoded: encode(cut) } });
     }""")
-    links = "() => affinityGraphInfo.values.reduce((a, b) => a + b, 0)"
+    links = "() => (affinityGraphInfo ? affinityGraphInfo.values.reduce((a, b) => a + b, 0) : 0)"
     assert page.evaluate(links) == 1
     page.evaluate("() => { maskValues[0] = maskValues[1] = 2; updateAffinityGraphForIndices([0, 1]); }")
     edited = page.evaluate(links)
