@@ -481,7 +481,12 @@ fn main(
     v = core_floor + v * (1.0 - core_floor);
     v = max(v, edge_floor);
     v = pow(clamp(v, 0.0, 1.0), color_scale);
-    let li = min(255u, u32(floor(v * 255.0)));
+    // The core floor and the highest density lie exactly on an entry, and a coverage of
+    // one half exactly between two alpha values. WGSL lets an adapter compute divisions,
+    // logarithms, and powers a little too low, which would give them the entry below:
+    // the margin is larger than that error.
+    let margin = 0.001;
+    let li = min(255u, u32(floor(v * 255.0 + margin)));
     let rgb_packed = lut[li] & 0x00FFFFFFu;
 
     var alpha: f32;
@@ -492,7 +497,7 @@ fn main(
         alpha = pow(edge_raw, edge_alpha_gamma);
     }
     alpha = clamp(alpha, 0.0, 1.0);
-    let a8 = u32(round(alpha * 255.0));
+    let a8 = u32(round(alpha * 255.0 + margin));
     output[idx] = (a8 << 24u) | rgb_packed;
 }
 """
@@ -1043,9 +1048,10 @@ def _colorize_density_extent(
     v[visible] = np.maximum(v[visible], edge_floor_f)
     v = np.power(np.clip(v, 0.0, 1.0), float(color_scale))
 
-    # LUT lookup — matches GPU: li = min(255, floor(v * 255))
+    # LUT lookup — matches GPU: li = min(255, floor(v * 255 + margin))
     lut_rgba = _get_lut_rgba(cmap_name)  # (256, 4) uint8
-    li = np.minimum(255, np.floor(v * 255.0).astype(np.int32))
+    margin = 0.001
+    li = np.minimum(255, np.floor(v * 255.0 + margin).astype(np.int32))
     rgb = lut_rgba[li, :3]  # (n, 3) uint8
 
     # Alpha — matches GPU shader exactly
@@ -1058,7 +1064,7 @@ def _colorize_density_extent(
     alpha = np.where(core, core_alpha_f, edge_a)
     alpha = np.clip(alpha, 0.0, 1.0)
     alpha[ext == 0] = 0.0
-    a8 = np.round(alpha * 255.0).astype(np.uint8)
+    a8 = np.round(alpha * 255.0 + margin).astype(np.uint8)
 
     # Match GPU early-return: output[idx] = 0 for ext == 0
     bg = ext == 0

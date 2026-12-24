@@ -373,11 +373,15 @@ fn cs_colormap(@builtin(global_invocation_id) gid: vec3<u32>) {
         norm = clamp((f32(c) - lo) / span, 0.0, 1.0);
     }
 
-    let lut_idx = u32(clamp(norm * 255.0, 0.0, 255.0));
+    // WGSL lets an adapter compute divisions, logarithms, and powers a little too low.
+    // The margin is larger than that error: the highest value gets the last
+    // color, and not the one below.
+    let margin = 0.001;
+    let lut_idx = u32(clamp(norm * 255.0 + margin, 0.0, 255.0));
     let entry = lut[lut_idx];
     let alpha_t = u.alpha_min + (u.alpha_max - u.alpha_min) * norm;
     let lut_a = f32((entry >> 24u) & 0xFFu);
-    let final_a = u32(clamp(alpha_t * lut_a, 0.0, 255.0));
+    let final_a = u32(clamp(alpha_t * lut_a + margin, 0.0, 255.0));
     rgba_out[idx] = (entry & 0x00FFFFFFu) | (final_a << 24u);
 }
 """
