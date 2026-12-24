@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -137,6 +138,23 @@ def test_saves_at_the_same_time(tmp_path):
         assert sorted(map(sorted, saved)) == [[f"{n}_masks.tif"], [f"{n}_masks_edited.tif"]]
         for k, (name,) in enumerate(saved):
             assert np.array_equal(tifffile.imread(tmp_path / name), _labels() * (k + 1))
+
+
+def test_save_waits_while_another_program_has_the_file_open(tmp_path, monkeypatch):
+    """Windows refuses to replace such a file, usually for a moment only."""
+    replace, refused = os.replace, []
+
+    def refuse_twice(new, path):
+        if len(refused) < 2:
+            refused.append(path)
+            raise PermissionError(errno.EACCES, "Access is denied")
+        replace(new, path)
+
+    monkeypatch.setattr(os, "replace", refuse_twice)
+    mgr, state = _open(tmp_path / "a.tif")
+    assert _save(mgr, state, _labels()) == tmp_path / "a_masks.tif"
+    assert len(refused) == 2
+    assert np.array_equal(tifffile.imread(tmp_path / "a_masks.tif"), _labels())
 
 
 def test_volume_masks_that_came_from_no_file(tmp_path):

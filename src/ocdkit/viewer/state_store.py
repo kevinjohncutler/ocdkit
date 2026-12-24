@@ -63,6 +63,17 @@ def make_private(folder: Path) -> None:
         folder.mkdir(mode=0o700, exist_ok=True)
 
 
+def replace_file(new: Path, path: Path) -> None:
+    """Put the complete file *new* in the place of *path*, in one step."""
+    for attempt in range(20):
+        try:
+            return os.replace(new, path)
+        except PermissionError:  # on Windows, while another program has the old file open
+            if attempt == 19:
+                raise
+            time.sleep(0.05)
+
+
 class NewFile:
     """A file for this user only, which replaces *path* in one step once it is complete.
 
@@ -91,13 +102,7 @@ class NewFile:
         self._file.flush()
         os.fsync(self._file.fileno())
         self._file.close()
-        for attempt in range(20):
-            try:
-                return os.replace(self._name, self.path)
-            except PermissionError:  # on Windows, while another program reads the old file
-                if attempt == 19:
-                    raise
-                time.sleep(0.05)
+        replace_file(self._name, self.path)
 
 
 def _read_trailer(tail: bytes) -> tuple[int, bytes]:
@@ -137,7 +142,7 @@ class StateStore:
         if new.stat().st_size > self.max_bytes:
             raise EditsTooLarge()
         with self._lock:
-            os.replace(new, path)
+            replace_file(new, path)
             with contextlib.suppress(OSError):
                 self._trim(path)
 

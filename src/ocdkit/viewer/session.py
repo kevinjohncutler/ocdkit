@@ -48,7 +48,7 @@ from .sample_image import (
     normalize,
     value_range,
 )
-from .state_store import STATE_STORE, NewFile, make_private, state_dir
+from .state_store import STATE_STORE, NewFile, make_private, replace_file, state_dir
 from .uploads import is_upload, upload_folders, upload_id
 from ._voxel_size import voxel_size
 
@@ -1715,7 +1715,7 @@ class SessionManager:
             try:
                 tifffile.imwrite(str(tmp), arr, **options)
                 stamp = _Seen.stamp_of(tmp)   # (a failure after the next step would hide it)
-                (put or _os.replace)(tmp, dest)
+                (put or replace_file)(tmp, dest)
                 return stamp
             except BaseException:
                 with suppress(OSError):
