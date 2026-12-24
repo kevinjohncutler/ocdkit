@@ -630,11 +630,17 @@
         input.addEventListener('change', function () { updateNativeRangeFill(input); });
       });
       nativeSliders.set(id, inputs);
-      if (sideField) { sideField.style.display = 'none'; }        // its input moves too
-      if (pillInputs.length) {          // native sliders: the value fields go below instead
+      // The value of a native slider stays in the number field beside it. The two of a
+      // dual slider, which has no such fields, go below.
+      if (pillInputs.length && !sideField) {
         var below = document.createElement('div');
         below.className = 'clip-values';
-        pillInputs.forEach(function (p) { below.appendChild(p); });
+        pillInputs.forEach(function (p) {
+          var field = document.createElement('div');
+          field.className = 'number-field';
+          field.appendChild(p);
+          below.appendChild(field);
+        });
         root.insertAdjacentElement('afterend', below);
       }
       return;
@@ -1233,6 +1239,12 @@
       entry.menu.scrollTop = 0;
     }
     dropdownOpenId = null;
+  }
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('keydown', function (e) {
+      if (e.key === 'Escape' && dropdownOpenId) { closeDropdown(dropdownRegistry.get(dropdownOpenId)); }
+    });
   }
 
   function openDropdown(entry) {

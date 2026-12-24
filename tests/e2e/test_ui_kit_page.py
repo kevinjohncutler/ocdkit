@@ -78,6 +78,11 @@ def test_panes_float_over_the_image(browser):
     page.locator("#labelStylePanel .pane-icon").click()
     assert page.evaluate("window.folded") == ["two"]
     assert boxes()["one"][2] > 200 and at(500, 40) == "image"
+    # Escape closes the open list of a dropdown.
+    page.locator("#labelStylePanel .dropdown-toggle").first.click()
+    assert page.locator(".dropdown[data-open='true']").count() == 1
+    page.keyboard.press("Escape")
+    assert page.locator(".dropdown[data-open='true']").count() == 0
     # New labels leave a folded pane folded.
     page.locator("#labelStylePanel .pane-icon").click()
     page.evaluate("label.setLabels([1, 2], 3)")

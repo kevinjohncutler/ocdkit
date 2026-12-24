@@ -280,7 +280,11 @@ def test_panes_on_an_iphone(webkit, html):
         ends = page.evaluate("""(id) => { const p = document.getElementById(id), a = p.getBoundingClientRect(), b = p.parentElement.getBoundingClientRect();
           return [a.right, b.right, innerWidth]; }""", pane)
         assert ends == sorted(ends)
-        assert page.evaluate("(id) => [...document.querySelectorAll(`#${id} .number-field`)].every((f) => !f.offsetParent || f.querySelector('input'))", pane)
+        # the number of a slider is beside it
+        numbers = page.evaluate("""(id) => [...document.querySelectorAll(`#${id} .slider-row > .slider[data-slider-type="single"]`)].filter((s) => s.offsetParent).map((s) => {
+          const a = s.getBoundingClientRect(), n = s.parentElement.querySelector('.number-field input').getBoundingClientRect();
+          return [n.width, n.left - a.right, Math.abs(n.top + n.bottom - a.top - a.bottom) / 2]; })""", pane)
+        assert all(width > 30 and beside >= 0 and off < 2 for width, beside, off in numbers), (pane, numbers)
         page.locator(f"#{pane} .pane-icon").tap()
     page.locator("#labelStylePanel .pane-icon").tap()
     knobs = page.evaluate("""() => [...document.querySelectorAll('#labelStylePanel .slider-native')].filter((s) => s.offsetParent).map((s) => {

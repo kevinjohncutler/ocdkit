@@ -311,6 +311,7 @@
 .slider-thumb--pill input.slider-thumb-input:focus { cursor: text; }
 /* (native iOS sliders keep the value fields below the track) */
 .clip-values { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 6px; }
+.slider-row > .clip-values { margin-top: 0; }      /* (beside the slider) */
 
 /* Icon toggles: a row of on/off buttons whose icon IS the switch (a visually
    hidden checkbox inside each label keeps the existing change handlers). On =
