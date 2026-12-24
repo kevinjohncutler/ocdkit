@@ -15,6 +15,7 @@ pytest.importorskip("imageio")
 tifffile = pytest.importorskip("tifffile")
 from imageio import v2 as imageio
 
+from ocdkit.viewer.exceptions import BadRequest
 from ocdkit.viewer.session import SESSION_MANAGER
 
 
@@ -557,7 +558,7 @@ def test_enormous_labels_are_renumbered(tmp_path, top):
         assert cell.min() == cell.max() and np.count_nonzero(state.current_mask_volume == cell[0]) == cell.size
     assert np.array_equal(state.current_mask_volume > 0, mask > 0)
     assert len(SESSION_MANAGER.ncolor_map(state)) == 3
-    with pytest.raises(ValueError):
+    with pytest.raises(BadRequest, match="no free label"):
         SESSION_MANAGER.paint_sphere(state, 0, 0, 1, 0, np.ones(shape[1:], bool), label=2**32 - 1)
     assert np.array_equal(state.current_mask_volume > 0, mask > 0) and not SESSION_MANAGER.can_undo(state)
 

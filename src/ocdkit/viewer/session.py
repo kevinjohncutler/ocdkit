@@ -36,6 +36,7 @@ SESSION_TTL_SECONDS = float(_os.environ.get("OCDKIT_VIEWER_SESSION_TTL", "3600")
 import numpy as np
 from imageio import v2 as imageio
 
+from .exceptions import BadRequest
 from .masks import color_new_cells
 from .sample_image import (
     _ensure_spatial_last,
@@ -183,9 +184,10 @@ _MAX_LABEL = 2**24            # the colors of cells are lists as long as the hig
 
 def _file_labels(arr: np.ndarray) -> np.ndarray:
     """The labels of a mask file as the viewer keeps them. Labels too high for its lists
-    of colors (such as a background of -1 that was stored without a sign) are renumbered."""
+    of colors (such as a background of -1 that was stored without a sign) are renumbered,
+    and also those that leave little room above them, where new cells get their labels."""
     arr = np.asarray(arr)
-    if arr.size and arr.max() > _MAX_LABEL:
+    if arr.size and arr.max() > _MAX_LABEL // 2:
         import fastremap
         arr = fastremap.renumber(np.where(arr > 0, arr, 0).astype(np.uint64))[0]
     return _narrow_labels(arr)
@@ -1249,7 +1251,8 @@ class SessionManager:
         changed = changed[tight]
         before, after = _Values(inside[tight][changed]), _Values(labels[tight][changed])
         if changed.size and after.labels[-1] > _MAX_LABEL:
-            raise ValueError(f"labels above {_MAX_LABEL} are not supported")
+            raise BadRequest("no free label", detail=f"Labels go up to {_MAX_LABEL}. Open the stack again: "
+                                                     "that numbers its cells anew.")
         involved = {*before.labels.tolist(), *after.labels.tolist(), *groups}
 
         def colors():

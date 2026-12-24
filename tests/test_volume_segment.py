@@ -184,6 +184,34 @@ def test_the_answer_says_that_the_last_cells_are_not_on_disk(page, monkeypatch):
         assert SESSION_MANAGER.flush_autosave(page.state)
 
 
+def test_high_labels_leave_room_for_new_cells(page):
+    """The labels of a file can end at the highest one that the viewer supports."""
+    mask = np.zeros(SHAPE, np.uint32)
+    mask[0, 1, 1], mask[0, 5, 5] = 9, 2**24
+    tifffile.imwrite(page.path.with_name("bars_masks.tif"), mask)
+    page.post("open_image", path=str(page.path))
+    page.segment(2)
+    assert np.array_equal(page.labels[2] > 0, np.pad(np.ones((6, 20), bool), ((13, 45), (10, 50))))
+    assert np.array_equal(page.labels[0] > 0, mask[0] > 0)
+
+
+def test_no_label_left_for_a_new_cell_is_said_in_words(page):
+    page.segment(1)
+    page.client.post(f"/api/fill_label/{page.session}?label=1&target={2**24}&group=2")
+    before = page.labels.copy()
+    stroke = np.ones(SHAPE[1:], np.uint8).tobytes()
+    label = int(before.max())
+    for answer in (page.post("segment", volumeSlice=2, volumeAxis=0, min_size=1),
+                   page.client.post(f"/api/paint_sphere/{page.session}?z=5&group=1", content=stroke),
+                   page.client.post(f"/api/fill_label/{page.session}?label={label}&target={2**24 + 1}")):
+        assert answer.status_code == 400, answer.text
+        assert "Open the stack again" in answer.json()["detail"]
+    assert np.array_equal(page.labels, before)
+    SESSION_MANAGER.save_edited_mask(page.state)
+    page.post("open_image", path=str(page.path))
+    page.segment(2)                                # as the answer says
+
+
 # -- colors ----------------------------------------------------------------
 
 
