@@ -20,7 +20,8 @@ INDEX_HTML = WEB_DIR / "index.html"
 APP_JS = WEB_DIR / "app.js"
 HTML_DIR = WEB_DIR / "html"
 CSS_DIR = WEB_DIR / "css"
-SESSION_GUARD_JS = WEB_DIR / "js" / "session-guard.js"   # first: sees every API request
+NOTICE_JS = WEB_DIR / "js" / "notice.js"   # first: any script can show a notice
+SESSION_GUARD_JS = WEB_DIR / "js" / "session-guard.js"   # next: sees every API request
 POINTER_JS = WEB_DIR / "js" / "pointer-state.js"
 LOGGING_JS = WEB_DIR / "js" / "logging.js"
 HISTORY_JS = WEB_DIR / "js" / "history.js"
@@ -30,7 +31,9 @@ INTERACTIONS_JS = WEB_DIR / "js" / "interactions.js"
 NCOLOR_JS = WEB_DIR / "js" / "ncolor.js"
 COLORMAP_JS = WEB_DIR / "js" / "colormap.js"
 UI_UTILS_JS = WEB_DIR / "js" / "ui-utils.js"
+WORKER_CALLS_JS = WEB_DIR / "js" / "worker-calls.js"
 STATE_PERSISTENCE_JS = WEB_DIR / "js" / "state-persistence.js"
+LABEL_FILE_JS = WEB_DIR / "js" / "label-file.js"
 FILE_NAVIGATION_JS = WEB_DIR / "js" / "file-navigation.js"
 CONTROLS_JS = WEB_DIR / "js" / "controls.js"
 PLUGIN_PANEL_JS = WEB_DIR / "js" / "plugin-panel.js"
@@ -75,6 +78,7 @@ CSS_LINKS = (
 )
 
 JS_FILES = [
+    NOTICE_JS,
     SESSION_GUARD_JS,
     POINTER_JS,
     LOGGING_JS,
@@ -82,7 +86,9 @@ JS_FILES = [
     HDR_COLORMAP_JS,
     COLORMAP_JS,
     UI_UTILS_JS,
+    WORKER_CALLS_JS,
     STATE_PERSISTENCE_JS,
+    LABEL_FILE_JS,
     FILE_NAVIGATION_JS,
     CONTROLS_JS,
     PLUGIN_PANEL_JS,
@@ -106,6 +112,7 @@ JS_FILES = [
 ]
 
 JS_STATIC_PATHS = (
+    "/static/js/notice.js",
     "/static/js/session-guard.js",
     "/static/js/pointer-state.js",
     "/static/js/logging.js",
@@ -113,7 +120,9 @@ JS_STATIC_PATHS = (
     "/hdr-static/hdr_colormap.js",
     "/static/js/colormap.js",
     "/static/js/ui-utils.js",
+    "/static/js/worker-calls.js",
     "/static/js/state-persistence.js",
+    "/static/js/label-file.js",
     "/static/js/file-navigation.js",
     "/static/js/controls.js",
     "/static/js/plugin-panel.js",

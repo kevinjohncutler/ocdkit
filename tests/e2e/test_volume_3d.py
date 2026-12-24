@@ -183,18 +183,15 @@ def test_failed_autosave_is_reported(gpu_browser, viewer_server, tmp_path):
         pg.route("**/api/fill_ray/**", add_error)
         _show(pg, "3d")
         _delete_at(pg, x, y)
-        assert "disk full" in _status(pg)
-        # with the page's notices, the error stays up until a save works again
-        pg.evaluate("""() => { window.notices = {}; window.ViewerNotice = {
-            show: (id, text, { actions }) => { notices[id] = { text, retry: actions[0].onClick }; },
-            hide: (id) => { delete notices[id]; } }; }""")
+        notice = pg.locator('[data-notice="volume-save"]')      # stays up until a save works
+        assert "disk full" in notice.inner_text()
         _delete_at(pg, x + 14, y)
-        assert "disk full" in pg.evaluate("notices['volume-save'].text")
+        assert "disk full" in notice.inner_text()
         _delete_at(pg, x - 14, y)
-        assert pg.evaluate("Object.keys(notices)") == []
+        assert notice.count() == 0
         _delete_at(pg, x, y + 14)
-        pg.evaluate("notices['volume-save'].retry()")
-        assert pg.evaluate("Object.keys(notices)") == []
+        notice.get_by_role("button", name="Try again").click()
+        notice.wait_for(state="detached")
         assert (tmp_path / "cells_masks_edited.tif").exists()
 
 

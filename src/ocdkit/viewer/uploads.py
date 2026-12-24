@@ -32,6 +32,12 @@ def upload_dir() -> Path:
         return Path(os.environ[UPLOAD_DIR_ENV])
 
 
+def is_upload(path: Path) -> bool:
+    """Whether *path* is an image that a browser sent, in no folder of the user."""
+    root = os.environ.get(UPLOAD_DIR_ENV)
+    return root is not None and path.resolve().is_relative_to(Path(root).resolve())
+
+
 def remove_uploads() -> None:
     """Remove the folder now if this process made it. The server calls this when it
     stops, because the signal that stops it can end the process without its exit steps."""

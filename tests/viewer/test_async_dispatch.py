@@ -84,12 +84,9 @@ def test_event_loop_stays_responsive_during_segmentation(slow_client):
                 "seg_status": seg_resp.status_code,
             }
 
-    # Newer starlette TestClient uses anyio under the hood, which leaves a
-    # running event loop on the calling thread by the time the fixture
-    # yields. ``asyncio.run`` refuses to nest. Allow nesting.
-    nest_asyncio = pytest.importorskip("nest_asyncio")
-    nest_asyncio.apply()
-    result = asyncio.run(_runner())
+    # In a thread of its own, because one that already has a running loop refuses another.
+    with ThreadPoolExecutor(1) as pool:
+        result = pool.submit(asyncio.run, _runner()).result()
     assert result["list_status"] == 200
     assert result["seg_status"] == 200
     # The concurrent /api/plugins call should not have waited for the slow

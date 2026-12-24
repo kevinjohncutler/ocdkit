@@ -96,6 +96,10 @@ class OriginGuardMiddleware:
             )
         await app(scope, receive, send)
 
+# These bodies have size limits of their own: the space for saved edits (state_store.py),
+# and the size of the image.
+_OWN_LIMIT = ("/api/state/", "/api/save_labels/")
+
 
 class _BodyTooLarge(Exception):
     def __init__(self, size: int) -> None:
@@ -115,7 +119,8 @@ class BodySizeLimitMiddleware:
         self.max_bytes = max_bytes
 
     async def __call__(self, scope: MutableMapping, receive: Callable[[], Awaitable[MutableMapping]], send: Callable[[MutableMapping], Awaitable[None]]) -> None:
-        if scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH"):
+        if (scope["type"] != "http" or scope["method"] not in ("POST", "PUT", "PATCH")
+                or scope["path"].removeprefix(scope.get("root_path", "")).startswith(_OWN_LIMIT)):
             await self.app(scope, receive, send)
             return
 

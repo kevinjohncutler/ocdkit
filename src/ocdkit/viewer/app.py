@@ -637,6 +637,7 @@ def run_desktop(
     apply_early_dark_mode()
 
     import webview  # type: ignore[import]
+    webview.settings["ALLOW_DOWNLOADS"] = True   # labels of an image without a folder
 
     _autoload_plugins(plugins)
 

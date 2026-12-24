@@ -71,15 +71,15 @@ def _names(config):
 def test_uploads_with_the_same_name_stay_apart(client):
     session = _session()
     first = _upload(client, session, 90)
-    client.post("/api/save_state", json={"sessionId": session, "imagePath": first["imagePath"],
-                                         "viewerState": {"mask": "cells of the first"}})
+    edits = f"/api/state/{first['savedState']['key']}"
+    assert client.put(edits, params={"base": 0, "page": "one"}, content=b"cells of the first").is_success
     second = _upload(client, session, 200)
     assert second["imagePath"] != first["imagePath"]
     assert second["imageName"] == first["imageName"] == "image.png"
-    assert not second.get("savedViewerState")
+    assert not second["savedState"]["exists"]
     assert _value(session) == 200
     again = _open(client, session, path=first["imagePath"])
-    assert again["savedViewerState"]["mask"] == "cells of the first"
+    assert again["savedState"]["exists"] and client.get(edits).content == b"cells of the first"
     assert _value(session) == 90
 
 

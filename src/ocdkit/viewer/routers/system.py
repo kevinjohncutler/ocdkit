@@ -8,7 +8,6 @@ from fastapi import APIRouter, Request
 
 from ..schemas import OkBody, UseGpuPayload
 from ..segmentation import ACTIVE_PLUGIN
-from ..session import SESSION_COOKIE_NAME, SESSION_MANAGER
 from ..system import get_system_info
 
 router = APIRouter(prefix="/api")
@@ -57,14 +56,7 @@ def api_use_gpu(payload: UseGpuPayload) -> dict:
 
 
 @router.post("/clear_cache", response_model=OkBody)
-def api_clear_cache(request: Request) -> OkBody:
-    session_cookie = request.cookies.get(SESSION_COOKIE_NAME)
-    if session_cookie:
-        try:
-            state = SESSION_MANAGER.get(session_cookie)
-            SESSION_MANAGER.clear_saved_states(state)
-        except KeyError:
-            pass
+def api_clear_cache() -> OkBody:
     ACTIVE_PLUGIN.reset_cache()
     plugin = ACTIVE_PLUGIN.current()
     if plugin and plugin.clear_cache is not None:

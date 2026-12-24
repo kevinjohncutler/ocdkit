@@ -1,16 +1,18 @@
-"""Image / session routes: open/navigate, native dialog, save state, raw bytes."""
+"""Image / session routes: open/navigate, native dialog, saved edits, raw bytes."""
 
 from __future__ import annotations
 
 import base64
 import sys
+import zlib
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
-from fastapi import APIRouter, Depends, File, Form, Request, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import Response
+from starlette.concurrency import run_in_threadpool
 
 from ..dependencies import get_session_state
 from ..exceptions import APIError, BadRequest, ImageNotOpen, NotFound, UnknownSession
@@ -19,11 +21,11 @@ from ..schemas import (
     OpenImageFolderPayload,
     OpenImagePayload,
     OpenMaskPayload,
-    SaveStatePayload,
     SessionPayload,
 )
 from ..session import SESSION_MANAGER, SessionState
-from ..uploads import save_upload
+from ..state_store import STATE_STORE
+from ..uploads import is_upload, save_upload
 
 router = APIRouter(prefix="/api")
 
@@ -533,6 +535,38 @@ def api_save_mask(session_id: str, pending: int = 0) -> dict:
     return {"ok": True, "path": path}
 
 
+@router.post("/save_labels/{session_id}")
+async def api_save_labels(session_id: str, request: Request, image: str = "") -> dict:
+    """Write the cell labels of the 2D ``image`` (the page config's imagePath, empty for
+    the sample) to a file beside it, see :meth:`SessionManager.save_labels`. The body is
+    one little-endian uint32 per pixel, plain or as gzip."""
+    # (as when the page is loaded: a page can still save after a restart of the server)
+    state = await run_in_threadpool(SESSION_MANAGER.get_or_create, session_id)
+    path, shape = state.current_path, state.current_image.shape[:2]
+    if image != str(path or "") or state.current_volume is not None:
+        raise ImageNotOpen(detail="another image was opened in this session; reload the page")
+    size = 4 * shape[0] * shape[1]
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > size + size // 1000 + 1024:   # gzip adds a little to labels it cannot compress
+            break
+    if body.startswith(b"\x1f\x8b") and len(body) != size:
+        try:
+            body = zlib.decompressobj(wbits=31).decompress(body, size + 1)
+        except zlib.error as exc:
+            raise BadRequest("the labels arrived damaged") from exc
+    if len(body) != size:
+        raise BadRequest("the labels do not have the size of the image")
+    labels = np.frombuffer(body, "<u4").reshape(shape)
+    has_folder = path is not None and not is_upload(path)
+    try:
+        return {"ok": True, **await run_in_threadpool(
+            SESSION_MANAGER.save_labels, path or Path("sample.tif"), labels, has_folder=has_folder)}
+    except OSError as exc:
+        raise APIError(exc.strerror or str(exc)) from exc
+
+
 @router.get("/volume_bundle/{session_id}")
 def api_volume_bundle(session_id: str) -> dict:
     """Intensity-only 3D bundle for the loaded volume (renders before masks)."""
@@ -580,11 +614,32 @@ def api_volume_raw(session_id: str, kind: str = "group", limit: int = 0) -> Resp
     return Response(content=body, media_type="application/octet-stream", headers=headers)
 
 
-@router.post("/save_state")
-def api_save_state(
-    payload: SaveStatePayload,
-    state: SessionState = Depends(get_session_state),
-) -> dict:
-    path_obj = Path(payload.imagePath).expanduser().resolve() if payload.imagePath else None
-    SESSION_MANAGER.save_viewer_state(state, path_obj, payload.viewerState)
+# The edits on a 2D image. ``key`` comes from the page config, so none of these needs a
+# session: a page that was open while the server restarted can still save.
+
+
+@router.get("/state/{key}")
+def api_load_state(key: str) -> Response:
+    """The last save as the page sent it, with its revision in X-Revision."""
+    stored = STATE_STORE.load(key)
+    if stored is None:
+        raise NotFound("nothing is saved")
+    revision, body = stored
+    headers = {"X-Revision": str(revision), "Cache-Control": "no-store"}
+    if body.startswith(b"\x1f\x8b"):   # gzip, which every browser undoes itself
+        headers["Content-Encoding"] = "gzip"
+    return Response(content=body, media_type="application/octet-stream", headers=headers)
+
+
+@router.put("/state/{key}")
+async def api_save_state(key: str, request: Request, base: int = Query(ge=0, le=2**53),
+                         page: str = Query(max_length=16)) -> dict:
+    """Store the body. ``base`` is the revision that the page started from and ``page`` tells
+    the pages apart. 409, with the stored revision, if another page has saved since."""
+    return {"ok": True, "revision": await STATE_STORE.save(key, request.stream(), base, page)}
+
+
+@router.delete("/state/{key}")
+def api_delete_state(key: str) -> dict:
+    STATE_STORE.delete(key)
     return {"ok": True}

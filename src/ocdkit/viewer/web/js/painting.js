@@ -1932,7 +1932,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
       paintLabel,
       targetLabel,
       status: 'aborted',
-      fallbackTriggered: false,
       runCount: 0,
       runRows: 0,
       componentSize: 0,
@@ -2059,33 +2058,6 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
       notifyMaskDirty(ctx, finalizeIndices);
     } else {
       notifyMaskDirty(ctx, indices);
-    }
-    const verify = collectComponentIndices(startIdx, 0, tracker, ctx);
-    if (verify && verify.length) {
-      const verifyBefore = new Uint32Array(verify.length);
-      const verifyAfter = new Uint32Array(verify.length);
-      for (let i = 0; i < verify.length; i += 1) {
-        const idx = verify[i] | 0;
-        verifyBefore[i] = 0;
-        verifyAfter[i] = paintLabel | 0;
-        if (idx >= 0 && idx < maskValues.length) {
-          maskValues[idx] = paintLabel | 0;
-        }
-      }
-      const verifyClone = new Uint32Array(verify);
-      const finalizedVerify = finalizeComponentFill(ctx, verifyClone, paintLabel, verifyBefore, verifyAfter, maskValues.length, {
-        fallback: true,
-        touchesBorder: fillResult.touchesBorder,
-        componentSize: verify.length,
-        imageWidth: width,
-        imageHeight: height,
-      });
-      if (finalizedVerify) {
-        notifyMaskDirty(ctx, verifyClone);
-      } else {
-        notifyMaskDirty(ctx, verify);
-      }
-      fillResult.fallbackTriggered = true;
     }
     fillResult.status = 'ok';
     state.lastFillResult = fillResult;

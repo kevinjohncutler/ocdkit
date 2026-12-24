@@ -468,12 +468,11 @@
     // Edits still on their way over a slow connection would be lost with the page.
     window.addEventListener("beforeunload", (e) => { if (editsWaiting) e.preventDefault(); });
     // The server could not write its labels to their file (a full disk, a read-only
-    // folder). The page's notice, where it has one, stays up until a save works.
+    // folder). The notice stays up until a save works.
     const NOT_ON_DISK = "Edits not saved to disk";
     function showSaveError(text) {
       const notice = window.ViewerNotice;
-      if (!text) { if (notice) notice.hide("volume-save"); return; }
-      if (!notice) { showStatus(NOT_ON_DISK + ": " + text, ERROR_MS); return; }
+      if (!text) { notice.hide("volume-save"); return; }
       notice.show("volume-save", NOT_ON_DISK + ": " + text, { actions: [{ label: "Try again", onClick: async () => {
         const j = await post("save_mask", "", {}, NOT_ON_DISK);
         if (j && j.ok) notice.hide("volume-save");
@@ -502,10 +501,7 @@
     window.__viewerVolumeSegmented = async function (j) {
       hasMask = true; mask3dStale = true; window.__viewerMaskEdited = false;
       srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-      await fetchNColorMap();
-      await updateMaskSlice(slice);
-      await refresh3DLabels();
-      if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
+      await labelsChanged();
     };
 
     // ----- 3D colour picker + 3D fill (whole-cell merge / delete) -----
@@ -660,7 +656,7 @@
           imageName: (cfg.imageName || "volume") + " [" + AXES[a] + "]",
           isVolume: true, hasVolumeMask: hasMask, volumeDepth: dep,
           volumeShape: vshape, currentSlice: slice, sessionId: cfg.sessionId,
-          savedViewerState: null, directoryEntries: [], directoryIndex: null,
+          directoryEntries: [], directoryIndex: null,
           hasPrev: false, hasNext: false,
         });
         // mask reloads via __onViewerImageReady once the new image is decoded

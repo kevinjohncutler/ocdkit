@@ -1,7 +1,7 @@
 """Per-browser session state for the ocdkit viewer.
 
-Tracks the current image, working directory, file list, and per-file saved
-viewer state across navigations within one session.
+Tracks the current image, working directory, and file list of each browser. The
+edits on 2D images are in :mod:`.state_store`.
 
 Sessions are evicted via a combination of LRU cap and TTL, so a long-running
 server cannot grow memory unboundedly as new browsers connect (issue #2).
@@ -30,17 +30,8 @@ from typing import Any, Optional
 
 # Eviction limits — overridable via env vars in deployment.
 import os as _os
-import tempfile as _tempfile
 SESSION_MAX_COUNT = int(_os.environ.get("OCDKIT_VIEWER_MAX_SESSIONS", "100"))
 SESSION_TTL_SECONDS = float(_os.environ.get("OCDKIT_VIEWER_SESSION_TTL", "3600"))
-# On-disk record of each session's opened image path, so a server restart or dev
-# ``--reload`` (which wipes the in-memory sessions) still restores the image a
-# returning browser — same session cookie — had open, instead of reverting to the
-# preload default. Just maps session_id -> path; the image is re-read on restore.
-_SESSION_STORE_PATH = Path(
-    _os.environ.get("OCDKIT_VIEWER_SESSION_STORE")
-    or (Path(_tempfile.gettempdir()) / "ocdkit_viewer_sessions.json")
-)
 
 import numpy as np
 from imageio import v2 as imageio
@@ -54,6 +45,7 @@ from .sample_image import (
     normalize,
     value_range,
 )
+from .state_store import STATE_STORE, NewFile, state_dir
 from .voxel_size import voxel_size
 
 logger = logging.getLogger("ocdkit.viewer")
@@ -72,6 +64,11 @@ SESSION_COOKIE_NAME = "OCDSESSION"
 
 # files that belong to an image (<stem><suffix>.ext), longest first
 _SIDECAR_SUFFIXES = ("_cp_masks_edited", "_masks_edited", "_cp_masks", "_masks", "_flows")
+
+# Lossless, and ImageJ reads it (it does not read zstd or LERC, for example)
+_LABEL_TIFF = {"compression": "zlib", "photometric": "minisblack"}
+# Errors that say that the folder of an image is read-only or gone
+_NO_FOLDER = (errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOENT)
 
 
 def _absolute(path) -> Path:
@@ -124,8 +121,13 @@ class _InOrder:
                 self._moved.notify_all()
 
 
-def _session_path_key(path: Optional[Path]) -> str:
-    return str(path.resolve()) if path else "__sample__"
+def _session_store_path() -> Path:
+    """On-disk record of each session's opened image path, so a server restart or dev
+    ``--reload`` (which wipes the in-memory sessions) still restores the image a
+    returning browser (same session cookie) had open, instead of reverting to the
+    preload default. Just maps session_id -> path; the image is re-read on restore."""
+    override = os.environ.get("OCDKIT_VIEWER_SESSION_STORE")
+    return Path(override) if override else state_dir() / "sessions.json"
 
 
 def _encode_array(arr: np.ndarray, *, level: int = 1) -> dict[str, Any]:
@@ -258,7 +260,6 @@ class SessionState:
     current_path: Optional[Path]
     directory: Optional[Path]
     files: list[Path] = field(default_factory=list)
-    saved_states: dict[str, Any] = field(default_factory=dict)
     current_image: Optional[np.ndarray] = None
     image_is_rgb: bool = False
     current_volume: Optional[np.ndarray] = None  # (Z, Y, X) uint8 when a 3D stack is loaded
@@ -291,8 +292,11 @@ class SessionState:
     encoded_image_mime: str = "image/png"
     last_seen: float = 0.0  # unix time of most recent access (for TTL eviction)
 
-    def path_key(self, path: Optional[Path] = None) -> str:
-        return _session_path_key(path if path is not None else self.current_path)
+    def edits_key(self) -> str:
+        """Where the edits on the current image are saved. The sample image has no path:
+        every session has its own edits on it."""
+        path = self.current_path
+        return STATE_STORE.key(str(path.resolve()) if path else f"sample image of {self.session_id}")
 
 
 class SessionManager:
@@ -313,6 +317,7 @@ class SessionManager:
         # OrderedDict preserves insertion order → cheap LRU bump via move_to_end
         self._sessions: "OrderedDict[str, SessionState]" = OrderedDict()
         self._lock = threading.Lock()
+        self._store_lock = threading.Lock()
         self._opening = _KeyedLocks()        # by session id: its first image is read once
         # Edited masks that could not be written when their volume was closed, as
         # ``{file: (labels, mask_source_path)}``. They count as the contents of that file.
@@ -414,44 +419,41 @@ class SessionManager:
         # Every request needs the manager's lock, so it is released while the image of a
         # new session is read. Only requests with the same cookie wait for that.
         with self._opening(session_id or object()), self._lock:
-            self._evict_unlocked()
-            if session_id and session_id in self._sessions:
-                state = self._sessions[session_id]
-                self._touch_unlocked(state)
-                return state
-            # Not in memory — try the on-disk store (survives a restart / --reload)
+            state = self._sessions.get(session_id)
+            # Not in memory: try the on-disk store (survives a restart / --reload)
             # so a returning browser keeps its opened image instead of reverting.
-            if session_id:
-                restored = self._without_lock(self._restore_from_store_unlocked, session_id)
-                if restored is not None:
-                    self._sessions[session_id] = restored
-                    self._evict_unlocked()
-                    return restored
-            state = self._without_lock(self._create_session_unlocked)
+            if state is None and session_id:
+                state = self._without_lock(self._restore_from_store_unlocked, session_id)
+            if state is None:
+                state = self._without_lock(self._create_session_unlocked)
             self._sessions[state.session_id] = state
-            self._evict_unlocked()  # respect cap if creation pushed us over
+            # Evict last: a browser that returns after a long time keeps its own session.
+            self._touch_unlocked(state)
+            self._evict_unlocked()
             return state
 
     # -- on-disk opened-image store (restart/reload survival) ---------------
 
     def _store_load(self) -> dict:
         try:
-            return json.loads(_SESSION_STORE_PATH.read_text())
+            data = json.loads(_session_store_path().read_text(encoding="utf-8"))
         except Exception:
             return {}
+        return data if isinstance(data, dict) else {}
 
     def _store_save(self, session_id: str, path: Optional[Path]) -> None:
-        try:
+        with self._store_lock:
             data = self._store_load()
-            if path is None:
-                data.pop(session_id, None)
-            else:
+            data.pop(session_id, None)
+            if path is not None:
                 data[session_id] = {"path": str(path)}
-            if len(data) > 200:                       # keep the store bounded
-                data = dict(list(data.items())[-200:])
-            _SESSION_STORE_PATH.write_text(json.dumps(data))
-        except Exception:
-            pass
+            data = dict(list(data.items())[-200:])    # keep the store bounded
+            try:
+                with NewFile(_session_store_path()) as new:
+                    new.write(json.dumps(data).encode("utf-8"))
+                    new.put_in_place()
+            except OSError:
+                pass
 
     def _restore_from_store_unlocked(self, session_id: str) -> Optional[SessionState]:
         entry = self._store_load().get(session_id)
@@ -482,12 +484,6 @@ class SessionManager:
             state = self._sessions[session_id]
             self._touch_unlocked(state)
             return state
-
-    def clear_saved_states(self, state: SessionState) -> None:
-        with self._lock:
-            existing = self._sessions.get(state.session_id)
-            if existing:
-                existing.saved_states.clear()
 
     def _load_image_from_path(self, path: Path) -> tuple[np.ndarray, bool, bool, Optional[tuple]]:
         """Read an image or volume. Returns ``(array, is_rgb, is_volume, source)``:
@@ -550,17 +546,25 @@ class SessionManager:
     def _edited_mask_path(self, source: Path) -> Path:
         """``foo_masks.tif`` → ``foo_masks_edited.tif`` (never overwrites the
         original). An already-``_edited`` source maps to itself, so resuming +
-        re-saving keeps a single edited file (no ``_edited_edited``)."""
+        re-saving keeps a single edited file (no ``_edited_edited``). It is a
+        TIFF even if the source is not: a JPEG would change the labels."""
         source = Path(source)
-        if source.stem.endswith("_edited"):
-            return source
-        return source.with_name(source.stem + "_edited" + source.suffix)
+        suffix = source.suffix if source.suffix.lower() in (".tif", ".tiff") else ".tif"
+        return source.with_name(source.stem.removesuffix("_edited") + "_edited" + suffix)
 
-    @staticmethod
-    def _drawn_mask_path(image_path: Path) -> Path:
+    def _newest_mask_path(self, source: Path) -> Path:
+        """The ``*_edited`` sibling of the mask file *source* if there is one, else *source*."""
+        edited = self._edited_mask_path(source)
+        for path in (edited, edited.with_suffix(source.suffix)):   # other programs write a PNG
+            if path in self._unwritten or path.exists():
+                return path
+        return source
+
+    def _drawn_mask_path(self, image_path: Path) -> Path:
         """The file of a mask drawn on a volume that has no mask file: beside the
         volume, under a name ``_auto_mask_path`` finds when it is opened again."""
-        return _absolute(image_path).with_name(image_path.stem + "_masks_edited" + image_path.suffix)
+        image_path = _absolute(image_path)
+        return self._edited_mask_path(image_path.with_name(image_path.stem + "_masks" + image_path.suffix))
 
     def _mask_destination(self, state: SessionState) -> Optional[Path]:
         """The file the session's mask is saved to. None when there is nothing to save."""
@@ -574,7 +578,8 @@ class SessionManager:
 
     def _auto_mask_path(self, image_path: Optional[Path]) -> Optional[Path]:
         """Find a default mask next to the image: env override, else a sibling named
-        ``<stem>_masks_edited`` / ``_masks`` / ``_cp_masks`` (prefers the edited one)."""
+        ``<stem>_masks_edited`` / ``_masks`` / ``_cp_masks`` (prefers the edited one),
+        of the image's own type or a TIFF."""
         env = _os.environ.get("OCDKIT_VIEWER_SAMPLE_MASKS")
         if env:
             p = Path(env).expanduser()
@@ -586,9 +591,10 @@ class SessionManager:
         # from its *_edited sibling); fall back to a standalone *_edited only when
         # no base exists.
         for suffix in ("_masks", "_cp_masks", "_masks_edited", "_cp_masks_edited"):
-            cand = image_path.with_name(image_path.stem + suffix + image_path.suffix)
-            if cand.is_file():
-                return cand
+            for ext in (image_path.suffix, ".tif"):
+                cand = image_path.with_name(image_path.stem + suffix + ext)
+                if cand.is_file():
+                    return cand
         return None
 
     def try_auto_mask(self, state: SessionState) -> Optional[str]:
@@ -599,10 +605,7 @@ class SessionManager:
         with self._replacing(state):
             mp = _absolute(self._auto_mask_path(state.current_path)
                            or self._drawn_mask_path(state.current_path))
-            # if the detected file is the base mask, prefer its *_edited sibling (keep
-            # the original as the source of the edits)
-            edited = self._edited_mask_path(mp)
-            load = edited if edited in self._unwritten or edited.exists() else mp
+            load = self._newest_mask_path(mp)   # the original stays the source of the edits
             try:
                 self.set_mask(state, load, source_path=mp)
                 return str(load)
@@ -618,14 +621,42 @@ class SessionManager:
         mp = self._auto_mask_path(state.current_path)
         if mp is None:
             return None
-        edited = self._edited_mask_path(mp)
         try:
-            arr = np.asarray(imageio.imread(edited if edited.exists() else mp))
+            arr = np.asarray(imageio.imread(self._newest_mask_path(mp)))
         except Exception:
             return None
         if arr.shape != tuple(state.current_image.shape[:2]):
             return None
         return _file_labels(arr)
+
+    def save_labels(self, image: Path, labels: np.ndarray, *, has_folder: bool = True) -> dict[str, Any]:
+        """Write the cell labels of a 2D *image* to its ``*_masks_edited`` TIFF, beside
+        it. Returns the number of ``cells`` and the ``path``. If the image is in no folder
+        of the user, or that one cannot be written, there is no path but the file
+        itself: its ``name``, its bytes (``tiff``, base64), and the ``reason``."""
+        import tifffile
+        labels = _narrow_labels(labels)
+        cells = np.unique(labels)
+        result: dict[str, Any] = {"cells": int(cells.size - (cells[:1] == 0).sum())}
+        mask = self._auto_mask_path(image)
+        # (OCDKIT_VIEWER_SAMPLE_MASKS can name the masks of another image)
+        if (mask is None or mask.parent != image.parent
+                or mask.stem.removeprefix(image.stem) not in _SIDECAR_SUFFIXES):
+            mask = image.with_name(image.stem + "_masks" + image.suffix)
+        dest = self._edited_mask_path(mask)
+        reason = "This image has no folder on the server."
+        if has_folder:
+            try:
+                self._write_mask_atomic(dest, labels, **_LABEL_TIFF)
+                return {**result, "path": str(dest)}
+            except OSError as exc:
+                if exc.errno not in _NO_FOLDER:
+                    raise
+                reason = f"The folder of the image cannot be written ({exc.strerror})."
+        buffer = io.BytesIO()
+        tifffile.imwrite(buffer, labels, **_LABEL_TIFF)
+        return {**result, "name": dest.name, "reason": reason,
+                "tiff": base64.b64encode(buffer.getvalue()).decode("ascii")}
 
     def _maybe_auto_mask(self, state: SessionState) -> None:
         """Auto-attach a sidecar/env mask to a freshly loaded volume (best effort).
@@ -741,18 +772,13 @@ class SessionManager:
             # when the image opens without labels of its own
             config["hasSidecarMask"] = (state.current_path is not None
                                         and self._auto_mask_path(state.current_path) is not None)
+            # the edits made here before: the page fetches them (GET /api/state/{key})
+            key = state.edits_key()
+            config["savedState"] = {"key": key, "exists": STATE_STORE.exists(key)}
         if embed_image:
             config["imageDataUrl"] = state.encoded_image
         else:
             config["imageUrl"] = f"/api/image/{state.session_id}?t={int(time.time() * 1000)}"
-        saved_state = state.saved_states.get(state.path_key())
-        if saved_state:
-            try:
-                sanitized = json.loads(json.dumps(saved_state))
-            except Exception:
-                sanitized = saved_state
-            config["savedViewerState"] = sanitized
-            state.saved_states[state.path_key()] = sanitized
         return config
 
     def encode_slice_png(self, state: SessionState, z: int, axis: int = 0) -> Optional[bytes]:
@@ -1321,18 +1347,19 @@ class SessionManager:
                 logger.error("could not save the edited mask %s: %s", dest, exc)
 
     @staticmethod
-    def _write_mask_atomic(dest: Path, arr: np.ndarray, replace: bool = True) -> None:
-        """Write the label volume to a temp file of its own, then put that in place in
+    def _write_mask_atomic(dest: Path, arr: np.ndarray, replace: bool = True,
+                           **options: Any) -> None:
+        """Write the labels to a temp file of its own, then put that in place in
         one step, so neither a crash nor a second writer can corrupt the saved mask.
-        Raises when it cannot be written, or when *dest* exists and must not be
-        replaced."""
+        *options* go to ``tifffile.imwrite``. Raises when it cannot be written, or when
+        *dest* exists and must not be replaced."""
         import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
         tmp = dest.with_name(f"{dest.name}.{secrets.token_hex(4)}.tmp")
         with _WRITE_LOCKS(dest):
             if not replace and dest.exists():
                 raise FileExistsError(errno.EEXIST, "already exists and is not this mask", str(dest))
             try:
-                tifffile.imwrite(str(tmp), arr)
+                tifffile.imwrite(str(tmp), arr, **options)
                 _os.replace(tmp, dest)
             except BaseException:
                 with suppress(OSError):
@@ -1523,18 +1550,6 @@ class SessionManager:
         if target < 0 or target >= len(state.files):
             return None
         return state.files[target]
-
-    def save_viewer_state(
-        self,
-        state: SessionState,
-        image_path: Optional[Path],
-        viewer_state: dict[str, Any],
-    ) -> None:
-        key = _session_path_key(image_path if image_path is not None else state.current_path)
-        try:
-            state.saved_states[key] = json.loads(json.dumps(viewer_state))
-        except Exception:
-            state.saved_states[key] = viewer_state
 
 
 SESSION_MANAGER = SessionManager()

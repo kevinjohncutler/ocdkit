@@ -89,7 +89,8 @@ def test_a_failed_save_of_the_last_edit_is_shown(page, viewer_server, tmp_path, 
     with monkeypatch.context() as patch:
         patch.setattr(SESSION_MANAGER, "_write_mask_atomic", full_disk)
         page.evaluate(STROKE)
-        page.wait_for_function(
-            "document.getElementById('volumeStatus').textContent.includes('No space left on device')", timeout=6000)
-    assert page.request.post(f"{viewer_server['url']}/api/save_mask/{state.session_id}?pending=1").ok
+        notice = page.locator('[data-notice="volume-save"]')
+        notice.get_by_text("No space left on device").wait_for(timeout=6000)
+    notice.get_by_role("button", name="Try again").click()
+    notice.wait_for(state="detached")
     assert np.count_nonzero(tifffile.imread(tmp_path / "a_masks_edited.tif")) == 6 * 36 + 3
