@@ -24,6 +24,7 @@ TELL_LOSS = """if (window.GPUAdapter) {
         device.lost.then(() => { window.deviceLost = true; });
         return device; };
 }"""
+DRAWN = "[...document.querySelectorAll('.ocd-svgfig canvas')].some((c) => c.style.visibility === 'visible')"
 FRACTIONS = np.array([0.2, 0.5, 0.9])
 # where the image is on each page
 INLINE, ZOOM = ("(({ x, y, width, height }) => [x, y, width, height])("
@@ -54,13 +55,17 @@ def addresses(tile_server):
             f"{tile_server}/grid/{server.register(256, 64, {'a': tiles})}", 255 * linear)
 
 
+def colors_at(page, place):
+    x, y, w, h = page.evaluate(place)
+    shot = imagecodecs.png_decode(page.screenshot())
+    return shot[int(y + h / 2), (x + w * FRACTIONS).astype(int), :3].astype(int)
+
+
 def assert_shows(page, place, colors):
     """The image at ``place`` comes to show ``colors`` in its middle row."""
     deadline = time.time() + 10
     while True:
-        x, y, w, h = page.evaluate(place)
-        shot = imagecodecs.png_decode(page.screenshot())
-        shown = shot[int(y + h / 2), (x + w * FRACTIONS).astype(int), :3].astype(int)
+        shown = colors_at(page, place)
         if time.time() > deadline or np.abs(shown - colors).max() <= 6:
             break
         page.wait_for_timeout(200)
@@ -96,7 +101,6 @@ def test_images_come_back_after_the_graphics_process_ended(own_gpu_browser, addr
     figure, figure_colors, tiles, tile_colors = addresses
     context = own_gpu_browser.new_context(viewport={"width": 1200, "height": 500})
     context.add_init_script(TELL_LOSS)
-    drawn = "[...document.querySelectorAll('.ocd-svgfig canvas')].some((c) => c.style.visibility === 'visible')"
     inline, zoom, grid = (context.new_page() for _ in range(3))
     inline.goto(figure)
     if not inline.evaluate("async () => !!(navigator.gpu && await navigator.gpu.requestAdapter())"):
@@ -105,7 +109,7 @@ def test_images_come_back_after_the_graphics_process_ended(own_gpu_browser, addr
     grid.goto(tiles)
     for page in (inline, zoom):
         page.bring_to_front()
-        page.wait_for_function(drawn, timeout=20000)
+        page.wait_for_function(DRAWN, timeout=20000)
     open_zoom(zoom)
     grid.bring_to_front()
     grid.wait_for_function("_warmDone && cells.length", timeout=20000)
@@ -118,3 +122,27 @@ def test_images_come_back_after_the_graphics_process_ended(own_gpu_browser, addr
         page.bring_to_front()
         page.wait_for_function("window.deviceLost")
         assert_shows(page, place, colors)
+
+
+def test_a_figure_shown_again_after_the_graphics_process_ended_can_be_zoomed(own_gpu_browser, addresses):
+    # A notebook makes the output of a cell again when it is scrolled back into view. Its zoom
+    # view then found textures of the lost device, and the page stopped.
+    page = own_gpu_browser.new_page(viewport={"width": 1200, "height": 500})
+    page.add_init_script(TELL_LOSS)
+    page.goto(addresses[0])
+    if not page.evaluate("async () => !!(navigator.gpu && await navigator.gpu.requestAdapter())"):
+        pytest.skip("no WebGPU adapter")
+    page.wait_for_function(DRAWN, timeout=20000)
+    open_zoom(page)
+    page.wait_for_function("__ocdHdrPopupTexCache.map.size")
+    page.wait_for_timeout(500)
+    colors = colors_at(page, ZOOM)
+    own_gpu_browser.new_browser_cdp_session().send("Browser.crashGpuProcess")
+    page.wait_for_function("window.deviceLost")
+    page.evaluate("""async () => {
+        const html = await (await fetch(location)).text();
+        document.body.replaceChildren(document.createRange().createContextualFragment(html)); }""")
+    page.wait_for_function(DRAWN, timeout=20000)
+    open_zoom(page)
+    page.wait_for_function("__ocdHdrPopupTexCache.map.size")
+    assert_shows(page, ZOOM, colors)

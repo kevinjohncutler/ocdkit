@@ -1960,7 +1960,11 @@ fn oetf(c: f32) -> f32 { let x = max(c,0.0); if (x <= 0.0031308) { return 12.92*
         // to it, and a viewer with a device of its own could not draw them (a blank popup).
         device = await OcdGpu.getDevice();
         if (!device) { zoomWithoutGpu_(); return; }
-        device.lost.then(zoomWithoutGpu_);
+        device.lost.then(() => {   // nothing of it may reach the page's next device
+          viewer.disposed = true;
+          _hpc.map.clear(); _hpc.bytes = 0;
+          zoomWithoutGpu_();
+        });
         try { ctx.configure({ device, format:'rgba16float', colorSpace:'display-p3', alphaMode:'premultiplied', toneMapping:{ mode:'extended' } }); }
         catch (e) { try { ctx.configure({ device, format:'rgba16float', colorSpace:'display-p3', alphaMode:'premultiplied' }); } catch (e2) { return; } }
         const mod = device.createShaderModule({ code });
