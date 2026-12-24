@@ -211,7 +211,52 @@
   // each icon as a button, and runs again whenever a pane is added.
   function togglePaneFromIcon(icon) {
     var panel = icon.closest('.panel-section');
-    if (panel) { setPanelCollapsed(panel, !panel.classList.contains('panel-collapsed')); }
+    if (!panel) { return; }
+    var open = panel.classList.contains('panel-collapsed');
+    setPanelCollapsed(panel, !open);
+    if (!floating || !panel.closest('.side-panel')) { return; }
+    if (open) { settlePanes(panel); }
+    if (floating.onChange) {
+      floating.onChange(columnPanes().filter(function (p) { return p.classList.contains('panel-collapsed'); }).map(function (p) { return p.id; }));
+    }
+  }
+  // Floating panes: the image fills the window and the .side-panel columns lie over
+  // it. A collapsed pane is only its icon, an open one covers what is behind it, and
+  // nothing moves aside (controls.css, html[data-panes="float"]). Opt-in:
+  //   floatPanes({ collapsed: ['viewPane'], onChange: function (ids) { ... } })
+  // collapsed: the ids of the panes to start with as icons (default: all of
+  // them); onChange gets them when a pane is opened or closed.
+  var floating = null;
+  function columnPanes() { return Array.from(document.querySelectorAll('.side-panel > .panel-section')); }
+  function floatPanes(options) {
+    floating = options || {};
+    document.documentElement.dataset.panes = 'float';
+    var start = floating.collapsed;
+    columnPanes().forEach(function (pane) {
+      setPanelCollapsed(pane, !start || start.indexOf(pane.id) >= 0);
+    });
+    wirePaneIcons();
+    settlePanes(null);
+    var width = window.innerWidth;
+    window.addEventListener('resize', function () {
+      if (window.innerWidth !== width) { width = window.innerWidth; settlePanes(null); }
+    });
+  }
+  // Open panes of the two columns never lie on each other: the one opened last stays.
+  function settlePanes(opened) {
+    var open = columnPanes().filter(function (p) { return !p.classList.contains('panel-collapsed'); });
+    if (opened) { open = [opened].concat(open.filter(function (p) { return p !== opened; })); }
+    var kept = [];
+    open.forEach(function (pane) {
+      var a = pane.getBoundingClientRect();
+      var hit = kept.some(function (other) {
+        var b = other.getBoundingClientRect();
+        return other.parentElement !== pane.parentElement && a.left < b.right && b.left < a.right;
+      });
+      if (hit) { setPanelCollapsed(pane, true); } else { kept.push(pane); }
+    });
+    // (a slider that was hidden has no width to draw itself with)
+    if (opened) { opened.querySelectorAll('.slider[data-slider-id]').forEach(function (s) { refreshSlider(s.dataset.sliderId); }); }
   }
   function wirePaneIcons(root) {
     (root || document).querySelectorAll('.pane-icon').forEach(function (icon) {
@@ -1851,6 +1896,7 @@
     };
 
     document.addEventListener('pointerover', function (evt) {
+      if (evt.pointerType === 'touch') return;   // a tap is no hover: the tooltip would stay, over what the tap opened
       var target = evt.target.closest('[data-tooltip], [title], [data-tooltip-dynamic="true"]');
       if (!target) return;
       if (target.closest('[data-tooltip-disabled="true"]')) return;
@@ -1882,6 +1928,7 @@
     });
 
     document.addEventListener('focusin', function (evt) {
+      if (!evt.target.matches(':focus-visible')) return;   // (only focus from the keyboard)
       var target = evt.target.closest('[data-tooltip], [title], [data-tooltip-dynamic="true"]');
       if (!target) return;
       if (target.closest('[data-tooltip-disabled="true"]')) return;
@@ -1936,6 +1983,7 @@
     // DOM interaction utilities
     flashButton: flashButton,
     setPanelCollapsed: setPanelCollapsed,
+    floatPanes: floatPanes,
     wirePaneIcons: wirePaneIcons,
     showConfirmDialog: showConfirmDialog,
     showPromptDialog: showPromptDialog,

@@ -83,8 +83,7 @@
     var gradient = global.ViewerColormap.generateColormapGradient(colormap);
     if (panel) panel.classList.toggle('cmap-no-offset', !shifts);
     if (slider) {
-      var track = slider.querySelector('.slider-track');
-      if (track) track.style.setProperty('--cmap-gradient', gradient);
+      slider.style.setProperty('--cmap-gradient', gradient);
       slider.classList.toggle('no-offset', !shifts);
     }
     if (pill) pill.style.backgroundImage = gradient;
@@ -136,7 +135,7 @@
     function show() {
       remake();
       showStyle(styles, state.style);
-      UI.setPanelCollapsed(node, state.style === 'hidden');
+      node.querySelector('.panel-body').hidden = state.style === 'hidden';   // (not collapsed: that is up to the pane's icon)
       opacity.value = state.opacity;
       opacityField.value = Number(state.opacity).toFixed(2);
       hue.value = Math.round(100 * state.hueOffset);

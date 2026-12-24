@@ -24,3 +24,51 @@ def test_the_label_pane_works_in_any_page(browser):
     assert page.locator(".ncolor-swatch").count() == 4
     assert len({tuple(color) for color in colors}) == 4
     page.close()
+
+
+def test_panes_float_over_the_image(browser):
+    """floatPanes(): a pane folds to its icon, opens over the image, and passes the pointer through beside itself."""
+    kit = ui_kit()
+    page = browser.new_page(viewport={"width": 1000, "height": 700}, has_touch=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_content(f"""<style>{kit["css"]}</style><div id="app"><div id="image" style="position:absolute;inset:0"></div>
+        <div id="left" class="side-panel side-panel--left"></div><div id="right" class="side-panel side-panel--right"></div></div>
+        <script>{kit["js"]}</script>""")
+    page.evaluate("""() => {
+      const c = ViewerControls.create({ onChange: () => {} });
+      const pane = (id, side) => document.getElementById(side).appendChild(c.panel({ id, title: id, icon: '<svg viewBox="0 0 24 24"></svg>', widgets: [{ name: id + 'Value', label: 'value', kind: 'slider', min: 0, max: 1, step: 0.1, default: 0.5 }] }));
+      pane('one', 'left'); pane('two', 'left');
+      const label = ViewerLabelPane.create({});
+      document.getElementById('right').appendChild(label.node);
+      ViewerUI.floatPanes({ onChange: (ids) => { window.folded = ids; } });
+      label.setLabels([1, 2, 3], 4);
+      window.label = label;
+    }""")
+    boxes = lambda: page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('.side-panel > .panel-section')].map((p) => {
+      const b = p.getBoundingClientRect(); return [p.id, [b.left, b.top, b.right, b.bottom].map(Math.round)]; }))""")
+    at = lambda x, y: page.evaluate("([x, y]) => document.elementFromPoint(x, y).id", [x, y])
+    icons = boxes()
+    assert all(b[2] - b[0] == b[3] - b[1] == 50 for b in icons.values())
+    assert icons["one"][0] == 14 and icons["labelStylePanel"][2] == 1000 - 14
+    assert at(90, 40) == "image"
+    page.locator("#one .pane-icon").click()
+    page.locator("#labelStylePanel .pane-icon").click()
+    assert page.evaluate("window.folded") == ["two"]
+    assert boxes()["one"][2] > 200 and at(500, 40) == "image"
+    # New labels leave a folded pane folded.
+    page.locator("#labelStylePanel .pane-icon").click()
+    page.evaluate("label.setLabels([1, 2], 3)")
+    assert boxes()["labelStylePanel"] == icons["labelStylePanel"]
+    # A tap is no hover.
+    page.evaluate("ViewerUI.initTooltips()")
+    page.locator("#two .pane-icon").tap()
+    page.locator("#two .pane-icon").tap()
+    page.wait_for_timeout(300)
+    assert page.locator(".omni-tooltip.visible").count() == 0
+    # Without room for both columns, the pane opened last stays.
+    page.set_viewport_size({"width": 380, "height": 700})
+    page.locator("#labelStylePanel .pane-icon").click()
+    assert page.evaluate("window.folded") == ["one", "two"]
+    assert errors == []
+    page.close()
