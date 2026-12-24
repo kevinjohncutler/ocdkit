@@ -5,7 +5,9 @@ import re
 import sys
 
 import pytest
+from rich.console import COLOR_SYSTEMS
 from rich.logging import RichHandler
+from rich.style import Style
 
 import ocdkit.logging.handler as handler_module
 from ocdkit.logging import get_logger, set_color
@@ -107,10 +109,15 @@ def test_color_follows_the_longest_matching_name(root, capsys):
         logging.getLogger(name).info("text")
         return capsys.readouterr().out
 
-    red, green, default = "38;2;255;0;0", "38;2;0;255;0", "38;2;204;204;204"
-    for name, color in (("app", red), ("app.core", red), ("app.io", green),
+    # On Windows, Rich asks the console of the process what it can show, not the
+    # environment: without a console, as in a build job, it has the 16 basic colors.
+    system = COLOR_SYSTEMS[handler_module._rich_handler.console.color_system]
+    red, green, default = (Style(color=color).render("text", color_system=system)
+                           for color in ("#ff0000", "#00ff00", "#cccccc"))
+    assert len({red, green, default, "text"}) == 4
+    for name, shown in (("app", red), ("app.core", red), ("app.io", green),
                         ("app.io.tiff", green), ("app.io:read", green), ("application", default)):
-        assert f"\x1b[{color}mtext" in codes(name), name
+        assert shown in codes(name), name
 
 
 def test_bad_arguments_do_not_raise_in_the_caller(root, capsys):
