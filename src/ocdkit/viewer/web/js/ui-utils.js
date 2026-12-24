@@ -222,7 +222,8 @@
   }
   // Floating panes: the image fills the window and the .side-panel columns lie over
   // it. A collapsed pane is only its icon, an open one covers what is behind it, and
-  // nothing moves aside (controls.css, html[data-panes="float"]). Opt-in:
+  // nothing moves aside (controls.css, html[data-panes="float"]). The icons stand in
+  // the middle of the edge. Opt-in:
   //   floatPanes({ collapsed: ['viewPane'], onChange: function (ids) { ... } })
   // collapsed: the ids of the panes to start with as icons (default: all of
   // them); onChange gets them when a pane is opened or closed.
@@ -236,11 +237,26 @@
       setPanelCollapsed(pane, !start || start.indexOf(pane.id) >= 0);
     });
     wirePaneIcons();
+    countPanes();
     settlePanes(null);
     var width = window.innerWidth;
     window.addEventListener('resize', function () {
       if (window.innerWidth !== width) { width = window.innerWidth; settlePanes(null); }
     });
+  }
+  // How many icons each column has, for the room above them. Panes come and go with the
+  // image and the plugin, and a hidden pane has no size.
+  function countPanes() {
+    var count = function () {
+      ['left', 'right'].forEach(function (side) {
+        var shown = Array.from(document.querySelectorAll('.side-panel--' + side + ' > .panel-section')).filter(function (p) { return p.getClientRects().length; });
+        document.documentElement.style.setProperty('--' + side + '-panes', shown.length);
+      });
+    };
+    var sizes = new ResizeObserver(count);
+    var watch = function () { columnPanes().forEach(function (p) { sizes.observe(p); }); count(); };
+    document.querySelectorAll('.side-panel').forEach(function (column) { new MutationObserver(watch).observe(column, { childList: true }); });
+    watch();
   }
   // Open panes of the two columns never lie on each other: the one opened last stays.
   function settlePanes(opened) {
@@ -1302,12 +1318,6 @@
         ';--to:' + px(R - tOpen / 2) + ';--lo:' + px(mid.left) + ';--wo:' + px(mid.width) + ';--ho:' + px(tOpen) + ';';
       m.appendChild(b);
     });
-    // the closed bars as a mask image (for cutout bars, see .accent-light in CSS)
-    var rects = [-ob, 0, ob].map(function (off) {
-      var c = cap(off);
-      return "<rect x='" + c.left.toFixed(3) + "' y='" + c.top.toFixed(3) + "' width='" + c.width.toFixed(3) + "' height='" + t + "' rx='" + r + "'/>";
-    }).join('');
-    m.dataset.maskUrl = 'url("data:image/svg+xml,' + encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 " + 2 * R + ' ' + 2 * R + "'>" + rects + '</svg>') + '")';
     return m;
   }
 
@@ -1369,7 +1379,6 @@
     // the open / closed indicator, where a slider knob would sit
     var moon = makeMoon({ className: 'dropdown-toggle-moon' });
     button.appendChild(moon);
-    button.style.setProperty('--moon-mask', moon.dataset.maskUrl);
     var menu = document.createElement('div');
     menu.className = 'dropdown-menu';
     menu.setAttribute('role', 'listbox');

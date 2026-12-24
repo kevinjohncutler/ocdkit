@@ -51,7 +51,29 @@ def test_panes_float_over_the_image(browser):
     icons = boxes()
     assert all(b[2] - b[0] == b[3] - b[1] == 50 for b in icons.values())
     assert icons["one"][0] == 14 and icons["labelStylePanel"][2] == 1000 - 14
-    assert at(90, 40) == "image"
+    # The icons stand in the middle of the edges, 14 px apart.
+    assert icons["one"][1] + icons["two"][3] == icons["labelStylePanel"][1] + icons["labelStylePanel"][3] == 700
+    assert icons["two"][1] - icons["one"][3] == 14
+    assert at(90, icons["one"][1] + 25) == "image"
+    # An icon stays where it is when its pane opens, at the edge of its column.
+    marks = lambda: page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('.pane-icon svg')].map((s) => {
+      const b = s.getBoundingClientRect(); return [s.closest('.panel-section').id, [b.left, b.top]]; }))""")
+    before = marks()
+    for pane in ("one", "labelStylePanel"):
+        page.locator(f"#{pane} .pane-icon").click()
+        assert boxes()[pane][2] - boxes()[pane][0] > 200 and marks()[pane] == before[pane]
+        page.locator(f"#{pane} .pane-icon").click()
+    # Too tall for the room below its icon, a pane moves up, and ends above what the page keeps free.
+    page.evaluate("() => { document.documentElement.style.setProperty('--pane-floor', '60px'); document.querySelector('#two').style.height = '500px'; }")
+    page.locator("#two .pane-icon").click()
+    assert boxes()["two"][3] == 700 - 14 - 60 and boxes()["one"][1] >= 14
+    page.locator("#two .pane-icon").click()
+    page.evaluate("() => { document.documentElement.style.removeProperty('--pane-floor'); document.querySelector('#two').style.height = ''; }")
+    # A pane that appears later takes its place in the middle.
+    page.evaluate("() => { document.querySelector('#two').style.display = 'none'; }")
+    page.wait_for_function("() => { const b = document.querySelector('#one').getBoundingClientRect(); return Math.round(b.top + b.bottom) === 700; }")
+    page.evaluate("() => { document.querySelector('#two').style.display = ''; }")
+    page.wait_for_function("(top) => Math.round(document.querySelector('#one').getBoundingClientRect().top) === top", arg=icons["one"][1])
     page.locator("#one .pane-icon").click()
     page.locator("#labelStylePanel .pane-icon").click()
     assert page.evaluate("window.folded") == ["two"]

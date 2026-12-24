@@ -1645,13 +1645,13 @@ button:not(:disabled):hover {
   --pane-icon-pull: calc(var(--pane-icon-inset) - 13px);
   display: flex; align-items: flex-start; justify-content: flex-start;
   align-self: start;
-  margin-left: var(--pane-icon-pull);
+  margin-inline-start: var(--pane-icon-pull);
   margin-top: var(--pane-icon-pull);
   margin-bottom: calc(var(--pane-icon-pull) - 2px);
 }
-.control-heading.control-heading--icon.pane-icon { height: auto; align-items: flex-start; }
-.control-heading.control-heading--icon.pane-icon svg { width: var(--pane-icon-size); height: var(--pane-icon-size); stroke-width: 1.25; }
-.panel-header > .pane-icon { margin-right: calc(-10px - var(--pane-icon-pull)); }
+.control-heading.control-heading--icon.pane-icon { height: auto; align-items: flex-start; justify-content: flex-start; }
+.control-heading.control-heading--icon.pane-icon svg { flex: none; width: var(--pane-icon-size); height: var(--pane-icon-size); stroke-width: 1.25; }
+.panel-header > .pane-icon { margin-inline-end: calc(-10px - var(--pane-icon-pull)); }
 .panel-header:has(> .spin-controls) > .pane-icon { flex: 0 0 auto; }
 /* a pane with no header row (Undo / Redo / Save): the icon sits in the corner
    and the pane's controls start at grid unit 2, one row tall */
@@ -1670,7 +1670,8 @@ button:not(:disabled):hover {
 .panel-section.panel-collapsed { min-height: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset) + 2px); }
 /* Floating panes (ViewerUI.floatPanes): the columns lie over an image that fills the
    window, and pass the pointer through to it beside their panes. A collapsed pane is
-   only its icon, at the outer edge. The columns keep clear of what the device puts at
+   only its icon, at the outer edge, and stays there when the pane opens. The icons of
+   a column stand in the middle of its height. The columns keep clear of what the device puts at
    the edges of the window (env() needs viewport-fit=cover in the page). */
 html[data-panes="float"] {
   --pane-margin: 14px;
@@ -1680,19 +1681,28 @@ html[data-panes="float"] {
   --pane-right: calc(env(safe-area-inset-right, 0px) + var(--pane-margin));
   --pane-top: calc(env(safe-area-inset-top, 0px) + var(--pane-margin));
   --pane-bottom: calc(env(safe-area-inset-bottom, 0px) + var(--pane-margin));
+  --pane-gap: 14px;
+  --pane-floor: 0px;      /* (a page sets this to the height of what it has along the bottom edge: panes end above it) */
+  /* (how high the icons of a column are together; ui-utils.js counts the panes) */
+  --left-icons: calc(var(--left-panes, 1) * (var(--pane-chip) + var(--pane-gap)) - var(--pane-gap));
+  --right-icons: calc(var(--right-panes, 1) * (var(--pane-chip) + var(--pane-gap)) - var(--pane-gap));
 }
 /* (on a touch device the number stands beside its slider, which needs the room) */
 html[data-panes="float"]:has(.slider-native) { --pane-width: 300px; }
 html[data-panes="float"] :is(#leftPanel, #sidebar) { width: auto; }      /* (the viewer's columns, layout.css) */
 html[data-panes="float"] .side-panel {
   width: auto;
-  padding: var(--pane-top) 40px var(--pane-bottom);      /* (40px toward the image: the glass casts a shadow, which a scrolling column would cut off) */
+  gap: var(--pane-gap);
+  padding: var(--pane-top) 40px calc(var(--pane-bottom) + var(--pane-floor));      /* (40px toward the image: the glass casts a shadow, which a scrolling column would cut off) */
   pointer-events: none;
   scrollbar-width: none;
 }
 html[data-panes="float"] .side-panel::-webkit-scrollbar { display: none; }
-html[data-panes="float"] .side-panel--left { left: 0; padding-left: var(--pane-left); }
-html[data-panes="float"] .side-panel--right { right: 0; padding-right: var(--pane-right); }
+html[data-panes="float"] .side-panel--left { left: 0; padding-left: var(--pane-left); --icons: var(--left-icons); }
+html[data-panes="float"] .side-panel--right { right: 0; padding-right: var(--pane-right); --icons: var(--right-icons); }
+/* The room above the icons, so that they are in the middle. It is there for the icons:
+   an open pane that does not fit below its icon takes it, and moves up. */
+html[data-panes="float"] .side-panel::before { position: static; flex: 0 1 calc((100% + var(--pane-floor) - var(--icons)) / 2); min-height: 0; margin-bottom: calc(-1 * var(--pane-gap)); }
 html[data-panes="float"] .side-panel > * { pointer-events: auto; flex: none; width: var(--pane-width); }
 html[data-panes="float"] .side-panel > .panel-collapsed {
   width: var(--pane-chip);
@@ -1701,6 +1711,11 @@ html[data-panes="float"] .side-panel > .panel-collapsed {
   align-self: flex-start;
 }
 html[data-panes="float"] .side-panel--right > .panel-collapsed { align-self: flex-end; }
+/* the first row of a pane at the right runs from the right, with the icon at the edge */
+html[data-panes="float"] .side-panel--right > * > :is(.panel-header, .pane-icon--solo + .control) { direction: rtl; }
+html[data-panes="float"] .side-panel--right > * > :is(.panel-header, .pane-icon--solo + .control) > :not(.pane-icon) { direction: ltr; }
+html[data-panes="float"] .side-panel--right > * > .pane-icon--solo { left: auto; right: var(--pane-icon-inset); }
+html[data-panes="float"] .side-panel--right > .panel-section:has(> .pane-icon--solo) > .history-panel { margin-left: 0; margin-right: var(--unit, 35px); }
 html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header { display: block; }
 html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.pane-icon) { display: none; }
 
@@ -2934,20 +2949,10 @@ html[data-local] :is(#systemInfoPanel, .view-mode-row) { display: none !importan
   -webkit-mask: radial-gradient(circle at calc(100% - var(--slider-knob-inset) + var(--control-inset) - var(--slider-knob-radius)) 50%, transparent calc(var(--slider-knob-radius) - 0.25px), #000 var(--slider-knob-radius));
           mask: radial-gradient(circle at calc(100% - var(--slider-knob-inset) + var(--control-inset) - var(--slider-knob-radius)) 50%, transparent calc(var(--slider-knob-radius) - 0.25px), #000 var(--slider-knob-radius));
 }
-/* the dropdown's bars: cut out of the dropdown pill */
-:root.accent-light .dropdown-toggle {
-  -webkit-mask-image: linear-gradient(#000, #000), var(--moon-mask, linear-gradient(transparent, transparent));
-  -webkit-mask-position: 0 0, calc(100% - var(--slider-knob-inset)) 50%;
-  -webkit-mask-size: 100% 100%, var(--slider-knob-size) var(--slider-knob-size);
-  -webkit-mask-repeat: no-repeat;
-  -webkit-mask-composite: xor;
-  mask-image: linear-gradient(#000, #000), var(--moon-mask, linear-gradient(transparent, transparent));
-  mask-position: 0 0, calc(100% - var(--slider-knob-inset)) 50%;
-  mask-size: 100% 100%, var(--slider-knob-size) var(--slider-knob-size);
-  mask-repeat: no-repeat;
-  mask-composite: exclude;
-}
-:root.accent-light .dropdown-toggle .moon-bar { background: transparent; }
+/* the dropdown's bars: in the ink of the label beside them, which is the panel's own
+   color (a mask that cuts them out was painted only around the bars on an iPhone
+   until the dropdown was opened) */
+:root.accent-light .dropdown-toggle-moon { color: var(--accent-ink, #161616); }
 /* A value pill's own box is never painted: the slider's SVG draws the pill. The
    plain knob's focused / active rules (white, scaled, round) match the pill thumb
    with the same specificity and would paint a white oval over it. */
