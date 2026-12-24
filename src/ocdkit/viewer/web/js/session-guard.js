@@ -8,6 +8,9 @@
  * reload button (reloading creates a new session and restores the view state,
  * which lives in the browser). Loaded before app.js so it sees every request.
  *
+ * An image that the browser sent is gone after a restart, so the reloaded page shows
+ * the sample image. The same notice then says that the file must be chosen again.
+ *
  * window.__viewerCheckSession(url) re-requests a URL (e.g. a slice <img> that
  * failed to load, which fetch never saw) so a lost session is detected there too.
  * window.__viewerShowSessionLost() is for requests made in a worker.
@@ -15,15 +18,29 @@
 (function () {
   'use strict';
   if (typeof window === 'undefined' || !window.fetch) return;
+  const NOTICE = 'session-lost';
   let shown = false;
 
   function showLost() {
     if (shown) return;
     shown = true;
-    window.ViewerNotice.show('session-lost',
+    window.ViewerNotice.show(NOTICE,
       'The viewer server restarted, so this page lost its session. Reload to continue.',
       { actions: [{ label: 'Reload', onClick: function () { location.reload(); } }] });
     if (window.ViewerLabelFile) window.ViewerLabelFile.settled();   // (no save can work any more)
+  }
+
+  // The notice for `name`, or none without one, as after another image was opened.
+  function showLostImage(name) {
+    if (shown) return;                      // (the page needs its session first)
+    window.ViewerNotice.hide(NOTICE);
+    if (!name) return;
+    window.ViewerNotice.show(NOTICE,
+      'The viewer server could not open ' + name + ' again. Choose the file once more to go on: the edits saved on it come back with it.',
+      { actions: [
+        { label: 'Choose file', onClick: function () { window.ViewerFileNav.selectImageFile(); } },
+        { label: 'Dismiss', onClick: function () { window.ViewerNotice.hide(NOTICE); } },
+      ] });
   }
 
   function inspect(resp) {
@@ -48,4 +65,5 @@
   };
   window.__viewerSessionLost = function () { return shown; };
   window.__viewerShowSessionLost = showLost;
+  window.__viewerShowLostImage = showLostImage;
 })();

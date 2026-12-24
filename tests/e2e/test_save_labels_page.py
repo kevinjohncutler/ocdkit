@@ -165,6 +165,31 @@ def test_the_edits_on_an_upload_outlive_the_server(page, tmp_path):
     assert _painted(page) == painted
 
 
+@pytest.mark.parametrize("stack", [False, True], ids=["image", "stack"])
+def test_the_page_asks_for_an_upload_that_a_restart_has_removed(page, tmp_path, stack):
+    if stack:
+        path = _volume(tmp_path)[0]
+    else:
+        _images(tmp_path, SIZE, names=("a",))
+        path = tmp_path / "a.png"
+    notices = page.locator(".viewer-notice")
+    _upload(page, path)
+    assert notices.count() == 0
+    remove_uploads()                                # what a restart of the server does
+    SESSION_MANAGER._sessions.clear()
+    for _ in range(2):                              # (it stays until the file is chosen)
+        page.reload(wait_until="networkidle")
+        assert page.evaluate("() => currentImageName") == "Sample Image"
+        assert f"could not open {path.name} again. Choose the file once more" in notices.inner_text()
+    with page.expect_file_chooser() as chooser:
+        notices.get_by_role("button", name="Choose file").click()
+    chooser.value.set_files(path)
+    _wait_for_image(page, path.name)
+    assert notices.count() == 0
+    _reload(page, path.name)
+    assert notices.count() == 0
+
+
 @pytest.mark.parametrize("saved, groups, cells", [
     ("0000 0000 0000", "1000 0100 0011", "1000 0100 0011"),   # one new cell, over corners
     ("1100 0022 0022", "1100 0011 0011", "1100 0022 0022"),   # two of one color meet in a corner

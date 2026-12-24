@@ -398,6 +398,9 @@ class SessionState:
     encoded_image_bytes: Optional[bytes] = None
     encoded_image_mime: str = "image/png"
     last_seen: float = 0.0  # unix time of most recent access (for TTL eviction)
+    # the name of the image that the browser had open, if it could not be opened again: an
+    # upload lasts only as long as the server runs
+    lost_image: Optional[str] = None
 
     def edits_key(self) -> str:
         """Where the edits on the current image are saved. An upload has no lasting path,
@@ -518,12 +521,14 @@ class SessionManager:
             directory = None
             files = []
             initial_path = None
+        lost = self._store_path(session_id)
         state = SessionState(
             session_id=session_id,
             current_path=initial_path,
             directory=directory,
             files=files,
             encoded_image=None,
+            lost_image=lost and lost.name,
         )
         self._apply_image(state, image, is_rgb, is_volume, source)
         self._maybe_auto_mask(state)
@@ -555,6 +560,12 @@ class SessionManager:
         except Exception:
             return {}
         return data if isinstance(data, dict) else {}
+
+    def _store_path(self, session_id: str) -> Optional[Path]:
+        """The image that the session showed last."""
+        entry = self._store_load().get(session_id)
+        path = entry.get("path") if isinstance(entry, dict) else None
+        return Path(path) if path else None
 
     @staticmethod
     def _store_uploads(entry: Any) -> dict:
@@ -589,12 +600,8 @@ class SessionManager:
         return shape and tuple(shape)
 
     def _restore_from_store_unlocked(self, session_id: str) -> Optional[SessionState]:
-        entry = self._store_load().get(session_id)
-        path_str = entry.get("path") if isinstance(entry, dict) else None
-        if not path_str:
-            return None
-        path = Path(path_str)
-        if not path.exists():
+        path = self._store_path(session_id)
+        if path is None or not path.exists():
             return None
         try:
             image, is_rgb, is_volume, source = self._load_image_from_path(path)
@@ -906,6 +913,7 @@ class SessionManager:
             files = []
         with self._replacing(state):
             state.current_path = path
+            state.lost_image = None
             state.directory = directory
             state.files = files
             self._apply_image(state, image, is_rgb, is_volume, source)
@@ -953,6 +961,7 @@ class SessionManager:
             "hasNext": bool(index is not None and index < len(state.files) - 1),
             "isRgb": is_rgb,
             "useWebglPipeline": True,
+            "lostImage": state.lost_image,
         }
         if state.current_volume is not None:
             config["isVolume"] = True

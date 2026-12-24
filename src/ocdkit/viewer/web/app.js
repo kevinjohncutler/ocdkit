@@ -87,6 +87,7 @@ let directoryEntries = Array.isArray(CONFIG.directoryEntries) ? CONFIG.directory
 let directoryIndex = typeof CONFIG.directoryIndex === 'number' ? CONFIG.directoryIndex : null;
 let directoryPath = CONFIG.directoryPath || null;
 let savedState = CONFIG.savedState || null;  // where the labels of the image are saved
+let lostImage = CONFIG.lostImage || null;    // the image that a reload should have shown
 let hasSidecarMask = Boolean(CONFIG.hasSidecarMask);
 const savedViewerState = ViewerState.loadLocalViewerState(localStateKey);
 let hasPendingSavedNiter = false;
@@ -10902,6 +10903,7 @@ window.addEventListener('beforeunload', (evt) => {
 
 function initialize() {
   log('initialize');
+  window.__viewerShowLostImage(lostImage);
   const _initT0 = typeof performance !== 'undefined' ? performance.now() : 0;
   refreshOppositeStepMapping();
   clearAffinityGraphData();
@@ -11054,6 +11056,7 @@ function reinitializeForNewImage(config) {
     ?? false,
   );
   savedState = config.savedState || null;
+  lostImage = config.lostImage || null;
   hasSidecarMask = Boolean(config.hasSidecarMask);
 
   // 2. Resize offscreen + mask canvases
