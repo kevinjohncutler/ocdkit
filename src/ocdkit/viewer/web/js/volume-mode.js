@@ -268,12 +268,13 @@
 
     // overlay the volumetric mask for slice z (current axis) onto the 2D view:
     // ncolor groups (display) + identity labels (instance), both for this slice
-    function _bufToU32(resp, buf) {
+    function sliceLabels(resp, buf) {
+      if (resp.headers.get("X-Mask-Empty") === "1") return null;      // nothing to look through
       const dt = resp.headers.get("X-Mask-Dtype") || "uint8";
       const raw = dt === "uint16" ? new Uint16Array(buf)
                 : dt === "uint32" ? new Uint32Array(buf)
                 : new Uint8Array(buf);
-      const u = new Uint32Array(raw.length); u.set(raw); return u;
+      return raw;
     }
     async function updateMaskSlice(z) {
       if (typeof window.__viewerSetMaskSlice !== "function") return;
@@ -282,11 +283,11 @@
       try {
         const kind = maskKind();
         const r = await fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
-                              "?z=" + z + "&axis=" + curAxis + "&kind=" + kind + "&t=" + Date.now());
+                              "?z=" + z + "&axis=" + curAxis + "&kind=" + kind + "&skip_empty=1&t=" + Date.now());
         if (!r.ok) return;
         if (kind !== maskKind()) return;                     // the mode changed mid-fetch (its reload follows)
         applyNColorPalette();   // set the per-group palette BEFORE the mask render
-        window.__viewerSetMaskSlice(_bufToU32(r, await r.arrayBuffer()));   // groups or labels
+        window.__viewerSetMaskSlice(sliceLabels(r, await r.arrayBuffer()));   // groups or labels
       } catch (e) { /* leave current mask on transient error */ }
     }
     // app.js calls this when the label coloring mode switches: reload the slice
@@ -336,43 +337,93 @@
     // maskValues holds group IDs, so we must NOT post it back as labels.
     async function persistIfEdited() { window.__viewerMaskEdited = false; }
 
+    // Slices at full (16-bit) precision, kept for a while and read ahead in the
+    // direction of travel. A slice's intensities never change within a session.
+    const SLICE_CACHE_BYTES = 256e6, READ_AHEAD = 3;
+    const sliceCache = new Map();                       // "axis:z" -> promise of the values or null, oldest first
+    const sliceUrl = (z, axis) => "/api/volume_slice/" + encodeURIComponent(cfg.sessionId) +
+                                  "?z=" + z + "&axis=" + axis;
+    function rawSlice(z, axis) {
+      if (!window.__viewerFetchRawU16) return Promise.resolve(null);
+      const key = axis + ":" + z;
+      let p = sliceCache.get(key);
+      if (p) sliceCache.delete(key);                    // re-inserted below as the newest
+      else {
+        p = window.__viewerFetchRawU16(sliceUrl(z, axis));
+        p.then((raw) => { if (!raw && sliceCache.get(key) === p) sliceCache.delete(key); });   // failed: try again next time
+      }
+      sliceCache.set(key, p);
+      const dim = sliceDims(axis);
+      const keep = Math.max(2 * READ_AHEAD + 2, Math.floor(SLICE_CACHE_BYTES / (2 * dim.width * dim.height)));
+      while (sliceCache.size > keep) sliceCache.delete(sliceCache.keys().next().value);
+      return p;
+    }
+
     // scrub within the current axis (dimensions unchanged → cheap image swap).
-    // Preload the slice IMAGE and the MASK in parallel, then apply both in one
-    // synchronous block so the frame never shows a new image over the old mask.
-    let _scrubSeq = 0;
-    async function showSlice(z) {
-      await persistIfEdited();
+    // One slice loads at a time, every loaded slice is shown, and the next one is
+    // whichever was asked for last, so a fast drag skips slices but keeps moving.
+    // (Discarding a slice because a newer one had been asked for meant that nothing
+    // was drawn until the drag stopped.)
+    let _wanted = null, _pump = null, _lastShown = null, _saveTimer = 0;
+    function showSlice(z) {
       z = Math.max(0, Math.min(depthOf(curAxis) - 1, z | 0));
       slice = z;
       slider.value = String(z);
       paintLabel();
-      saveVolState();
-      const seq = ++_scrubSeq;                          // ignore stale fetches if scrubbed again
-      const url = "/api/volume_slice/" + encodeURIComponent(cfg.sessionId) +
-                  "?z=" + z + "&axis=" + curAxis + "&t=" + Date.now();
-      const img = new Image();
-      const imgReady = new Promise((res) => { img.onload = res; img.onerror = res; img.src = url; });
-      // the slice at full (16-bit) precision, for the histogram and the 2D display
-      const rawReady = window.__viewerFetchRawU16 ? window.__viewerFetchRawU16(url) : Promise.resolve(null);
-      let maskReady = Promise.resolve(null);
+      if (!_saveTimer) _saveTimer = setTimeout(() => { _saveTimer = 0; saveVolState(); }, 250);
+      _wanted = z;
+      if (!_pump) _pump = pumpSlices().finally(() => { _pump = null; });
+      return _pump;
+    }
+    async function pumpSlices() {
+      await persistIfEdited();
+      while (_wanted !== null) {
+        const z = _wanted, axis = curAxis;
+        _wanted = null;
+        try { await loadSlice(z, axis); } catch (e) { console.warn("[viewer] slice", z, "failed:", e); }
+        // let the browser paint this slice and handle input before the next one
+        if (!document.hidden) await new Promise((res) => { requestAnimationFrame(res); setTimeout(res, 50); });
+        if (_wanted === null && axis === curAxis) {     // caught up: read ahead
+          const dir = (_lastShown !== null && z < _lastShown) ? -1 : 1;
+          for (let k = 1; k <= READ_AHEAD; k++) {
+            const n = z + dir * k;
+            if (n >= 0 && n < depthOf(axis)) rawSlice(n, axis);
+          }
+        }
+        _lastShown = z;
+      }
+    }
+    // Load the slice and its mask in parallel, then apply both in one synchronous
+    // block so the frame never shows a new image over the old mask.
+    async function loadSlice(z, axis) {
       const kind = maskKind();
-      if (hasMask) {
+      const withMask = hasMask;
+      const rawReady = rawSlice(z, axis);
+      let maskReady = Promise.resolve(null);
+      if (withMask) {
         if (labelGroups.length <= 1) await fetchNColorMap();
         maskReady = fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
-                          "?z=" + z + "&axis=" + curAxis + "&kind=" + kind + "&t=" + Date.now())
+                          "?z=" + z + "&axis=" + axis + "&kind=" + kind + "&skip_empty=1&t=" + Date.now())
           .then(async (r) => (r.ok ? { r, buf: await r.arrayBuffer() } : null)).catch(() => null);
       }
-      const [, mask, raw] = await Promise.all([imgReady, maskReady, rawReady]);
-      if (seq !== _scrubSeq) return;                    // a newer scrub superseded us
-      if (!img.naturalWidth) {                          // failed to load: don't draw a broken image;
-        if (window.__viewerCheckSession) window.__viewerCheckSession(url);   // lost session -> reload banner
-        return;
+      const [raw, mask] = await Promise.all([rawReady, maskReady]);
+      if (axis !== curAxis) return;                     // the slicing plane changed meanwhile
+      const maskFollows = withMask && kind === maskKind();
+      if (!window.__viewerSetSliceRaw || !window.__viewerSetSliceRaw(raw, maskFollows)) {
+        // no 16-bit values, or the page is still opening: the 8-bit PNG
+        const url = sliceUrl(z, axis) + "&t=" + Date.now();
+        const img = new Image();
+        await new Promise((res) => { img.onload = res; img.onerror = res; img.src = url; });
+        if (axis !== curAxis) return;
+        if (!img.naturalWidth) {                        // failed to load: don't draw a broken image;
+          if (window.__viewerCheckSession) window.__viewerCheckSession(url);   // lost session -> reload banner
+          return;
+        }
+        if (typeof window.__viewerSetSliceImageEl === "function") window.__viewerSetSliceImageEl(img, raw);
       }
-      if (typeof window.__viewerSetSliceImageEl === "function") window.__viewerSetSliceImageEl(img, raw);
-      else if (typeof window.__viewerSetSliceImage === "function") window.__viewerSetSliceImage(url);
-      if (hasMask) {
+      if (withMask) {
         if (kind !== maskKind()) updateMaskSlice(z);    // the mode switched mid-scrub: refetch in the new kind
-        else if (mask) { applyNColorPalette(); window.__viewerSetMaskSlice(_bufToU32(mask.r, mask.buf)); }
+        else if (mask) { applyNColorPalette(); window.__viewerSetMaskSlice(sliceLabels(mask.r, mask.buf)); }
         else window.__viewerSetMaskSlice(null);
       }
     }
@@ -602,6 +653,7 @@
       a = a | 0;
       if (a === curAxis) return;
       await persistIfEdited();
+      _wanted = _lastShown = null;                      // (slices along the old axis)
       curAxis = a;
       const dep = depthOf(a);
       slice = dep >> 1;

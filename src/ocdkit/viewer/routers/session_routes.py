@@ -299,9 +299,12 @@ def api_sidecar_mask(session_id: str) -> dict:
 
 
 @router.get("/mask_slice/{session_id}")
-def api_mask_slice(session_id: str, z: int = 0, axis: int = 0, kind: str = "group") -> Response:
+def api_mask_slice(session_id: str, z: int = 0, axis: int = 0, kind: str = "group",
+                   skip_empty: bool = False) -> Response:
     """Raw bytes for mask slice ``z`` along ``axis``. ``kind='group'`` → ncolor
-    group values (display); ``kind='instance'`` → identity labels."""
+    group values (display); ``kind='instance'`` → identity labels. The header
+    X-Mask-Empty says whether the slice has any label; with ``skip_empty`` the body
+    of one without is left out."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
@@ -310,6 +313,9 @@ def api_mask_slice(session_id: str, z: int = 0, axis: int = 0, kind: str = "grou
     if res is None:
         raise NotFound("no_mask")
     data, width, height, dtype = res
+    empty = not np.frombuffer(data, np.uint8).any()
+    if empty and skip_empty:
+        data = b""
     return Response(
         content=data,
         media_type="application/octet-stream",
@@ -317,6 +323,7 @@ def api_mask_slice(session_id: str, z: int = 0, axis: int = 0, kind: str = "grou
             "X-Mask-Width": str(width),
             "X-Mask-Height": str(height),
             "X-Mask-Dtype": dtype,
+            "X-Mask-Empty": "1" if empty else "0",
             "Cache-Control": "no-cache",
         },
     )
