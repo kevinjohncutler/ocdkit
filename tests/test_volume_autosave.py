@@ -528,6 +528,30 @@ def test_an_axis_of_length_1_makes_no_other_shape(tmp_path):
     assert (SESSION_MANAGER.sidecar_mask_2d(_open(tmp_path / "flat.png")) == 5).all()
 
 
+def test_an_edited_mask_that_cannot_be_read_is_not_replaced(tmp_path):
+    """A share may not answer for a while. The original mask must not be edited in place of
+    the edited one then, and the edits must not go to another file that nobody finds."""
+    state, img, _ = _setup(tmp_path)
+    edited = tmp_path / "vol_masks_edited.tif"
+    _paint(state)
+    assert SESSION_MANAGER.flush_autosave(state)
+    before = edited.read_bytes()
+    edited.chmod(0)
+    if os.access(edited, os.R_OK):                        # Windows, or running as root
+        pytest.skip("a file cannot be made unreadable here")
+    _paint(state, label=6, z=2)
+    assert not SESSION_MANAGER.flush_autosave(state) and "Permission denied" in state.save_error
+    second = _open(img)
+    assert second.current_mask_volume is None
+    edited.chmod(0o644)
+    _paint(second, label=7, z=1)
+    assert not SESSION_MANAGER.flush_autosave(second)     # it did not start from that file
+    assert edited.read_bytes() == before
+    assert SESSION_MANAGER.flush_autosave(state) and _saved(edited) and _saved(edited, 6, 2)
+    assert len(list(tmp_path.iterdir())) == 3
+    second.mask_unsaved = False
+
+
 def test_a_volume_given_by_a_relative_path_keeps_an_edit_that_cannot_be_saved(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("OCDKIT_VIEWER_SAMPLE_IMAGE", _volume(tmp_path, masks=False).name)

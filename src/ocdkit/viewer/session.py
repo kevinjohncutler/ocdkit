@@ -152,7 +152,8 @@ def _encode_array(arr: np.ndarray, *, level: int = 1) -> dict[str, Any]:
 
 def _has_shape(path: Path, shape) -> bool:
     """Whether the file *path* holds an image of *shape*, from its header. Axes of
-    length 1 do not count: some programs leave them out, and others add them."""
+    length 1 do not count: some programs leave them out, and others add them. Raises
+    OSError if the file cannot be read, which says nothing about what it holds."""
     if not os.path.isfile(path):
         return False
     try:
@@ -163,7 +164,9 @@ def _has_shape(path: Path, shape) -> bool:
         else:
             from imageio import v3
             found = v3.improps(path).shape
-    except Exception:
+    except Exception as exc:
+        if getattr(exc, "errno", None):            # (not set if imageio does not know the format)
+            raise
         return False
     return [n for n in found if n > 1] == [n for n in shape if n > 1]
 
@@ -594,9 +597,16 @@ class SessionManager:
     # edited mask taken by such a file uses its full name instead: ``foo.png_masks_edited.tif``.
 
     def _fits(self, path: Path, shape) -> bool:
-        """Whether *path* holds labels of *shape* (also when they could not be written yet)."""
+        """Whether *path* holds labels of *shape* (also when they could not be written yet).
+        A file that cannot be read now (a share does not answer) may hold them, so no
+        older file is shown in its place, and no other one written."""
         unwritten = self._unwritten.get(path)
-        return _has_shape(path, shape) if unwritten is None else unwritten[0].shape == shape
+        if unwritten is not None:
+            return unwritten[0].shape == shape
+        try:
+            return _has_shape(path, shape)
+        except OSError:
+            return True
 
     def _edited_mask_path(self, source: Path) -> Path:
         """``foo_masks.tif`` → ``foo_masks_edited.tif`` (never overwrites the
