@@ -6,13 +6,12 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { decodeHalf as fromF16, encodeHalf as toF16 } from "./half_float.mjs";
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
 const { VolumeGPU } = require(path.join(here, "../../src/ocdkit/viewer/web/js/volume3d-gpu.js"));
 
-const toF16 = (x) => { const u = new Uint16Array(new Float16Array([x]).buffer); return u[0]; };
-const fromF16 = (h) => new Float16Array(new Uint16Array([h]).buffer)[0];
 let n = 0;
 const test = (name, fn) => { fn(); n++; console.log("ok -", name); };
 

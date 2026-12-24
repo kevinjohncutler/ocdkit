@@ -131,6 +131,37 @@ def test_nothing_is_printed(capsys, monkeypatch):
     assert capsys.readouterr().out == ""
 
 
+def _assert_same_image(image, expected):
+    """Like np.array_equal, with the size and the place of a difference."""
+    assert image.shape == expected.shape
+    step = np.abs(image.astype(int) - expected).max(axis=-1)
+    if step.any():
+        rows, cols = np.nonzero(step)
+        pytest.fail(f"{rows.size} of {step.size} pixels differ, by up to {step.max()} of 255, in rows "
+                    f"{rows.min()}-{rows.max()} and columns {cols.min()}-{cols.max()}. The first one is "
+                    f"{image[rows[0], cols[0]].tolist()} instead of {expected[rows[0], cols[0]].tolist()}")
+
+
+@pytest.mark.parametrize("error", ["0.9999995", "1.0000005"])
+@pytest.mark.parametrize("transfer_fn", ["eq_hist", "linear", "log", "cbrt"])
+def test_colors_do_not_depend_on_the_last_digits_of_an_adapter(monkeypatch, transfer_fn, error):
+    # WGSL allows errors of a few units in the last place in a division or a power, and
+    # adapters differ in it. The shader with such errors stands for the other adapters.
+    kwargs = dict(width=400, height=300, transfer_fn=transfer_fn)
+    data = _spectra()
+    expected, _ = ow.render_spectra_wgpu(data, force_cpu_colormap=True, **kwargs)
+    code = lines.COLORMAP_SHADER
+    for result in ("f32(d_clamped - min_density) / range", "pow(clamp(v, 0.0, 1.0), color_scale)",
+                   "pow(edge_raw, edge_alpha_gamma)"):
+        assert code.count(result) == 1
+        code = code.replace(result, f"({result}) * {error}")
+    monkeypatch.setattr(lines, "COLORMAP_SHADER", code)
+    monkeypatch.setattr(lines, "_GPU_CONTEXT", None)
+    lines._RENDERER_CACHE.clear()
+    image, _ = ow.render_spectra_wgpu(data, **kwargs)
+    _assert_same_image(image, expected)
+
+
 @pytest.mark.parametrize("transfer_fn", ["eq_hist", "linear"])
 def test_canvas_of_4096_by_4096(transfer_fn):
     # The colors need one workgroup more than one dispatch dimension holds.
@@ -140,7 +171,7 @@ def test_canvas_of_4096_by_4096(transfer_fn):
     image, _ = ow.render_spectra_wgpu(data, **kwargs)
     expected, _ = ow.render_spectra_wgpu(data, force_cpu_colormap=True, **kwargs)
     assert image[-1].any()
-    assert np.array_equal(image, expected)
+    _assert_same_image(image, expected)
 
 
 def test_scatter_mode_draws_every_one_of_17_million_points():

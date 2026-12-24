@@ -68,8 +68,18 @@ globalThis.window = { devicePixelRatio: 1, HdrHeadroom: require(path.join(src, "
 
 export const { VolumeGPU } = require(path.join(src, "viewer/web/js/volume3d-gpu.js"));
 
+/** An EventTarget that lets go of a listener when its signal is aborted, as browsers
+ *  do. Node 22 removes such a listener too, but keeps what it holds as long as the target. */
+class Target extends EventTarget {
+  addEventListener(type, listener, { signal, ...options } = {}) {
+    if (signal && signal.aborted) return;
+    super.addEventListener(type, listener, options);
+    if (signal) signal.addEventListener("abort", () => this.removeEventListener(type, listener, options), { once: true });
+  }
+}
+
 export function makeCanvas(size = 400) {
-  return Object.assign(new EventTarget(), {
+  return Object.assign(new Target(), {
     width: size, height: size, clientWidth: size, clientHeight: size,
     setPointerCapture: noop, releasePointerCapture: noop,
     getBoundingClientRect: () => ({ left: 0, top: 0, width: size, height: size }),

@@ -9,6 +9,8 @@ import pytest
 wgpu = pytest.importorskip("wgpu")
 
 from ocdkit.wgpu import (  # noqa: E402
+    aggregators,
+    core,
     get_device,
     rasterize_points,
     render_scatter_by,
@@ -100,6 +102,34 @@ def test_categories_and_values_stay_with_their_points():
         value = render_scatter_value(x, y, [9.0, 1.0, 9.0, 3.0], op=op,
                                      cmap_name="gray", vmin=0, vmax=3, **kwargs)
         assert value[0, :, 0].tolist() == [85, 255], op
+
+
+@pytest.mark.parametrize("error", [0.9999995, 1.0000005])
+def test_colors_do_not_depend_on_the_last_digits_of_an_adapter(monkeypatch, error):
+    # WGSL allows errors of a few units in the last place in a division, and adapters
+    # differ in it. The shaders with such errors stand for the other adapters.
+    x = np.repeat(np.arange(6) + 0.5, np.arange(6) + 1)
+    y = np.full(x.size, 0.5)
+    kwargs = dict(plot_width=6, plot_height=1, x_range=(0, 6), y_range=(0, 1), vmin=0)
+
+    def draw():
+        return {"count": render_scatter_gpu(x, y, transfer="linear", **kwargs),
+                "by": render_scatter_by(x, y, x > 3, color_key=["red", "blue"], transfer="linear", **kwargs),
+                "value": render_scatter_value(x, y, x - 0.5, op="mean", **kwargs)}
+
+    expected = draw()
+    assert expected["by"][0, :, [0, 2]].T.tolist() == [[255, 0]] * 3 + [[0, 255]] * 3
+    for module, name, results in (
+            (core, "_COLORMAP_SHADER", ["(f32(c) - lo) / span"]),
+            (aggregators, "_CAT_COLORMAP_SHADER", ["(f32(total) - lo) / span", "rgb / f32(total)"]),
+            (aggregators, "_VAL_COLORMAP_SHADER", ["(v - lo) / span"])):
+        code = getattr(module, name)
+        for result in results:
+            assert result in code
+            code = code.replace(result, f"({result}) * {error}")
+        monkeypatch.setattr(module, name, code)
+    for name, image in draw().items():
+        np.testing.assert_array_equal(image, expected[name], err_msg=name)
 
 
 def test_non_finite_values_are_ignored():

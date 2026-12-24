@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { decodeHalf, encodeHalf } from "./half_float.mjs";
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -44,8 +45,8 @@ test("brickMax (float32) equals per-brick max", () => {
 
 test("brickMax (half-float bits) decodes before taking the max", () => {
   const f = new Float32Array(NX * NY * NZ).map(() => rnd());
-  const h = new Uint16Array(new Float16Array(f).buffer);
-  const exact = Float32Array.from(new Float16Array(h.buffer));
+  const h = Uint16Array.from(f, encodeHalf);
+  const exact = Float32Array.from(h, decodeHalf);
   assert.deepEqual(Array.from(G.brickMax(h, NX, NY, NZ, B, true)), naive(exact, NX, NY, NZ, B, Math.max, 0));
 });
 
