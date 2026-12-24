@@ -26,8 +26,9 @@ main viewer app (the `/` page driven by `app.js`).
 - Per-slice reuse points: `app.js:uploadBaseTextureFromCanvas()` (1396),
   `reinitializeForNewImage()` (10051), `maskValues` buffer (458), `draw()` (6848),
   `resizeCanvas()` (7220).
-- Session: `session.py` SessionState + JS CONFIG/state; viewer state persisted to
-  localStorage (`saveViewerState`).
+- Session: `session.py` SessionState + JS CONFIG/state. `js/state-persistence.js` saves
+  the labels and undo steps of an image on the server (`/api/state/{key}`), and its
+  display settings in localStorage.
 
 ## Recommended architecture
 - **Embed as a view mode, keep raw-WebGPU.** Add a sibling `<canvas id="volumeViewer">`

@@ -65,7 +65,6 @@ const decodeBase64ToUint8 = ViewerState.decodeBase64ToUint8;
 const normalizeAngle = ViewerUI.normalizeAngle;
 const suppressDoubleTapZoom = ViewerUI.suppressDoubleTapZoom;
 const flashButton = ViewerUI.flashButton;
-const base64FromUint8 = ViewerState.base64FromUint8;
 const sinebowColor = ViewerColormap.sinebowColor;
 const rgbToHex = ViewerColormap.rgbToHex;
 const hexToRgb = ViewerColormap.hexToRgb;
@@ -8994,64 +8993,6 @@ function updateLabelShuffleControls() {
   if (labelShuffleSeedInput) {
     labelShuffleSeedInput.disabled = !labelShuffle;
   }
-}
-
-function formatLabelsFromCurrentMask() {
-  return new Promise((resolve) => {
-    try {
-      // View, not deep copy (issue #6).
-      const bytes = new Uint8Array(maskValues.buffer, maskValues.byteOffset, maskValues.byteLength);
-      const b64 = base64FromUint8(bytes);
-      const payload = { mask: b64, width: imgWidth, height: imgHeight };
-      const applyMapping = (obj) => {
-        try {
-          if (!obj || !obj.mask) { resolve(false); return; }
-          const bin = atob(obj.mask);
-          if (bin.length !== maskValues.length * 4) { resolve(false); return; }
-          const buffer = new ArrayBuffer(bin.length);
-          const arr = new Uint8Array(buffer);
-          for (let i = 0; i < bin.length; i += 1) arr[i] = bin.charCodeAt(i);
-          const labels = new Uint32Array(buffer);
-          let hasNonZero = false;
-          for (let i = 0; i < labels.length; i += 1) {
-            maskValues[i] = labels[i];
-            if (labels[i] > 0) {
-              hasNonZero = true;
-            }
-          }
-          maskHasNonZero = hasNonZero;
-          clearColorCaches();
-          markPaletteDirty();
-          if (isWebglPipelineActive()) {
-            markMaskTextureFullDirty();
-            markOutlineTextureFullDirty();
-          } else {
-            redrawMaskCanvas();
-          }
-          draw();
-          resolve(true);
-        } catch (e) { resolve(false); }
-      };
-      if (window.pywebview && window.pywebview.api && typeof window.pywebview.api.format_labels === 'function') {
-        window.pywebview.api.format_labels(payload).then(applyMapping).catch((err) => {
-          console.warn('[format_labels] pywebview call failed:', err);
-          resolve(false);
-        });
-        return;
-      }
-      if (typeof fetch === 'function') {
-        fetch('/api/format_labels', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) })
-          .then((res) => (res.ok ? res.json() : Promise.reject(new Error('HTTP ' + res.status))))
-          .then(applyMapping)
-          .catch((err) => { console.warn('[format_labels] fetch failed:', err); resolve(false); });
-        return;
-      }
-      resolve(false);
-    } catch (err) {
-      console.warn('[format_labels] unexpected error:', err);
-      resolve(false);
-    }
-  });
 }
 
 // The cell labels behind the color groups of a 2D mask. `saved` has the labels from when
