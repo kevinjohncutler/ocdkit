@@ -83,6 +83,7 @@ def test_a_browser_that_returns_after_the_ttl_keeps_its_own_session():
 
 
 def test_the_opened_images_are_kept_in_a_private_file(tmp_path, monkeypatch):
+    monkeypatch.delenv("OCDKIT_VIEWER_SESSION_STORE", raising=False)
     monkeypatch.setenv("OCDKIT_VIEWER_STATE_DIR", str(tmp_path / "state"))
     image = tmp_path / "cells \u00e9.png"
     imageio.imwrite(image, np.arange(64, dtype=np.uint8).reshape(8, 8))

@@ -46,7 +46,7 @@ from .sample_image import (
     value_range,
 )
 from .state_store import STATE_STORE, NewFile, state_dir
-from .voxel_size import voxel_size
+from ._voxel_size import voxel_size
 
 logger = logging.getLogger("ocdkit.viewer")
 
