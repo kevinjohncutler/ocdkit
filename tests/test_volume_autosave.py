@@ -4,6 +4,8 @@ Edits never touch the uploaded original â€” they go to a ``*_edited`` sibling â€
 reopening the volume resumes from that edited file. This is what makes work
 durable across page refresh / server restart / disconnect (the file is on disk).
 """
+import base64
+import io
 import os
 import signal
 import socket
@@ -64,6 +66,13 @@ def _painted(labels, label=5, z=4):
 def _saved(path, label=5, z=4):
     """True when the file at *path* holds the stroke of :func:`_paint`."""
     return path.exists() and _painted(imageio.imread(path), label, z)
+
+
+def _sent(answer, name, reason, cells=2):
+    """The labels in the file that the Save button gets where there is no folder for it."""
+    assert answer["ok"] and "path" not in answer and answer["cells"] == cells
+    assert answer["name"] == name and reason in answer["reason"]
+    return tifffile.imread(io.BytesIO(base64.b64decode(answer["tiff"])))
 
 
 def test_edited_path_suffix_and_no_double_suffix(tmp_path):
@@ -321,9 +330,13 @@ def test_failed_save_is_reported_and_tried_again(locked_folder):
     stroke = _disk((30, 30), 22, 15, 4).astype(np.uint8).tobytes()
     assert client.post(f"/api/paint_sphere/{sid}?z=4&label=5", content=stroke).json()["saveError"] is None
 
-    r = client.post(f"/api/save_mask/{sid}")
+    r = client.post(f"/api/save_mask/{sid}?pending=1")
     assert r.status_code == 500 and r.json()["ok"] is False
     assert r.json()["error"] == "save_failed" and "vol_masks_edited.tif" in r.json()["detail"]
+    # the Save button sends the file instead, and the edit still waits to be written
+    r = client.post(f"/api/save_mask/{sid}")
+    labels = _sent(r.json(), "vol_masks_edited.tif", "Permission denied")
+    assert np.array_equal(labels, state.current_mask_volume)
     assert [p.name for p in sorted(locked_folder.iterdir())] == ["vol.tif", "vol_masks.tif"]
     # the edit routes repeat it for as long as it lasts
     for route in (f"paint_sphere/{sid}?z=3&label=5", f"mask_slice/{sid}?z=2", f"undo/{sid}", f"redo/{sid}"):
@@ -333,7 +346,7 @@ def test_failed_save_is_reported_and_tried_again(locked_folder):
 
     locked_folder.chmod(0o755)
     r = client.post(f"/api/save_mask/{sid}")
-    assert r.status_code == 200 and r.json() == {"ok": True, "path": str(edited)}
+    assert r.status_code == 200 and r.json() == {"ok": True, "cells": 2, "path": str(edited)}
     assert _saved(edited)
     assert client.post(f"/api/undo/{sid}").json()["saveError"] is None
 
@@ -350,6 +363,30 @@ def test_edit_that_cannot_be_saved_comes_back_with_its_volume(locked_folder, tmp
     locked_folder.chmod(0o755)
     assert SESSION_MANAGER.flush_autosave(state)
     assert _saved(locked_folder / "vol_masks_edited.tif")
+
+
+def test_save_of_an_uploaded_volume_sends_the_file(tmp_path, monkeypatch):
+    """The folder of an upload goes away with the server, so a file in it is not saved."""
+    from fastapi.testclient import TestClient
+    from ocdkit.viewer.app import create_app
+
+    monkeypatch.setenv("OCDKIT_VIEWER_UPLOAD_DIR", str(tmp_path / "uploads"))
+    (tmp_path / "uploads").mkdir()
+    client, sid = TestClient(create_app()), SESSION_MANAGER.get_or_create(None).session_id
+    config = client.post("/api/upload_image", data={"sessionId": sid}, files={
+        "file": ("scan.tif", _volume(tmp_path, masks=False).read_bytes())}).json()["config"]
+    state = SESSION_MANAGER.get(sid)
+    _paint(state)
+    _paint(state, label=6, z=2)
+    labels = _sent(client.post(f"/api/save_mask/{sid}").json(), "scan_masks_edited.tif", "no folder")
+    assert np.array_equal(labels, state.current_mask_volume) and labels.dtype == np.uint8
+    client.post("/api/open_image", json={"sessionId": sid, "path": config["imagePath"]})
+    assert _painted(state.current_mask_volume)           # it is there until the server stops
+    # a mask that was opened from a folder is saved in that folder
+    masks = tmp_path / "vol_masks.tif"
+    tifffile.imwrite(masks, labels)
+    SESSION_MANAGER.set_mask(state, masks)
+    assert client.post(f"/api/save_mask/{sid}").json()["path"] == str(tmp_path / "vol_masks_edited.tif")
 
 
 def test_saving_without_a_mask_is_an_error(tmp_path):

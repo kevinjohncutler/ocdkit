@@ -26,7 +26,7 @@ from collections import OrderedDict, deque
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 # Eviction limits — overridable via env vars in deployment.
 import os as _os
@@ -46,6 +46,7 @@ from .sample_image import (
     value_range,
 )
 from .state_store import STATE_STORE, NewFile, state_dir
+from .uploads import is_upload
 from ._voxel_size import voxel_size
 
 logger = logging.getLogger("ocdkit.viewer")
@@ -671,28 +672,36 @@ class SessionManager:
 
     def save_labels(self, image: Path, labels: np.ndarray, *, has_folder: bool = True) -> dict[str, Any]:
         """Write the cell labels of a 2D *image* to its ``*_masks_edited`` TIFF, beside
-        it. Returns the number of ``cells`` and the ``path``. If the image is in no folder
-        of the user, or that one cannot be written, there is no path but the file
-        itself: its ``name``, its bytes (``tiff``, base64), and the ``reason``."""
-        import tifffile
+        it. Without *has_folder* the image is in no folder of the user. Returns the answer
+        of :meth:`_saved`."""
         labels = _narrow_labels(labels)
-        cells = np.unique(labels)
-        result: dict[str, Any] = {"cells": int(cells.size - (cells[:1] == 0).sum())}
         mask = self._auto_mask_path(image, labels.shape)
         if mask not in self._mask_names(image):   # none, or OCDKIT_VIEWER_SAMPLE_MASKS of another image
             mask = self._drawn_mask_path(image)
         dest = self._free_mask_path(mask, image, labels.shape)
+        write = functools.partial(self._write_mask_atomic, dest, labels, **_LABEL_TIFF)
+        return self._saved(dest, labels, write if has_folder else None)
+
+    @staticmethod
+    def _saved(dest: Path, labels: np.ndarray, write: Optional[Callable[[], Any]]) -> dict[str, Any]:
+        """Save *labels* to *dest* with *write*, and return the answer to the Save button:
+        the number of ``cells`` and the ``path``. Without *write*, or if the folder cannot
+        be written, there is no path but the file itself: its ``name``, its bytes
+        (``tiff``, base64), and the ``reason``."""
+        import fastremap
+        import tifffile
+        result: dict[str, Any] = {"cells": int(np.count_nonzero(fastremap.unique(labels)))}
         reason = "This image has no folder on the server."
-        if has_folder:
+        if write is not None:
             try:
-                self._write_mask_atomic(dest, labels, **_LABEL_TIFF)
+                write()
                 return {**result, "path": str(dest)}
             except OSError as exc:
                 if exc.errno not in _NO_FOLDER:
                     raise
                 reason = f"The folder of the image cannot be written ({exc.strerror})."
         buffer = io.BytesIO()
-        tifffile.imwrite(buffer, labels, **_LABEL_TIFF)
+        tifffile.imwrite(buffer, _narrow_labels(labels), **_LABEL_TIFF)
         return {**result, "name": dest.name, "reason": reason,
                 "tiff": base64.b64encode(buffer.getvalue()).decode("ascii")}
 
@@ -1335,24 +1344,49 @@ class SessionManager:
         when there is nothing to save. A failure is logged, kept as
         ``state.save_error``, and raised; the edit stays pending."""
         with state.save_lock:
-            with state.lock:
-                if state.save_timer is not None:
-                    state.save_timer.cancel()
-                dest, source = self._mask_destination(state), state.mask_source_path
-                labels = state.current_mask_volume.copy() if dest is not None else None
-                state.mask_unsaved = False       # an edit made during the write sets it again
+            dest, labels = self._take_mask(state)
             if dest is None:
                 return None
-            try:
-                self._write_mask_atomic(dest, labels, replace=source is not None)
-            except Exception as exc:
-                state.mask_unsaved = True
-                state.save_error = f"{dest.name}: {getattr(exc, 'strerror', None) or exc}"
-                logger.error("could not save the edited mask %s: %s", dest, exc)
-                raise
-            state.mask_source_path, state.save_error = source or dest, None
-            self._unwritten.pop(dest, None)
+            self._put_mask(state, dest, labels)
             return str(dest)
+
+    def save_mask(self, state: SessionState) -> Optional[dict[str, Any]]:
+        """The Save button on a volume: :meth:`save_edited_mask` with the answer of
+        :meth:`_saved`, or None when there is nothing to save."""
+        with state.save_lock:
+            dest, labels = self._take_mask(state)
+            if dest is None:
+                return None
+            write = functools.partial(self._put_mask, state, dest, labels)
+            if is_upload(dest):              # that file goes away with the server: send it as well
+                with suppress(OSError):
+                    write()
+                write = None
+            return self._saved(dest, labels, write)
+
+    def _take_mask(self, state: SessionState) -> tuple[Optional[Path], Optional[np.ndarray]]:
+        """The file the mask is to be saved to (None: nothing to save) and a copy of its
+        labels, which count as saved from now on. Caller holds ``save_lock``."""
+        with state.lock:
+            if state.save_timer is not None:
+                state.save_timer.cancel()
+            dest = self._mask_destination(state)
+            labels = None if dest is None else state.current_mask_volume.copy()
+            state.mask_unsaved = False           # an edit made during the write sets it again
+            return dest, labels
+
+    def _put_mask(self, state: SessionState, dest: Path, labels: np.ndarray) -> None:
+        """Write what ``_take_mask`` gave."""
+        source = state.mask_source_path
+        try:
+            self._write_mask_atomic(dest, labels, replace=source is not None)
+        except Exception as exc:
+            state.mask_unsaved = True
+            state.save_error = f"{dest.name}: {getattr(exc, 'strerror', None) or exc}"
+            logger.error("could not save the edited mask %s: %s", dest, exc)
+            raise
+        state.mask_source_path, state.save_error = source or dest, None
+        self._unwritten.pop(dest, None)
 
     @contextmanager
     def _replacing(self, state: SessionState):
