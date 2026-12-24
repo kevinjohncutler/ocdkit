@@ -550,16 +550,17 @@ class SessionManager:
 
         A 3-D array is treated as a ``(Z, Y, X)`` volume only when neither the
         first nor the last axis is a small channel count — so ``(Y, X, 3)`` RGB
-        and ``(3, Y, X)`` channels-first stay 2-D images.
+        and ``(3, Y, X)`` channels-first stay 2-D images. A single channel is no
+        axis at all: ``(Y, X, 1)`` is a grayscale image and ``(Z, Y, X, 1)`` a volume.
         """
         arr = np.asarray(imageio.imread(path))
+        while arr.ndim > 2 and 1 in (arr.shape[0], arr.shape[-1]):
+            arr = arr[0] if arr.shape[0] == 1 else arr[..., 0]
         ends = value_range(arr)          # of the whole stack
-        if (arr.ndim == 3 and arr.shape[0] not in (1, 3, 4)
-                and arr.shape[-1] not in (1, 2, 3, 4)):
+        if arr.ndim == 3 and arr.shape[0] not in (3, 4) and arr.shape[-1] not in (2, 3, 4):
             return normalize(arr, np.uint8, ends), False, True, (normalize(arr, np.uint16, ends), ends)
         arr = _ensure_spatial_last(arr)
-        gray = arr[..., 0] if (arr.ndim == 3 and arr.shape[-1] == 1) else arr
-        source = (normalize(gray, np.uint16, ends), ends) if gray.ndim == 2 else None
+        source = (normalize(arr, np.uint16, ends), ends) if arr.ndim == 2 else None
         arr = normalize(arr, np.uint8, ends)
         is_rgb = arr.ndim == 3 and arr.shape[-1] >= 3
         return arr, is_rgb, False, (None if is_rgb else source)

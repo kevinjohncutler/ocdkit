@@ -92,6 +92,19 @@ def test_2d_image_not_volume(tmp_path):
     assert state.current_volume is None
 
 
+@pytest.mark.parametrize("shape", [(1, 8, 30), (8, 30, 1), (1, 8, 30, 1), (5, 8, 30, 1), (1, 5, 8, 30)])
+def test_a_single_channel_is_no_axis(tmp_path, shape):
+    path, data = tmp_path / "one.tif", np.arange(np.prod(shape), dtype=np.uint16).reshape(shape)
+    tifffile.imwrite(path, data, photometric="minisblack", metadata={"axes": "QQYXS"[-len(shape):]}
+                     if shape[-1] == 1 else {"axes": "TZYX"[-len(shape):]})
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, path)
+    config = SESSION_MANAGER.build_config(state, embed_image=False)
+    assert (config["isVolume"], config["isRgb"]) == (5 in shape, False)
+    assert (config["width"], config["height"]) == (30, 8)
+    assert np.array_equal(state.source_u16, np.rint(data.squeeze() * (65535 / data.max())))
+
+
 def test_rgb_image_not_volume(tmp_path):
     p = tmp_path / "rgb.tif"
     tifffile.imwrite(str(p), (np.random.default_rng(2).random((40, 40, 3)) * 255).astype(np.uint8))
