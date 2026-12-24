@@ -53,6 +53,7 @@ VOLUME_MODE_JS = WEB_DIR / "js" / "volume-mode.js"
 # Shared HDR-colormap modules — canonical in plot/web (also used by the figure
 # pipeline); served at /hdr-static (see app.py mount).
 PLOT_WEB_DIR = (VIEWER_DIR.parent / "plot" / "web").resolve()
+GPU_DEVICE_JS = PLOT_WEB_DIR / "gpu_device.js"
 HDR_HEADROOM_JS = PLOT_WEB_DIR / "hdr_headroom.js"
 HDR_COLORMAP_JS = PLOT_WEB_DIR / "hdr_colormap.js"
 COLORMAP_IMAGE_JS = PLOT_WEB_DIR / "colormap_image.js"
@@ -83,6 +84,7 @@ JS_FILES = [
     POINTER_JS,
     LOGGING_JS,
     HISTORY_JS,
+    GPU_DEVICE_JS,
     HDR_COLORMAP_JS,
     COLORMAP_JS,
     UI_UTILS_JS,
@@ -117,6 +119,7 @@ JS_STATIC_PATHS = (
     "/static/js/pointer-state.js",
     "/static/js/logging.js",
     "/static/js/history.js",
+    "/hdr-static/gpu_device.js",
     "/hdr-static/hdr_colormap.js",
     "/static/js/colormap.js",
     "/static/js/ui-utils.js",

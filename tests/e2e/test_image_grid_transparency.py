@@ -14,17 +14,6 @@ from ocdkit.plot import image_grid
 from ocdkit.tileserve.server import attach, drop, ensure_server, register_pending
 
 
-@pytest.fixture(scope="module")
-def gpu_browser(playwright_instance):
-    try:
-        b = playwright_instance.chromium.launch(
-            channel="chrome", headless=True, args=["--headless=new", "--enable-unsafe-webgpu"])
-    except Exception as exc:  # Chrome not installed
-        pytest.skip(f"Google Chrome unavailable: {exc}")
-    yield b
-    b.close()
-
-
 def _image(dtype):
     """Clear on the left, with red stored underneath, and white on the right."""
     img = np.ones((64, 256, 4), np.float32)

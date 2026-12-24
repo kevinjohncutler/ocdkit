@@ -1956,31 +1956,11 @@ fn oetf(c: f32) -> f32 { let x = max(c,0.0); if (x <= 0.0031308) { return 12.92*
       const _hpc = self.__ocdHdrPopupTexCache
                  || (self.__ocdHdrPopupTexCache = { map: new Map(), bytes: 0, MAX: 2 * 1024 * 1024 * 1024 });
       (async function () {
-        // Share ocdkit's ONE WebGPU device (HdrColormap.getDevice singleton) so
-        // the GPU paths in a figure don't each spin up a separate device (which
-        // serialise = contention, defeating any prewarm). Private device only if
-        // the colormap module isn't present.
-        // ONE shared device for ALL popup-viewer instances, cached on ``self`` to
-        // MATCH the global _hpc texture cache. HdrColormap (the getDevice singleton)
-        // is NOT loaded in image_grid figures, so the fallback below used to run
-        // per-instance → each rebuilt viewer got its OWN private device. A texture
-        // cached on viewer A's device is then invalid on viewer B's
-        // ("TextureView ... associated with [Device], cannot be used with [Device]")
-        // → the bind group + draw silently fail → the popup is BLANK on every open
-        // after the first (the classic "shows once, then blank on arrow-nav"). One
-        // cached device keeps the textures valid across rebuilds.
-        try {
-          if (!self.__ocdHdrPopupDevicePromise) {
-            self.__ocdHdrPopupDevicePromise = (async function () {
-              const _HC = self.HdrColormap || (typeof window !== 'undefined' && window.HdrColormap);
-              if (_HC && _HC.getDevice) return await _HC.getDevice();
-              const ad = await navigator.gpu.requestAdapter();
-              return await ad.requestDevice();
-            })();
-          }
-          device = await self.__ocdHdrPopupDevicePromise;
-        } catch (e) { self.__ocdHdrPopupDevicePromise = null; return; }
-        if (!device) return;
+        // The page's one device for every popup viewer: the textures in the cache above belong
+        // to it, and a viewer with a device of its own could not draw them (a blank popup).
+        device = await OcdGpu.getDevice();
+        if (!device) { zoomWithoutGpu_(); return; }
+        device.lost.then(zoomWithoutGpu_);
         try { ctx.configure({ device, format:'rgba16float', colorSpace:'display-p3', alphaMode:'premultiplied', toneMapping:{ mode:'extended' } }); }
         catch (e) { try { ctx.configure({ device, format:'rgba16float', colorSpace:'display-p3', alphaMode:'premultiplied' }); } catch (e2) { return; } }
         const mod = device.createShaderModule({ code });
@@ -2194,19 +2174,27 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     // find its neighbours among the grid's siblings.
     let currentTile = null;
 
+    // A tile whose full-size source is float values (image_grid marks its image). Only
+    // WebGPU draws those. Without the source, or without a graphics device (or no longer
+    // one), the popup shows the small picture that is part of the document.
+    let gpuGone = false, zoomOpen = false;
+    function isFloat_(tile) {
+      return Array.from(tile.getElementsByTagName('image')).some((im) => im.getAttribute('data-hdr') === '1');
+    }
+    function drawsHdr_(tile) { return !gpuGone && !tile.hasAttribute('data-gone') && isFloat_(tile); }
+    function zoomWithoutGpu_() {
+      gpuGone = true;
+      if (zoomOpen && webglViewer && webglViewer.isHdr) openZoom(currentTile);
+    }
+
     // The low-res thumb URL for a tile (data-thumb-href, else its inline <image> href),
     // routed through the remote proxy when needed. Used to warm neighbours for arrow nav.
     function tileThumbHref_(t) {
       if (!t || !t.getAttribute) return null;
-      let isHdr = !!(t.querySelector && t.querySelector('image[data-hdr="1"]'));
-      if (!isHdr && t.getElementsByTagName) {
-        const ims = t.getElementsByTagName('image');
-        for (let i = 0; i < ims.length; i++) { if (ims[i].getAttribute('data-hdr') === '1') { isHdr = true; break; } }
-      }
       // Match what loadImage will request for this tile so the prefetch caches under the
       // SAME key: HDR tile → the WebGPU viewer's raw f16 disp tier (data-raw-disp-href);
       // else the PNG thumb (or the inline <image> href).
-      let h = (isHdr && t.getAttribute('data-raw-disp-href'))
+      let h = (drawsHdr_(t) && t.getAttribute('data-raw-disp-href'))
             || t.getAttribute('data-thumb-href')
             || (t.querySelector('image') && t.querySelector('image').getAttribute('href'));
       if (h && window.__ocdResolveTileUrl) h = window.__ocdResolveTileUrl(h);
@@ -2246,6 +2234,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     }
     function openZoom(tile) {
       zoomTurn++;
+      zoomOpen = true;
       const gone = tile.hasAttribute('data-gone');
       // Do NOT blank the recycled viewer on a tile switch: the new tile's thumb is a
       // tileserve fetch that can lag (off-screen neighbour not browser-cached + the
@@ -2295,11 +2284,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
       // HDR tile (image_grid hdr_nearest): a hidden/opacity:0 <image data-hdr>
       // carries the sRGB-OETF PNG. Render the zoom through the WebGPU HDR viewer
       // so the enlarged view glows too (the CSS-img / WebGL viewers only show SDR).
-      let isHdrTile = !gone && !!tile.querySelector('image[data-hdr="1"]');
-      if (!gone && !isHdrTile) {
-        const ims = tile.getElementsByTagName('image');
-        for (let i = 0; i < ims.length; i++) { if (ims[i].getAttribute('data-hdr') === '1') { isHdrTile = true; break; } }
-      }
+      let isHdrTile = drawsHdr_(tile);
       // Label tiles and the legacy SVG viewer are per-tile (bound to a
       // specific source) and can't be recycled — rebuild on every open.
       const needLegacyRebuild = webglViewer && webglViewer.isLegacy;
@@ -2364,7 +2349,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
           // WebGPU HDR viewer unavailable → degrade to the SDR path so the
           // thumb selection below picks the PNG tier the CSS-img viewer can load
           // (the raw-float16 disp tier is only decodable by the WebGPU viewer).
-          if (!webglViewer) isHdrTile = false;
+          if (!webglViewer) { gpuGone = true; isHdrTile = false; }
         }
         if (!webglViewer && (viewerHint === 'webgl' || viewerHint === 'worker')) {
           webglViewer = _tryViewer(() => createPopupWorkerViewer(canvasEl))
@@ -2398,6 +2383,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
         attachCanvasGestures(canvasEl);
       }
       canvasEl.classList.toggle('ocd-zoom-solid', tile.hasAttribute('data-see-through'));
+      if (isFloat_(tile) && !isHdrTile) hiresHref = null;
 
       // Title is per-tile — update on every open (lazy-create / remove
       // the element to match this tile's label).
@@ -3310,6 +3296,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
     }
     function closeZoom() {
       zoomTurn++;
+      zoomOpen = false;
       detachOverlayResizeTracking();
       // Label-tile popups keep a floating 'label N' tooltip on document.body
       // and persist the viewer across closes (texture LRU). Clear the hover
@@ -4659,12 +4646,7 @@ struct VO { @builtin(position) pos: vec4f, @location(0) uv: vec2f };
               hdrCells.push({ im, hit: hits[i], isExc });
           }
           if (!hdrCells.length) return null;
-          // Shared device (see HdrColormap.getDevice) — avoids a per-path device.
-          const _HC = self.HdrColormap || (typeof window !== 'undefined' && window.HdrColormap);
-          let device = null;
-          try { device = _HC && _HC.getDevice ? await _HC.getDevice()
-                       : await (await navigator.gpu.requestAdapter()).requestDevice(); }
-          catch (e) {}
+          const device = await OcdGpu.getDevice();
           if (!device) return null;
           const host = svg.closest('.ocd-svgfig') || svg.parentElement;
           if (!host) return null;
@@ -4738,6 +4720,25 @@ fn oetf(c: f32) -> f32 { let x = max(c,0.0); if (x <= 0.0031308) { return 12.92*
   return vec4f(select(vec3f(0.0), c, inb), 1.0);
 }`;
           const composeModule = device.createShaderModule({ code: composeCode });
+          // The canvas of a cell takes over from its image, and gives it back when the
+          // browser takes the device away.
+          let lost = false;
+          function show(hc) {
+            if (lost) return;
+            hc.ready = true;
+            hc.shown = hc.im.style.display;
+            hc.im.style.display = 'none';
+            redraw();
+          }
+          device.lost.then(() => {
+            lost = true;
+            for (const hc of hdrCells) {
+              if (hc.ready) hc.im.style.display = hc.shown;
+              hc.ready = false;
+              if (hc.canvas) hc.canvas.remove();
+              if (hc.toggleBar) hc.toggleBar.remove();
+            }
+          });
           let N = 4.0;   // EDR headroom — declared before the cell loop so a synchronous exc-load redraw() can read it (the await-fetch hdr path defers past this)
           for (const hc of hdrCells) {
             const canvas = document.createElement('canvas');
@@ -4844,7 +4845,7 @@ fn oetf(c: f32) -> f32 { let x = max(c,0.0); if (x <= 0.0031308) { return 12.92*
                     bar.appendChild(chip);
                   });
                   host.appendChild(bar); hc.toggleBar = bar;
-                  hc.ready = true; hc.im.style.display = 'none'; redraw();
+                  show(hc);
                 } catch (e) { console.warn('linkedExc load failed:', e); }
               })();
               continue;
@@ -4871,9 +4872,7 @@ fn oetf(c: f32) -> f32 { let x = max(c,0.0); if (x <= 0.0031308) { return 12.92*
                   { binding:0, resource: tex.createView() },
                   { binding:1, resource: sampler },
                   { binding:2, resource:{ buffer: hc.ubuf } } ]});
-                hc.ready = true;
-                hc.im.style.display = 'none';   // WebGPU renders this tile now
-                redraw();
+                show(hc);
               } catch (e) { console.warn('linkedHDR texture load failed:', e); }
             })();
           }
@@ -5441,22 +5440,19 @@ def _load_label_gl_js():
 def _load_label_gpu_js(with_device=True):
     """Read the WebGPU label renderer (``label_gpu.js``) so createLabelRenderer
     can dispatch to it. ``with_device`` bundles the HdrColormap device prelude
-    (``hdr_headroom`` + ``hdr_colormap``, which expose the shared getDevice) —
+    (``gpu_device`` + ``hdr_headroom`` + ``hdr_colormap``) —
     skip it when the colormap stack (which already loads them) is also present,
     to avoid spinning up a duplicate GPUDevice. Read FRESH per render, like
     _load_label_gl_js."""
-    import os
-    here = os.path.dirname(os.path.dirname(__file__))  # ocdkit/
-    names = (("hdr_headroom.js", "hdr_colormap.js", "label_gpu.js")
-             if with_device else ("label_gpu.js",))
-    parts = []
-    for _name in names:
-        try:
-            with open(os.path.join(here, "plot", "web", _name), "r", encoding="utf-8") as fh:
-                parts.append(fh.read())
-        except OSError:
-            pass
-    return "\n".join(parts)
+    names = ("gpu_device.js", "hdr_headroom.js", "hdr_colormap.js") if with_device else ()
+    return _web_js(*names, "label_gpu.js")
+
+
+def _web_js(*names):
+    """The named files of ``ocdkit/plot/web`` as one script."""
+    folder = Path(__file__).parents[1] / "plot" / "web"
+    return "\n".join((folder / name).read_text(encoding="utf-8") for name in names)
+
 
 # Per-figure controller: finds every ``<canvas data-label-tile>`` in the
 # wrapper, decodes its label matrix + palette, and renders it live via the
@@ -5646,7 +5642,7 @@ _LABEL_CONTROLLER_JS = r"""
 
 
 def _load_colormap_image_js():
-    """Read the inline GPU colormap-renderer stack (``hdr_headroom`` +
+    """Read the inline GPU colormap-renderer stack (``gpu_device`` + ``hdr_headroom`` +
     ``hdr_colormap`` + ``colormap_image``). Read FRESH per render so edits take
     effect without a kernel restart.
 
@@ -5655,16 +5651,7 @@ def _load_colormap_image_js():
     Together they back :class:`ColormapImage` — the SAME raw-scalar → normalize →
     colormap-LUT shader the live ``/grid`` viewer renders its masks (ncolor) and
     intensity tiles with. Used for ``<canvas data-colormap-tile>``."""
-    import os
-    here = os.path.dirname(os.path.dirname(__file__))  # ocdkit/
-    parts = []
-    for _name in ("hdr_headroom.js", "hdr_colormap.js", "colormap_image.js"):
-        try:
-            with open(os.path.join(here, "plot", "web", _name), "r", encoding="utf-8") as fh:
-                parts.append(fh.read())
-        except OSError:
-            pass
-    return "\n".join(parts)
+    return _web_js("gpu_device.js", "hdr_headroom.js", "hdr_colormap.js", "colormap_image.js")
 
 
 # Per-figure controller: finds every ``<canvas data-colormap-tile>`` in the
@@ -6342,12 +6329,7 @@ _STATIC_HDR_CONTROLLER_JS = r"""
   }
 
   (async function () {
-    // Shared device (see HdrColormap.getDevice) — avoids a per-path device.
-    var _HC = self.HdrColormap || (typeof window !== 'undefined' && window.HdrColormap);
-    var device = null;
-    try { device = _HC && _HC.getDevice ? await _HC.getDevice()
-                 : await (await navigator.gpu.requestAdapter()).requestDevice(); }
-    catch (e) {}
+    var device = await OcdGpu.getDevice();
     if (!device) return;
     var module = device.createShaderModule({ code: code });
     // nearest MAG (crisp when magnified) but LINEAR MIN: the texture is decoded at
@@ -6395,7 +6377,7 @@ _STATIC_HDR_CONTROLLER_JS = r"""
     // when it IS exposed (Safari / future Chrome).
     var N = 4.0; var _d0 = detectHeadroom(); if (_d0) N = _d0;
     var _hdrN = N, _sdr = false;
-    var cells = [];
+    var cells = [], lost = false;
 
     // Per-cell place/draw so a single tile's hover doesn't reflow + re-render
     // EVERY HDR canvas each frame (that O(n) getBoundingClientRect storm was the
@@ -6417,7 +6399,7 @@ _STATIC_HDR_CONTROLLER_JS = r"""
     }
     function drawOne(c) {
       placeOne(c);
-      if (!c.ready || !c.ok) return;
+      if (lost || !c.ready || !c.ok) return;
       // Content headroom (c.hr) when known — matches the native-uhdr glow; the
       // global N (detected/4.0) is only a fallback. SDR toggle forces 1.0.
       var _Nc = _sdr ? 1.0 : (c.hr || N);
@@ -6439,6 +6421,12 @@ _STATIC_HDR_CONTROLLER_JS = r"""
     // full res IMMEDIATELY — no low-res flash — exactly like the grid "remembers"
     // its high res. Only when the hi-res ISN'T cached do we show the thumb first.
     var _texCache = (self.__ocdHdrTexCache || (self.__ocdHdrTexCache = new Map()));
+    // The browser took the device away, and what the canvases showed: back to the images.
+    device.lost.then(function () {
+      lost = true;
+      _texCache.clear();
+      cells.forEach(function (c) { c.canvas.remove(); c.im.style.opacity = ''; });
+    });
     // Target device-pixel box for a cell = on-screen CSS size × devicePixelRatio.
     // Decoding the source to THIS size band-limits it to the display density —
     // sharp at on-screen size, no minification speckle on thin features.
@@ -6452,6 +6440,7 @@ _STATIC_HDR_CONTROLLER_JS = r"""
       return href;
     }
     function _bindTex(c, e, isHires) {   // atomically swap a decoded {tex,w} into the cell + redraw
+      if (lost) return;
       c._texW = e.w;
       c.bg = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [
         { binding: 0, resource: e.tex.createView() },
@@ -6758,6 +6747,9 @@ def interactive_shell(content_html: str, *,
     # cross). The linked controller already handles data-hdr inside linked cells.
     if 'data-hdr="1"' in content_html and 'data-link-axes="1"' not in content_html:
         js = _STATIC_HDR_CONTROLLER_JS.replace("__UID__", uid) + "\n" + js
+    # HDR tiles, linked or not, and their zoom popup are drawn with WebGPU.
+    if 'data-hdr="1"' in content_html or 'data-exc="1"' in content_html:
+        js = _web_js("gpu_device.js") + "\n" + js
     # Async streamed linked-grid tiles: poll + swap each ``data-tile-async``
     # image once its background projection lands on the tile server.
     if 'data-tile-async' in content_html:
