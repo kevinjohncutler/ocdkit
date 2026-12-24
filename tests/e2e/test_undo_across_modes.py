@@ -282,7 +282,7 @@ def test_the_steps_need_little_memory(labeled):
     _clear(page)
     sizes = page.evaluate("""() => {
       const size = (value) => (ArrayBuffer.isView(value) ? value.byteLength
-        : typeof value === 'object' ? Object.values(value).reduce((sum, part) => sum + size(part), 0) : 0);
+        : value && typeof value === 'object' ? Object.values(value).reduce((sum, part) => sum + size(part), 0) : 0);
       return ViewerHistory.getUndoStack().map(size);
     }""")
     assert max(sizes) < SIZE * SIZE   # of 16 bytes per pixel in two label images before and after
