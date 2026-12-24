@@ -150,10 +150,15 @@ def _encode_array(arr: np.ndarray, *, level: int = 1) -> dict[str, Any]:
     }
 
 
+def _same_shape(a, b) -> bool:
+    """Whether two shapes are the same but for axes of length 1: some programs leave
+    them out of a file, and others add them."""
+    return [n for n in a if n > 1] == [n for n in b if n > 1]
+
+
 def _has_shape(path: Path, shape) -> bool:
-    """Whether the file *path* holds an image of *shape*, from its header. Axes of
-    length 1 do not count: some programs leave them out, and others add them. Raises
-    OSError if the file cannot be read, which says nothing about what it holds."""
+    """Whether the file *path* holds an image of *shape*, from its header. Raises OSError
+    if the file cannot be read, which says nothing about what it holds."""
     if not os.path.isfile(path):
         return False
     try:
@@ -168,7 +173,7 @@ def _has_shape(path: Path, shape) -> bool:
         if getattr(exc, "errno", None):            # (not set if imageio does not know the format)
             raise
         return False
-    return [n for n in found if n > 1] == [n for n in shape if n > 1]
+    return _same_shape(found, shape)
 
 
 def _narrow_labels(arr: np.ndarray) -> np.ndarray:
@@ -575,12 +580,12 @@ class SessionManager:
             if state.current_volume is None:
                 raise ValueError("masks require a loaded volume")
             arr = np.asarray(imageio.imread(path)) if unwritten is None else unwritten[0]
-            if tuple(arr.shape) != tuple(state.current_volume.shape):
+            if not _same_shape(arr.shape, state.current_volume.shape):
                 raise ValueError(
                     f"mask shape {tuple(arr.shape)} does not match "
                     f"volume shape {tuple(state.current_volume.shape)}"
                 )
-            state.current_mask_volume = _file_labels(arr)
+            state.current_mask_volume = _file_labels(arr.reshape(state.current_volume.shape))
             state.current_ncolor_volume = None
             state.label_group = None   # fresh mask → fresh stable color map
             state.undo_stack = None

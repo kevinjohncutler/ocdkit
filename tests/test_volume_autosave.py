@@ -528,6 +528,15 @@ def test_an_axis_of_length_1_makes_no_other_shape(tmp_path):
     assert (SESSION_MANAGER.sidecar_mask_2d(_open(tmp_path / "flat.png")) == 5).all()
 
 
+@pytest.mark.parametrize("axis", [0, 1, 3])
+def test_a_mask_file_with_an_axis_of_length_1_is_opened(tmp_path, axis):
+    """Other programs add one for the time or the channel."""
+    img = _volume(tmp_path)
+    labels = tifffile.imread(tmp_path / "vol_masks.tif")
+    tifffile.imwrite(tmp_path / "vol_masks.tif", np.expand_dims(labels, axis))
+    assert np.array_equal(_open(img).current_mask_volume, labels)
+
+
 def test_an_edited_mask_that_cannot_be_read_is_not_replaced(tmp_path):
     """A share may not answer for a while. The original mask must not be edited in place of
     the edited one then, and the edits must not go to another file that nobody finds."""
