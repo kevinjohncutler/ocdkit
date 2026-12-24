@@ -184,6 +184,34 @@ def test_segment_takes_the_slice_it_was_asked_for(page, viewer_server, tmp_path)
     assert [z for z in range(6) if state.current_mask_volume[z].any()] == [2]
 
 
+@pytest.mark.parametrize("mode", ["shuffle", "sequential"])
+@pytest.mark.parametrize("during", [True, False], ids=["during", "after"])
+def test_the_chosen_label_stays_a_cell_of_its_own(page, viewer_server, tmp_path, mode, during):
+    """The next free label is chosen, and a stroke with it is made on another slice during or
+    after a segmentation: it does not join a cell that this finds."""
+    state = _open(page, viewer_server, _segmentable(tmp_path))
+    page.click(f"#labelColorMode [data-mode='{mode}']")
+    page.wait_for_function("!nColorActive")
+    page.evaluate("setBrushDiameter(1); applyCurrentLabel(window.__viewerVolumeNextLabel())")
+    show = "(z) => window.__volumeMode.showSlice(z)"
+    if during:
+        _slow(page, "segment", 1500)
+    page.evaluate(show, 4)
+    page.evaluate("() => { runSegmentation(); }")
+    if not during:
+        _segmented(page)
+    page.evaluate(show, 1)
+    assert page.evaluate("isSegmenting") == during
+    _stroke(page, page.evaluate("-14 * viewState.scale"))       # over the rows of the bar on slice 4
+    _segmented(page)
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    stroke, bar = (np.unique(state.current_mask_volume[z]).tolist() for z in (1, 4))
+    assert stroke == [0, 1] and bar == [0, 2]
+    page.evaluate(show, 4)
+    page.evaluate("() => runSegmentation()")
+    assert page.evaluate("currentLabel") == 1
+
+
 def test_a_late_slice_does_not_move_the_strokes_on_another_axis(page, viewer_server, tmp_path):
     state = _open(page, viewer_server, _stack(tmp_path, "a"))
     before = state.current_mask_volume.copy()

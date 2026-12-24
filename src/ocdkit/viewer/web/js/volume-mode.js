@@ -535,9 +535,12 @@
     window.__viewerVolumeRedo = () => sendEdit("redo", "", {}, "Redo failed");
 
     // ----- Segment: works on the slice on screen, and the server keeps its cells -----
-    // (names the file too: app.js no longer knows it after an axis switch)
-    window.__viewerVolumeSlice = () => (cfg.isVolume
-      ? { image_path: cfg.imagePath || "", volumeSlice: slice, volumeAxis: curAxis } : {});
+    // (names the file too: app.js no longer knows it after an axis switch, and the label that
+    // is chosen, so that no new cell gets it and later strokes with it stay a cell of their own)
+    window.__viewerVolumeSlice = () => ({
+      image_path: cfg.imagePath || "", volumeSlice: slice, volumeAxis: curAxis,
+      ...(nColorOn() ? {} : { currentLabel: window.__viewerCurrentLabel() }),
+    });
     window.__viewerVolumeSegment = enqueue;
 
     // ----- 3D colour picker + 3D fill (whole-cell merge / delete) -----
