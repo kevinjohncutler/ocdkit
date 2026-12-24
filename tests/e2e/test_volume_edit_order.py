@@ -441,7 +441,7 @@ def test_slow_slices_are_drawn_while_stepping(page, viewer_server, tmp_path):
         page.evaluate("(z) => void window.__volumeMode.showSlice(z)", z)
         page.wait_for_timeout(1000)
     assert page.evaluate("window.__drawn.length") >= 1
-    page.wait_for_timeout(4500)
+    page.wait_for_function("(first) => sourceU16[0] === first", arg=int(state.source_u16[0, 0, 0]), timeout=20000)
     assert page.evaluate("Array.from(sourceU16)") == state.source_u16[0].ravel().tolist()
 
 
