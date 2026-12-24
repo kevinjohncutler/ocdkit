@@ -93,7 +93,8 @@ class TestKnownDrift:
 @pytest.mark.parametrize("step", [(5, -7), (-11, -4)])
 def test_correlation_matches_skimage(step, normalization, device):
     stack = torch.tensor(_noisy_texture(step))
-    frames = [safe_divide(frame, apply_gaussian_blur(frame, 9, 3, device="cpu")).numpy() for frame in stack]
+    # as float64: in float32, the rounding of skimage's own peak search differs between library versions by 0.02 pixels
+    frames = [safe_divide(frame, apply_gaussian_blur(frame, 9, 3, device="cpu")).numpy().astype(np.float64) for frame in stack]
     for upsample_factor in (1, 10, 100):
         expected = [phase_cross_correlation(a, b, upsample_factor=upsample_factor, normalization=normalization)[0]
                     for a, b in zip(frames, frames[1:])]
