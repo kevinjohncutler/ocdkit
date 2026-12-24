@@ -49,7 +49,7 @@ from .sample_image import (
     value_range,
 )
 from .state_store import STATE_STORE, NewFile, make_private, state_dir
-from .uploads import is_upload, upload_id
+from .uploads import is_upload, upload_folders, upload_id
 from ._voxel_size import voxel_size
 
 logger = logging.getLogger("ocdkit.viewer")
@@ -509,7 +509,7 @@ class SessionManager:
             initial_path = _absolute(initial_path)
             image, is_rgb, is_volume, source = self._load_image_from_path(initial_path)
             directory = initial_path.parent
-            files = self._list_directory_images(directory)
+            files = self._images_around(initial_path)
         else:
             image = load_image_uint8(as_rgb=True)
             is_rgb = image.ndim == 3 and image.shape[-1] >= 3
@@ -604,7 +604,7 @@ class SessionManager:
             session_id=session_id,                    # REUSE the id — the cookie matches
             current_path=path,
             directory=path.parent,
-            files=self._list_directory_images(path.parent),
+            files=self._images_around(path),
             encoded_image=None,
         )
         self._apply_image(state, image, is_rgb, is_volume, source)
@@ -860,6 +860,12 @@ class SessionManager:
         self._attach_mask(state, None, None, None)
         self.try_auto_mask(state)
 
+    def _images_around(self, path: Path) -> list[Path]:
+        """The images to step through from *path*: those of its folder, or for an upload
+        all that its session has sent."""
+        folders = upload_folders(path) if is_upload(path) else [path.parent]
+        return [image for folder in folders for image in self._list_directory_images(folder)]
+
     def _list_directory_images(self, directory: Path) -> list[Path]:
         """Images in *directory*, without the sidecars of images listed next to
         them (``foo_masks.tif``, ``foo_flows.tif``, ...), which load with their
@@ -890,7 +896,7 @@ class SessionManager:
                 raise FileNotFoundError(path)
             image, is_rgb, is_volume, source = self._load_image_from_path(path)
             directory = path.parent
-            files = self._list_directory_images(directory)
+            files = self._images_around(path)
         else:
             image = load_image_uint8(as_rgb=True)
             is_rgb = image.ndim == 3 and image.shape[-1] >= 3

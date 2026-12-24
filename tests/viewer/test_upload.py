@@ -245,7 +245,26 @@ def test_images_of_one_picked_folder_stay_together(client):
     assert _names(config) == ["a.png", "b.png"]
     assert _open(client, session, direction="prev")["imageName"] == "a.png"
     assert _value(session) == 50
-    assert _names(_upload(client, session, 200, "a.png", batch="2")) == ["a.png"]
+    # another folder with the same names comes after it
+    config = _upload(client, session, 200, "a.png", batch="2")
+    assert _names(config) == ["a.png", "b.png", "a.png"] and config["directoryIndex"] == 2
+
+
+@pytest.mark.parametrize("evicted", [False, True])
+def test_earlier_uploads_stay_in_the_image_list(client, evicted):
+    """Each one has its own folder. The images are listed in the order in which they were sent."""
+    session = _session()
+    sent = [_upload(client, session, 40, "z.png"), _upload(client, session, 60, "folder.png", batch="1"),
+            _upload_stack(client, session, "stack.tif"), _upload(client, session, 80, "a.png")]
+    if evicted:                                           # after an hour without a request, for example
+        SESSION_MANAGER._sessions.clear()
+        SESSION_MANAGER.get_or_create(session)
+    steps = [("prev", config) for config in sent[2::-1]] + [("next", config) for config in sent[1:]]
+    for step, config in steps:                            # back to the first one, and forward again
+        found = _open(client, session, direction=step)
+        assert found["imagePath"] == config["imagePath"]
+        assert _names(found) == ["z.png", "folder.png", "stack.tif", "a.png"]
+        assert (found["hasPrev"], found["hasNext"]) == (config != sent[0], config != sent[3])
 
 
 def test_no_upload_replaces_another(client):

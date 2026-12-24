@@ -202,11 +202,12 @@ def api_upload_image(
 
     Each upload gets its own folder, so that images with the same name, and the
     cells saved for them, stay apart. The images of one picked folder come with the
-    same ``batch`` and share a folder, which prev and next step through."""
+    same ``batch`` and share a folder. Prev and next step through all that this session
+    has sent."""
     state = SESSION_MANAGER.get_or_create(sessionId)
     name = Path(file.filename or "upload.tif")
     target = save_upload(file.file, f"{name.stem}{name.suffix or '.tif'}",
-                         batch=f"{state.session_id}/{batch}" if batch else "")
+                         session=state.session_id, batch=batch)
     SESSION_MANAGER.set_image(state, target)
     config = SESSION_MANAGER.build_config(state, embed_image=False)
     return {"ok": True, "config": config}

@@ -47,6 +47,11 @@ def upload_id(path: Path) -> str:
         return f"{hashlib.file_digest(file, 'sha256').hexdigest()} {path.name}"
 
 
+def upload_folders(path: Path) -> list[Path]:
+    """The folders of all uploads of the session that sent *path*, in the order they came."""
+    return sorted(path.parent.parent.iterdir())
+
+
 def remove_uploads() -> None:
     """Remove the folder now if this process made it. The server calls this when it
     stops, because the signal that stops it can end the process without its exit steps."""
@@ -58,15 +63,24 @@ def remove_uploads() -> None:
             _own_dir = None
 
 
-def save_upload(source: BinaryIO, name: str, batch: str = "") -> Path:
-    """Write ``source`` to a file called ``name`` in a new folder. Files of the same
-    ``batch`` share a folder unless the name is taken: no upload replaces another."""
-    root = upload_dir()
-    if batch:
-        folder = root / hashlib.sha256(batch.encode("utf-8")).hexdigest()[:32]
-        folder.mkdir(exist_ok=True)
-    if not batch or (folder / name).exists():
-        folder = Path(tempfile.mkdtemp(dir=root))
+def _hashed(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+
+
+def save_upload(source: BinaryIO, name: str, session: str = "", batch: str = "") -> Path:
+    """Write ``source`` to a file called ``name`` in a new folder, among those of ``session``.
+    Files of the same ``batch`` share a folder unless the name is taken: no upload replaces
+    another."""
+    root = upload_dir() / _hashed(session)
+    with _lock:                              # (the images of a folder can arrive at the same time)
+        root.mkdir(mode=0o700, exist_ok=True)
+        number, of_batch = f"{len(os.listdir(root)):06d}", f"_{_hashed(batch)}" if batch else ""
+        folder = next(root.glob(f"*{of_batch}"), None) if batch else None
+        if folder is None:
+            folder = root / f"{number}{of_batch}"
+        elif (folder / name).exists():
+            folder = root / number
+        folder.mkdir(mode=0o700, exist_ok=True)
     target = folder / name
     with open(target, "xb") as out:
         try:
