@@ -532,6 +532,30 @@ def test_cells_of_another_session_are_never_replaced(tmp_path, masks):
     first.mask_unsaved = False
 
 
+def test_an_edit_during_the_download_of_a_conflict_is_not_lost(tmp_path, monkeypatch):
+    """It is not in the downloaded file, so it still counts as unsaved."""
+    img, elsewhere = _volume(tmp_path), _volume(tmp_path, "elsewhere", masks=False)
+    first, second = _open(img), _open(img)
+    _paint(first)
+    assert SESSION_MANAGER.flush_autosave(first)
+    _paint(second, label=6, z=2)
+    write = SESSION_MANAGER._write_mask_atomic
+
+    def slow(*args, **kwargs):
+        with ThreadPoolExecutor(1) as pool:               # the edit is a request of its own
+            pool.submit(_paint, second, 7, 1).result(timeout=10)
+        return write(*args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SESSION_MANAGER, "_write_mask_atomic", slow)
+        labels = _sent(_press_save(second), "vol_masks_edited.tif", OTHERS, cells=2)
+    assert _painted(labels, 6, 2) and not _painted(labels, 7, 1)
+    for image in (elsewhere, img):
+        SESSION_MANAGER.set_image(second, image)
+    assert _painted(second.current_mask_volume, 7, 1)
+    _press_save(second)                                   # and this one has it
+
+
 def test_edits_that_another_session_is_in_the_way_of_come_back(tmp_path):
     """Only in their own session: the others see the file."""
     img, elsewhere = _volume(tmp_path), _volume(tmp_path, "elsewhere", masks=False)

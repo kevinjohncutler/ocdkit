@@ -1529,8 +1529,10 @@ class SessionManager:
                     write()
                 write = None
             answer = self._saved(dest, labels, write)
-            if state.mask_conflict and "tiff" in answer:
-                state.mask_unsaved = False   # saved in the browser: opened again, the volume has the file's cells
+            with state.lock:
+                if state.mask_conflict and "tiff" in answer and state.save_timer is None:
+                    # saved in the browser, and not edited since: opened again, the volume has the file's cells
+                    state.mask_unsaved = False
             return answer
 
     def _take_mask(self, state: SessionState) -> tuple[Optional[Path], Optional[np.ndarray]]:
@@ -1539,9 +1541,10 @@ class SessionManager:
         with state.lock:
             if state.save_timer is not None:
                 state.save_timer.cancel()
+                state.save_timer = None          # an edit made during the write starts another one
             dest = self._mask_destination(state)
             labels = None if dest is None else state.current_mask_volume.copy()
-            state.mask_unsaved = False           # an edit made during the write sets it again
+            state.mask_unsaved = False           # (such an edit sets it again)
             return dest, labels
 
     def _put_mask(self, state: SessionState, dest: Path, labels: np.ndarray) -> None:
