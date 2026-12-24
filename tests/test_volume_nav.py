@@ -26,7 +26,7 @@ def test_auto_mask_base_is_source_edited_is_loaded(tmp_path):
     tifffile.imwrite(str(tmp_path / "a_masks.tif"), np.zeros((8, 20, 20), np.uint8))
     edited = np.zeros((8, 20, 20), np.uint8); edited[:, 4:8, 4:16] = 1
     tifffile.imwrite(str(tmp_path / "a_masks_edited.tif"), edited)
-    assert SESSION_MANAGER._auto_mask_path(img).name == "a_masks.tif"   # base is the source
+    assert SESSION_MANAGER._auto_mask_path(img, (8, 20, 20)).name == "a_masks.tif"   # base is the source
     state = SESSION_MANAGER.get_or_create(None)
     SESSION_MANAGER.set_image(state, img)
     assert state.mask_source_path.name == "a_masks.tif"
@@ -37,14 +37,14 @@ def test_auto_mask_finds_standalone_edited(tmp_path):
     """If ONLY a *_masks_edited exists (no base), it's still found."""
     img = _img(tmp_path, "z.tif", (8, 20, 20))
     tifffile.imwrite(str(tmp_path / "z_masks_edited.tif"), np.zeros((8, 20, 20), np.uint8))
-    assert SESSION_MANAGER._auto_mask_path(img).name == "z_masks_edited.tif"
+    assert SESSION_MANAGER._auto_mask_path(img, (8, 20, 20)).name == "z_masks_edited.tif"
 
 
 def test_auto_mask_path_finds_plain_masks(tmp_path):
     img = _img(tmp_path, "b.tif", (8, 20, 20))
     tifffile.imwrite(str(tmp_path / "b_masks.tif"), np.zeros((8, 20, 20), np.uint8))
-    assert SESSION_MANAGER._auto_mask_path(img).name == "b_masks.tif"
-    assert SESSION_MANAGER._auto_mask_path(_img(tmp_path, "none.tif", (8, 20, 20))) is None
+    assert SESSION_MANAGER._auto_mask_path(img, (8, 20, 20)).name == "b_masks.tif"
+    assert SESSION_MANAGER._auto_mask_path(_img(tmp_path, "none.tif", (8, 20, 20)), (8, 20, 20)) is None
 
 
 def test_try_auto_mask_loads_sibling_for_volume(tmp_path):

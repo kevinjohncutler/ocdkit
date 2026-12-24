@@ -65,6 +65,8 @@ SESSION_COOKIE_NAME = "OCDSESSION"
 # files that belong to an image (<stem><suffix>.ext), longest first
 _SIDECAR_SUFFIXES = ("_cp_masks_edited", "_masks_edited", "_cp_masks", "_masks", "_flows")
 
+_TIFF_EXTS = (".tif", ".tiff")
+
 # Lossless, and ImageJ reads it (it does not read zstd or LERC, for example)
 _LABEL_TIFF = {"compression": "zlib", "photometric": "minisblack"}
 # Errors that say that the folder of an image is read-only or gone
@@ -144,6 +146,24 @@ def _encode_array(arr: np.ndarray, *, level: int = 1) -> dict[str, Any]:
         "gzip": True,
         "b64": base64.b64encode(raw).decode("ascii"),
     }
+
+
+def _has_shape(path: Path, shape) -> bool:
+    """Whether the file *path* holds an image of *shape*, from its header. Axes of
+    length 1 do not count: some programs leave them out, and others add them."""
+    if not os.path.isfile(path):
+        return False
+    try:
+        if path.suffix.lower() in _TIFF_EXTS:      # (imageio gives the shape of one page)
+            import tifffile
+            with tifffile.TiffFile(path) as file:
+                found = file.series[0].shape
+        else:
+            from imageio import v3
+            found = v3.improps(path).shape
+    except Exception:
+        return False
+    return [n for n in found if n > 1] == [n for n in shape if n > 1]
 
 
 def _narrow_labels(arr: np.ndarray) -> np.ndarray:
@@ -392,6 +412,7 @@ class SessionManager:
         session_id = secrets.token_urlsafe(16)
         initial_path = get_preload_image_path()
         if initial_path and initial_path.exists():
+            initial_path = _absolute(initial_path)
             image, is_rgb, is_volume, source = self._load_image_from_path(initial_path)
             directory = initial_path.parent
             files = self._list_directory_images(directory)
@@ -543,59 +564,77 @@ class SessionManager:
                 del self._unwritten[path]
                 self.schedule_autosave(state)   # try again
 
+    # The masks of an image are beside it, under its stem: ``foo.tif`` has ``foo_masks.tif``.
+    # A stack and its projection (``foo.tif`` and ``foo.png``) share that name, so only a file
+    # with the shape of the image counts as its mask. An image that finds the name of its
+    # edited mask taken by such a file uses its full name instead: ``foo.png_masks_edited.tif``.
+
+    def _fits(self, path: Path, shape) -> bool:
+        """Whether *path* holds labels of *shape* (also when they could not be written yet)."""
+        unwritten = self._unwritten.get(path)
+        return _has_shape(path, shape) if unwritten is None else unwritten[0].shape == shape
+
     def _edited_mask_path(self, source: Path) -> Path:
         """``foo_masks.tif`` → ``foo_masks_edited.tif`` (never overwrites the
         original). An already-``_edited`` source maps to itself, so resuming +
         re-saving keeps a single edited file (no ``_edited_edited``). It is a
         TIFF even if the source is not: a JPEG would change the labels."""
         source = Path(source)
-        suffix = source.suffix if source.suffix.lower() in (".tif", ".tiff") else ".tif"
+        suffix = source.suffix if source.suffix.lower() in _TIFF_EXTS else ".tif"
         return source.with_name(source.stem.removesuffix("_edited") + "_edited" + suffix)
 
-    def _newest_mask_path(self, source: Path) -> Path:
+    def _edited_mask_paths(self, source: Path, image: Optional[Path]) -> tuple[Path, Path]:
+        """Where the edits of the mask file *source* of *image* (None: the sample) go: the
+        first name, or the second one if a mask of another shape has the first."""
+        edited, image = self._edited_mask_path(source), image or source
+        rest = edited.stem.removeprefix(image.name).removeprefix(image.stem).lstrip("_")
+        return edited, edited.with_name(f"{image.name}_{rest}{edited.suffix}")
+
+    def _newest_mask_path(self, source: Path, image: Optional[Path], shape) -> Path:
         """The ``*_edited`` sibling of the mask file *source* if there is one, else *source*."""
-        edited = self._edited_mask_path(source)
-        for path in (edited, edited.with_suffix(source.suffix)):   # other programs write a PNG
-            if path in self._unwritten or path.exists():
+        edited = self._edited_mask_paths(source, image)
+        for path in (*edited, edited[0].with_suffix(source.suffix)):   # other programs write a PNG
+            if self._fits(path, shape):
                 return path
         return source
 
-    def _drawn_mask_path(self, image_path: Path) -> Path:
-        """The file of a mask drawn on a volume that has no mask file: beside the
-        volume, under a name ``_auto_mask_path`` finds when it is opened again."""
-        image_path = _absolute(image_path)
-        return self._edited_mask_path(image_path.with_name(image_path.stem + "_masks" + image_path.suffix))
+    def _free_mask_path(self, source: Path, image: Optional[Path], shape) -> Path:
+        """The file that the edits of the mask file *source* are written to."""
+        first, second = self._edited_mask_paths(source, image)
+        taken = first in self._unwritten or os.path.exists(first)
+        return second if taken and not self._fits(first, shape) else first
+
+    @staticmethod
+    def _drawn_mask_path(image: Path) -> Path:
+        """The name of a mask for an image that has none, one ``_auto_mask_path`` finds."""
+        return image.with_name(image.stem + "_masks" + image.suffix)
 
     def _mask_destination(self, state: SessionState) -> Optional[Path]:
         """The file the session's mask is saved to. None when there is nothing to save."""
-        if state.current_mask_volume is None:
+        mask, source, image = state.current_mask_volume, state.mask_source_path, state.current_path
+        if mask is None or (source is None and (image is None or not mask.any())):
             return None
-        if state.mask_source_path is not None:
-            return self._edited_mask_path(state.mask_source_path)
-        if state.current_path is None or not state.current_mask_volume.any():
-            return None
-        return self._drawn_mask_path(state.current_path)
+        return self._free_mask_path(source or self._drawn_mask_path(image), image, mask.shape)
 
-    def _auto_mask_path(self, image_path: Optional[Path]) -> Optional[Path]:
-        """Find a default mask next to the image: env override, else a sibling named
-        ``<stem>_masks_edited`` / ``_masks`` / ``_cp_masks`` (prefers the edited one),
-        of the image's own type or a TIFF."""
-        env = _os.environ.get("OCDKIT_VIEWER_SAMPLE_MASKS")
-        if env:
-            p = Path(env).expanduser()
-            if p.is_file():
-                return p
-        if image_path is None:
-            return None
+    @staticmethod
+    def _mask_names(image: Path) -> list[Path]:
+        """Every name of a mask of *image*, of the image's own type or a TIFF."""
         # Prefer the BASE mask (so it stays the source + _maybe_auto_mask resumes
         # from its *_edited sibling); fall back to a standalone *_edited only when
         # no base exists.
-        for suffix in ("_masks", "_cp_masks", "_masks_edited", "_cp_masks_edited"):
-            for ext in (image_path.suffix, ".tif"):
-                cand = image_path.with_name(image_path.stem + suffix + ext)
-                if cand.is_file():
-                    return cand
-        return None
+        return [image.with_name(name + suffix + ext)
+                for name in (image.stem, image.name)
+                for suffix in ("_masks", "_cp_masks", "_masks_edited", "_cp_masks_edited")
+                for ext in (image.suffix, ".tif")]
+
+    def _auto_mask_path(self, image: Optional[Path], shape) -> Optional[Path]:
+        """The mask file of an *image* of *shape*: env override, else a sibling named
+        ``<stem>_masks`` / ``_cp_masks`` / ``_masks_edited``."""
+        env = _os.environ.get("OCDKIT_VIEWER_SAMPLE_MASKS")
+        paths = [_absolute(env)] if env else []
+        if image is not None:
+            paths += self._mask_names(image)
+        return next((path for path in paths if self._fits(path, shape)), None)
 
     def try_auto_mask(self, state: SessionState) -> Optional[str]:
         """Attach an auto-detected sibling mask now (load-masks button). Prefers the
@@ -603,31 +642,32 @@ class SessionManager:
         if state.current_volume is None or state.current_path is None:
             return None
         with self._replacing(state):
-            mp = _absolute(self._auto_mask_path(state.current_path)
-                           or self._drawn_mask_path(state.current_path))
-            load = self._newest_mask_path(mp)   # the original stays the source of the edits
+            image, shape = state.current_path, state.current_volume.shape
+            source = self._auto_mask_path(image, shape)
+            if source is None:
+                return None
+            load = self._newest_mask_path(source, image, shape)   # the original stays the source of the edits
             try:
-                self.set_mask(state, load, source_path=mp)
+                self.set_mask(state, load, source_path=source)
                 return str(load)
             except Exception:
-                return None   # none there, or one that is unreadable or does not fit → leave as it is
+                return None   # unreadable → leave as it is
 
     def sidecar_mask_2d(self, state: SessionState) -> Optional[np.ndarray]:
         """The labels of a 2D image's ``*_masks`` sidecar (its ``*_edited``
-        sibling if there is one, as for a volume), or None: not a 2D image, no
-        sidecar, or one whose shape does not match the image."""
+        sibling if there is one, as for a volume), or None: not a 2D image, or no
+        sidecar of its shape."""
         if state.current_volume is not None or state.current_image is None:
             return None
-        mp = self._auto_mask_path(state.current_path)
-        if mp is None:
+        image, shape = state.current_path, state.current_image.shape[:2]
+        source = self._auto_mask_path(image, shape)
+        if source is None:
             return None
+        path = self._newest_mask_path(source, image, shape)
         try:
-            arr = np.asarray(imageio.imread(self._newest_mask_path(mp)))
+            return _file_labels(np.asarray(imageio.imread(path)).reshape(shape))
         except Exception:
             return None
-        if arr.shape != tuple(state.current_image.shape[:2]):
-            return None
-        return _file_labels(arr)
 
     def save_labels(self, image: Path, labels: np.ndarray, *, has_folder: bool = True) -> dict[str, Any]:
         """Write the cell labels of a 2D *image* to its ``*_masks_edited`` TIFF, beside
@@ -638,12 +678,10 @@ class SessionManager:
         labels = _narrow_labels(labels)
         cells = np.unique(labels)
         result: dict[str, Any] = {"cells": int(cells.size - (cells[:1] == 0).sum())}
-        mask = self._auto_mask_path(image)
-        # (OCDKIT_VIEWER_SAMPLE_MASKS can name the masks of another image)
-        if (mask is None or mask.parent != image.parent
-                or mask.stem.removeprefix(image.stem) not in _SIDECAR_SUFFIXES):
-            mask = image.with_name(image.stem + "_masks" + image.suffix)
-        dest = self._edited_mask_path(mask)
+        mask = self._auto_mask_path(image, labels.shape)
+        if mask not in self._mask_names(image):   # none, or OCDKIT_VIEWER_SAMPLE_MASKS of another image
+            mask = self._drawn_mask_path(image)
+        dest = self._free_mask_path(mask, image, labels.shape)
         reason = "This image has no folder on the server."
         if has_folder:
             try:
@@ -683,11 +721,11 @@ class SessionManager:
             ]
         except FileNotFoundError:
             return []
-        stems = {p.stem for p in files}
+        names = {name for p in files for name in (p.stem, p.name)}
 
         def is_sidecar(p: Path) -> bool:
             for suffix in _SIDECAR_SUFFIXES:
-                if p.stem.endswith(suffix) and p.stem[: -len(suffix)] in stems:
+                if p.stem.endswith(suffix) and p.stem[: -len(suffix)] in names:
                     return True
             return False
 
@@ -771,7 +809,7 @@ class SessionManager:
             # a *_masks file next to the image: the page loads it (GET /api/sidecar_mask)
             # when the image opens without labels of its own
             config["hasSidecarMask"] = (state.current_path is not None
-                                        and self._auto_mask_path(state.current_path) is not None)
+                                        and self._auto_mask_path(state.current_path, (height, width)) is not None)
             # the edits made here before: the page fetches them (GET /api/state/{key})
             key = state.edits_key()
             config["savedState"] = {"key": key, "exists": STATE_STORE.exists(key)}
@@ -1352,11 +1390,11 @@ class SessionManager:
         """Write the labels to a temp file of its own, then put that in place in
         one step, so neither a crash nor a second writer can corrupt the saved mask.
         *options* go to ``tifffile.imwrite``. Raises when it cannot be written, or when
-        *dest* exists and must not be replaced."""
+        *dest* exists and must not be replaced: never if its labels have another shape."""
         import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
         tmp = dest.with_name(f"{dest.name}.{secrets.token_hex(4)}.tmp")
         with _WRITE_LOCKS(dest):
-            if not replace and dest.exists():
+            if os.path.exists(dest) and not (replace and _has_shape(dest, arr.shape)):
                 raise FileExistsError(errno.EEXIST, "already exists and is not this mask", str(dest))
             try:
                 tifffile.imwrite(str(tmp), arr, **options)

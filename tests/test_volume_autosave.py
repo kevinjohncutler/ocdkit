@@ -401,17 +401,109 @@ def test_stroke_from_scratch_that_was_undone_leaves_no_file(tmp_path):
 
 
 def test_mask_from_scratch_does_not_replace_a_file_it_did_not_come_from(tmp_path):
-    """A *_masks_edited file that does not fit the volume is not loaded. It is still
-    somebody's work, so a mask drawn from scratch must not take its place."""
-    img = _volume(tmp_path, masks=False)
-    edited = tmp_path / "vol_masks_edited.tif"
-    tifffile.imwrite(str(edited), np.ones((8, 20, 20), np.uint8))
+    """Two sessions draw on one volume. The mask saved first is still somebody's work."""
+    img, edited = _volume(tmp_path, masks=False), tmp_path / "vol_masks_edited.tif"
+    first, second = _open(img), _open(img)
+    _paint(first)
+    SESSION_MANAGER.save_edited_mask(first)
     before = edited.read_bytes()
+    _paint(second, label=6)
+    with pytest.raises(FileExistsError):
+        SESSION_MANAGER.save_edited_mask(second)
+    assert edited.read_bytes() == before and "already exists" in second.save_error
+    edited.unlink()
+    assert SESSION_MANAGER.flush_autosave(second) and _saved(edited, label=6)
+
+
+# ----- a volume and a 2D image (its projection, for example) of one stem ----
+
+
+@pytest.mark.parametrize("volume_first", [True, False])
+def test_images_with_one_stem_keep_their_own_masks(tmp_path, volume_first):
+    """The names of their masks are the same, so the second one to be saved gets another."""
+    img, flat = _volume(tmp_path, masks=False), tmp_path / "vol.png"
+    imageio.imwrite(flat, np.zeros((30, 30), np.uint8))
+
+    def save_volume():
+        state = _open(img)
+        for label, z in ((5, 4), (6, 2)):                # (the second save goes to the same file)
+            _paint(state, label, z)
+            assert SESSION_MANAGER.flush_autosave(state), state.save_error
+
+    def save_flat():
+        for label in (7, 9):
+            SESSION_MANAGER.save_labels(flat, np.full((30, 30), label, np.uint32))
+
+    first, second = (save_volume, save_flat) if volume_first else (save_flat, save_volume)
+    for save in (first, second, first):                  # each goes on in its own file
+        save()
+    assert len(list(tmp_path.iterdir())) == 4
+    volume = _open(img)
+    assert _painted(volume.current_mask_volume) and _painted(volume.current_mask_volume, 6, 2)
+    assert (SESSION_MANAGER.sidecar_mask_2d(_open(flat)) == 9).all()
+    assert volume.files == [flat, img]
+
+
+def test_a_mask_of_another_shape_hides_none(tmp_path):
+    """vol_masks.png belongs to vol.png and vol_masks.tif to vol.tif. An edited mask of one
+    must not be taken for that of the other, nor replaced by it."""
+    labels = np.zeros((30, 30), np.uint8)
+    labels[3:9, 3:9] = 1
+    img, flat = _volume(tmp_path), tmp_path / "vol.png"
+    imageio.imwrite(flat, np.zeros((30, 30), np.uint8))
+    imageio.imwrite(tmp_path / "vol_masks.png", labels)
+    state = _open(img)
+    _paint(state)
+    assert SESSION_MANAGER.save_edited_mask(state) == str(tmp_path / "vol_masks_edited.tif")
+    state = _open(flat)
+    assert SESSION_MANAGER.build_config(state)["hasSidecarMask"]
+    assert np.array_equal(SESSION_MANAGER.sidecar_mask_2d(state), labels)
+    (tmp_path / "vol_masks.png").unlink()                # the other two files are for the volume only
+    assert not SESSION_MANAGER.build_config(state)["hasSidecarMask"]
+    assert SESSION_MANAGER.sidecar_mask_2d(state) is None
+
+
+def test_an_axis_of_length_1_makes_no_other_shape(tmp_path):
+    """TIFF readers may leave it out, and other programs may add it."""
+    tifffile.imwrite(tmp_path / "vol.tif", np.zeros((8, 1, 30), np.uint8))
+    state = _open(tmp_path / "vol.tif")
+    for label in (3, 4):
+        SESSION_MANAGER.set_mask_slice(state, 0, np.full((1, 30), label, np.uint8).tobytes(), "uint8")
+        assert SESSION_MANAGER.save_edited_mask(state) == str(tmp_path / "vol_masks_edited.tif")
+        assert _open(tmp_path / "vol.tif").current_mask_volume.max() == label
+    imageio.imwrite(tmp_path / "flat.png", np.zeros((20, 30), np.uint8))
+    tifffile.imwrite(tmp_path / "flat_masks.tif", np.full((1, 20, 30), 5, np.uint8), metadata={"axes": "ZYX"})
+    assert (SESSION_MANAGER.sidecar_mask_2d(_open(tmp_path / "flat.png")) == 5).all()
+
+
+def test_a_volume_given_by_a_relative_path_keeps_an_edit_that_cannot_be_saved(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("OCDKIT_VIEWER_SAMPLE_IMAGE", _volume(tmp_path, masks=False).name)
+    manager = SessionManager(ttl_seconds=0)
+    state = manager.get_or_create(None)
+    _paint(state, manager=manager)
+    with monkeypatch.context() as patch:
+        patch.setattr(manager, "_write_mask_atomic", lambda *a, **k: 1 / 0)
+        manager.set_image(state, _volume(tmp_path, "other"))
+    assert _painted(manager.get_or_create(None).current_mask_volume)
+    manager.flush_all()
+
+
+def test_a_file_that_belongs_to_another_image_is_never_replaced(tmp_path):
+    """Not even when both names are taken, or when it appears during the save."""
+    img = _volume(tmp_path, masks=False)
+    names = tmp_path / "vol_masks_edited.tif", tmp_path / "vol.tif_masks_edited.tif"
+    for path in names:
+        tifffile.imwrite(path, np.ones((8, 20, 20), np.uint8))
+    before = [path.read_bytes() for path in names]
     state = _open(img)
     assert state.current_mask_volume is None
     _paint(state)
     with pytest.raises(FileExistsError):
         SESSION_MANAGER.save_edited_mask(state)
-    assert edited.read_bytes() == before and "already exists" in state.save_error
-    edited.unlink()
-    assert SESSION_MANAGER.flush_autosave(state) and _saved(edited)
+    with pytest.raises(FileExistsError):
+        SESSION_MANAGER._write_mask_atomic(names[0], state.current_mask_volume)
+    assert [path.read_bytes() for path in names] == before and "already exists" in state.save_error
+    names[1].unlink()
+    assert SESSION_MANAGER.flush_autosave(state) and _saved(names[1])
+    assert names[0].read_bytes() == before[0]
