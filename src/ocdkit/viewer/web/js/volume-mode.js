@@ -269,12 +269,13 @@
 
     // overlay the volumetric mask for the slice on screen onto the 2D view:
     // ncolor groups (display) + identity labels (instance), both for this slice
-    function _bufToU32(resp, buf) {
-      const dt = resp.headers.get("X-Mask-Dtype") || "uint8";
-      const raw = dt === "uint16" ? new Uint16Array(buf)
-                : dt === "uint32" ? new Uint32Array(buf)
-                : new Uint8Array(buf);
-      const u = new Uint32Array(raw.length); u.set(raw); return u;
+    // { labels } of a slice, null for one without any, or null if the server has no answer
+    async function fetchMaskSlice(z, axis, kind) {
+      const r = await fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
+                            "?z=" + z + "&axis=" + axis + "&kind=" + kind + "&skip_empty=1&t=" + Date.now());
+      if (!r.ok) return null;
+      const buf = await r.arrayBuffer();
+      return { labels: r.headers.get("X-Mask-Empty") === "1" ? null : labelArray(r.headers.get("X-Mask-Dtype"), buf) };
     }
     let maskSeq = 0;
     async function updateMaskSlice() {
@@ -285,10 +286,9 @@
         if (hasMask) {
           if (labelGroups.length <= 1) await fetchNColorMap();   // palette ready → no first-render flash
           kind = maskKind();
-          const r = await fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
-                                "?z=" + z + "&axis=" + axis + "&kind=" + kind + "&t=" + Date.now());
-          if (!r.ok) return;
-          labels = _bufToU32(r, await r.arrayBuffer());      // groups or labels
+          const mask = await fetchMaskSlice(z, axis, kind);
+          if (!mask) return;
+          labels = mask.labels;                              // groups or labels
         }
         await window.__viewerStrokeEnd();
         if (kind !== maskKind()) return;                     // the mode changed mid-fetch (its reload follows)
@@ -333,12 +333,18 @@
     // state can carry the old axis's pan and zoom: re-home (fit and center) once
     // the new image is in.
     let rehomeOnReady = false;
+    // The image that the page opens with, or gets for another axis, would cover a slice
+    // that is shown before it.
+    let imageReady, imageIsReady;
+    function awaitImage() { imageReady = new Promise((res) => { imageIsReady = res; }); }
+    awaitImage();
+    if (window.__viewerImageReady) imageIsReady();
     window.__onViewerImageReady = function () {
+      imageIsReady();
       if (rehomeOnReady) {
         rehomeOnReady = false;
         if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
         shownSlice = firstSlice(curAxis);
-        if (slice !== shownSlice) showSlice(slice);     // another one was chosen while this one loaded
       }
       if (!_restoring && hasMask) updateMaskSlice();
     };
@@ -347,48 +353,101 @@
     // maskValues holds group IDs, so we must NOT post it back as labels.
     async function persistIfEdited() { window.__viewerMaskEdited = false; }
 
+    // Slices at full (16-bit) precision, kept for a while and read ahead in the
+    // direction of travel. A slice's intensities never change within a session.
+    const SLICE_CACHE_BYTES = 256e6, READ_AHEAD = 3;
+    const sliceCache = new Map();                       // "axis:z" -> promise of the values or null, oldest first
+    const sliceUrl = (z, axis) => "/api/volume_slice/" + encodeURIComponent(cfg.sessionId) +
+                                  "?z=" + z + "&axis=" + axis;
+    function rawSlice(z, axis) {
+      if (!window.__viewerFetchRawU16) return Promise.resolve(null);
+      const key = axis + ":" + z;
+      let p = sliceCache.get(key);
+      if (p) sliceCache.delete(key);                    // re-inserted below as the newest
+      else {
+        p = window.__viewerFetchRawU16(sliceUrl(z, axis));
+        p.then((raw) => { if (!raw && sliceCache.get(key) === p) sliceCache.delete(key); });   // failed: try again next time
+      }
+      sliceCache.set(key, p);
+      const dim = sliceDims(axis);
+      const keep = Math.max(2 * READ_AHEAD + 2, Math.floor(SLICE_CACHE_BYTES / (2 * dim.width * dim.height)));
+      while (sliceCache.size > keep) sliceCache.delete(sliceCache.keys().next().value);
+      return p;
+    }
+
     // scrub within the current axis (dimensions unchanged → cheap image swap).
-    // Preload the slice IMAGE and the MASK in parallel, then apply both in one
-    // synchronous block so the frame never shows a new image over the old mask.
-    let _scrubSeq = 0;
-    async function showSlice(z) {
-      await persistIfEdited();
+    // One slice loads at a time, every loaded slice is shown, and the next one is
+    // whichever was asked for last, so a fast drag skips slices but keeps moving.
+    // (Discarding a slice because a newer one had been asked for meant that nothing
+    // was drawn until the drag stopped.) Resolves once the last one asked for is shown.
+    let wanted = null, pump = null, axisSeq = 0, saveTimer = 0;
+    function saveVolStateNow() {
+      clearTimeout(saveTimer);
+      saveTimer = 0;
+      saveVolState();
+    }
+    window.addEventListener("pagehide", () => { if (saveTimer) saveVolStateNow(); });
+    function showSlice(z) {
       z = Math.max(0, Math.min(depthOf(curAxis) - 1, z | 0));
       slice = z;
       slider.value = String(z);
       paintLabel();
-      saveVolState();
-      const seq = ++_scrubSeq, known = maskSeq;         // ignore stale fetches if scrubbed again
-      const url = "/api/volume_slice/" + encodeURIComponent(cfg.sessionId) +
-                  "?z=" + z + "&axis=" + curAxis + "&t=" + Date.now();
-      const img = new Image();
-      const imgReady = new Promise((res) => { img.onload = res; img.onerror = res; img.src = url; });
-      // the slice at full (16-bit) precision, for the histogram and the 2D display
-      const rawReady = window.__viewerFetchRawU16 ? window.__viewerFetchRawU16(url) : Promise.resolve(null);
+      if (!saveTimer) saveTimer = setTimeout(saveVolStateNow, 250);
+      wanted = z;
+      if (!pump) pump = pumpSlices().finally(() => { pump = null; });
+      return pump;
+    }
+    async function pumpSlices() {
+      await persistIfEdited();
+      while (wanted !== null) {
+        const z = wanted, axis = curAxis, seq = axisSeq, before = shownSlice;
+        wanted = null;
+        try { await loadSlice(z, axis, seq); } catch (e) { console.warn("[viewer] slice", z, "failed:", e); }
+        // let the browser paint this slice and handle input before the next one
+        if (!document.hidden) await new Promise((res) => { requestAnimationFrame(res); setTimeout(res, 50); });
+        if (wanted === null && seq === axisSeq) {       // caught up: read ahead
+          const dir = z < before ? -1 : 1;
+          for (let k = 1; k <= READ_AHEAD; k++) {
+            const n = z + dir * k;
+            if (n >= 0 && n < depthOf(axis)) rawSlice(n, axis);
+          }
+        }
+      }
+    }
+    // Load the slice and its mask in parallel, then apply both in one synchronous
+    // block so the frame never shows a new image over the old mask.
+    async function loadSlice(z, axis, seq) {
+      const kind = maskKind(), known = maskSeq, withMask = hasMask;
+      const rawReady = rawSlice(z, axis);
       let maskReady = Promise.resolve(null);
-      const kind = maskKind();
-      if (hasMask) {
+      if (withMask) {
         if (labelGroups.length <= 1) await fetchNColorMap();
-        maskReady = fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
-                          "?z=" + z + "&axis=" + curAxis + "&kind=" + kind + "&t=" + Date.now())
-          .then(async (r) => (r.ok ? { r, buf: await r.arrayBuffer() } : null)).catch(() => null);
+        maskReady = fetchMaskSlice(z, axis, kind).catch(() => null);
       }
-      const [, mask, raw] = await Promise.all([imgReady, maskReady, rawReady]);
+      const [raw, mask] = await Promise.all([rawReady, maskReady, imageReady]);
       await window.__viewerStrokeEnd();
-      if (seq !== _scrubSeq) return;                    // a newer scrub superseded us
-      if (!img.naturalWidth) {                          // failed to load: don't draw a broken image;
-        if (window.__viewerCheckSession) window.__viewerCheckSession(url);   // lost session -> reload banner
-        return;
+      if (seq !== axisSeq) return;                      // the slicing plane changed meanwhile
+      const fits = () => withMask && kind === maskKind();
+      if (!window.__viewerSetSliceRaw(raw, fits())) {
+        // no 16-bit values: the 8-bit PNG
+        const url = sliceUrl(z, axis) + "&t=" + Date.now();
+        const img = new Image();
+        await new Promise((res) => { img.onload = res; img.onerror = res; img.src = url; });
+        await window.__viewerStrokeEnd();
+        if (seq !== axisSeq) return;
+        if (!img.naturalWidth) {                        // failed to load: don't draw a broken image;
+          if (window.__viewerCheckSession) window.__viewerCheckSession(url);   // lost session -> reload banner
+          return;
+        }
+        window.__viewerSetSliceImageEl(img, raw);
       }
-      if (typeof window.__viewerSetSliceImageEl === "function") window.__viewerSetSliceImageEl(img, raw);
-      else if (typeof window.__viewerSetSliceImage === "function") window.__viewerSetSliceImage(url);
       shownSlice = z;
-      if (hasMask) {
-        const fits = kind === maskKind();
-        if (fits && mask) { applyNColorPalette(); window.__viewerSetMaskSlice(_bufToU32(mask.r, mask.buf)); }
-        else if (fits) window.__viewerSetMaskSlice(null);
-        if (!fits || known !== maskSeq) updateMaskSlice();   // the mode or the labels changed mid-scrub: refetch
+      if (fits()) {
+        if (mask && mask.labels) applyNColorPalette();
+        window.__viewerSetMaskSlice(mask && mask.labels);
       }
+      // the mode or the labels changed mid-scrub: fetch them again
+      if (hasMask && (!fits() || known !== maskSeq)) updateMaskSlice();
     }
     slider.addEventListener("input", () => showSlice(parseInt(slider.value, 10)));
     if (sliceInput) {
@@ -706,8 +765,9 @@
       a = a | 0;
       if (a === curAxis) return;
       await persistIfEdited();
+      wanted = null;
       curAxis = a;
-      _scrubSeq += 1;                                   // a slice of the old axis that still loads is dropped
+      axisSeq += 1;                                     // a slice of the old axis that still loads is dropped
       const dep = depthOf(a);
       slice = shownSlice = firstSlice(a);
       slider.max = String(Math.max(0, dep - 1));
@@ -721,6 +781,7 @@
                   "?z=" + slice + "&axis=" + a + "&t=" + Date.now();
       if (typeof window.__viewer_reinitialize === "function") {
         rehomeOnReady = true;
+        awaitImage();
         window.__viewer_reinitialize({
           width: dim.width, height: dim.height, imageUrl: url,
           imageName: (cfg.imageName || "volume") + " [" + AXES[a] + "]",

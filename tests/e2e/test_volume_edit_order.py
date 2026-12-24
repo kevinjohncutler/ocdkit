@@ -294,14 +294,15 @@ def test_a_late_slice_does_not_move_the_strokes_on_another_axis(page, viewer_ser
 
 def _late_slice(monkeypatch, *late):
     """The image of the slice ``(z, axis)`` takes a while."""
-    encode = SESSION_MANAGER.encode_slice_png
+    def slow(encode):
+        def encode_late(state, z, axis=0):
+            if (z, axis) == late:
+                time.sleep(0.8)
+            return encode(state, z, axis)
+        return encode_late
 
-    def slow(state, z, axis=0):
-        if (z, axis) == late:
-            time.sleep(0.8)
-        return encode(state, z, axis)
-
-    monkeypatch.setattr(SESSION_MANAGER, "encode_slice_png", slow)
+    for name in ("encode_slice_png", "encode_slice_raw"):
+        monkeypatch.setattr(SESSION_MANAGER, name, slow(getattr(SESSION_MANAGER, name)))
 
 
 def test_a_stroke_while_the_page_goes_back_to_its_slice(page, viewer_server, tmp_path, monkeypatch):
@@ -321,18 +322,36 @@ def test_a_stroke_while_the_page_goes_back_to_its_slice(page, viewer_server, tmp
 
 def test_the_slice_chosen_while_another_axis_loads_is_shown(page, viewer_server, tmp_path, monkeypatch):
     _late_slice(monkeypatch, 20, 1)                            # the first slice of that axis
-    _open(page, viewer_server, _segmentable(tmp_path))
+    state = _open(page, viewer_server, _segmentable(tmp_path))
     page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
     page.evaluate("window.__volumeMode.showSlice(6)")
     page.wait_for_timeout(1500)
-    pixels = """() => Array.from(offscreen.getContext('2d').getImageData(0, 0, imgWidth, imgHeight).data)"""
+    pixels = "() => Array.from(sourceU16)"
     shown = page.evaluate(pixels)
+    assert shown == state.source_u16[:, 6].ravel().tolist()
     page.evaluate("window.__volumeMode.showSlice(6)")
     page.wait_for_timeout(300)
     assert shown == page.evaluate(pixels)
     page.evaluate("window.__volumeMode.showSlice(20)")
     page.wait_for_timeout(1500)
     assert shown != page.evaluate(pixels)
+
+
+def test_the_image_that_the_page_opens_with_does_not_cover_a_slice(page, viewer_server, tmp_path):
+    """It comes late, and the slice that the page had shown before does not get ahead of it."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
+    page.evaluate("window.__volumeMode.showSlice(1)")
+    page.wait_for_timeout(300)
+    page.add_init_script("""Object.defineProperty(HTMLImageElement.prototype, 'onload', { set(act) {
+        this.addEventListener('load', (e) => setTimeout(() => act.call(this, e), this.src.startsWith('data:') ? 800 : 0));
+    } })""")
+    page.reload(wait_until="commit")
+    page.wait_for_function("() => window.__volumeMode")
+    page.wait_for_timeout(2000)
+    assert page.evaluate("Array.from(sourceU16)") == state.source_u16[1].ravel().tolist()
+    page.evaluate(STROKE)
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    assert [z for z in range(6) if state.current_mask_volume[z].any()] == [1]
 
 
 def test_another_stack_does_not_wait_for_a_segmentation(page, viewer_server, tmp_path):

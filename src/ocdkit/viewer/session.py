@@ -44,6 +44,7 @@ from .sample_image import (
     _ensure_spatial_last,
     get_instance_color_table,
     get_preload_image_path,
+    in_threads,
     load_image_uint8,
     normalize,
     value_range,
@@ -75,6 +76,44 @@ _TIFF_EXTS = (".tif", ".tiff")
 _LABEL_TIFF = {"compression": "zlib", "photometric": "minisblack"}
 # Errors that say that the folder of an image is read-only or gone
 _NO_FOLDER = (errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOENT)
+
+
+def _read_array(path: Path) -> np.ndarray:
+    """An image, volume, or mask file as an array in the byte order of this computer.
+
+    TIFFs go through opencodecs, which decodes them several times faster. It is used
+    only when it returns the shape and type that tifffile reports for the only series.
+    Other layouts and formats go through imageio."""
+    arr = None
+    if Path(path).suffix.lower() in _TIFF_EXTS:
+        import tifffile
+        try:
+            import opencodecs
+            with tifffile.TiffFile(path) as file:
+                series = file.series
+                expected = (series[0].shape, series[0].dtype.newbyteorder("=")) if len(series) == 1 else None
+            if expected:
+                found = np.asarray(opencodecs.read(str(path)))
+                if (found.shape, found.dtype.newbyteorder("=")) == expected:
+                    arr = found
+        except Exception as exc:                  # an unusual file, or a damaged one: imageio decides
+            logger.debug("opencodecs could not read %s: %s", path, exc)
+    if arr is None:
+        arr = np.asarray(imageio.imread(path))
+    return arr.astype(arr.dtype.newbyteorder("="), copy=False)
+
+
+def _encode_png(array: np.ndarray) -> bytes:
+    """*array* as a PNG (by opencodecs, or imageio for what that does not take)."""
+    array = np.ascontiguousarray(array)
+    try:
+        import opencodecs
+        return bytes(opencodecs.write(None, array, format="png", level=1))
+    except Exception as exc:
+        logger.debug("opencodecs could not write a PNG: %s", exc)
+    buffer = io.BytesIO()
+    imageio.imwrite(buffer, array, format="png", compress_level=1)
+    return buffer.getvalue()
 
 
 class _NotReplaced(FileExistsError):
@@ -111,7 +150,7 @@ class _Seen(NamedTuple):
         """Whether *path* still holds these labels. They decide if the stamp is another one:
         a network drive can change it when nobody has written the file."""
         return path == self.path and (self.stamp_of(path) == self.stamp
-                                      or self.checksum_of(imageio.imread(path)) == self.checksum)
+                                      or self.checksum_of(_read_array(path)) == self.checksum)
 
     @property
     def version(self) -> str:
@@ -684,7 +723,7 @@ class SessionManager:
         and ``(3, Y, X)`` channels-first stay 2-D images. A single channel is no
         axis at all: ``(Y, X, 1)`` is a grayscale image and ``(Z, Y, X, 1)`` a volume.
         """
-        arr = np.asarray(imageio.imread(path))
+        arr = _read_array(path)
         while arr.ndim > 2 and 1 in (arr.shape[0], arr.shape[-1]):
             arr = arr[0] if arr.shape[0] == 1 else arr[..., 0]
         ends = value_range(arr)          # of the whole stack
@@ -717,7 +756,7 @@ class SessionManager:
             if state.current_volume is None:
                 raise ValueError("masks require a loaded volume")
             stamp = _Seen.stamp_of(path)      # before it is read, so that any later change counts
-            arr = np.asarray(imageio.imread(path))
+            arr = _read_array(path)
             if not _same_shape(arr.shape, state.current_volume.shape):
                 raise ValueError(
                     f"mask shape {tuple(arr.shape)} does not match "
@@ -879,7 +918,7 @@ class SessionManager:
             return None
         path = self._newest_mask_path(source, image, shape)
         try:
-            return _file_labels(np.asarray(imageio.imread(path)).reshape(shape))
+            return _file_labels(_read_array(path).reshape(shape))
         except Exception:
             return None
 
@@ -904,7 +943,7 @@ class SessionManager:
                 return known
             if not (read or old_checksum):
                 return ".".join(stamp)
-            checksum = str(_Seen.checksum_of(imageio.imread(path)))
+            checksum = str(_Seen.checksum_of(_read_array(path)))
         except FileNotFoundError:
             return ""
         except Exception:                 # nobody knows what it holds
@@ -1870,7 +1909,7 @@ class SessionManager:
         src = state.source_u16
         if src is None or src.ndim != 3:                  # no full-precision copy: the 8-bit one, spread out
             src = np.asarray(state.current_volume, np.uint16) * 257
-        return np.bincount(src.ravel(), minlength=65536)[:65536].astype(np.uint32)
+        return sum(in_threads(lambda z: np.bincount(src[z].ravel(), minlength=65536), len(src))).astype(np.uint32)
 
     def _raw_u16(self, arr: np.ndarray) -> tuple[bytes, dict[str, str]]:
         H, W = arr.shape
@@ -1971,15 +2010,11 @@ class SessionManager:
         return "data:image/png;base64," + base64.b64encode(raw_bytes).decode("ascii")
 
     def _encode_image_bytes(self, array: np.ndarray, *, is_rgb: bool) -> bytes:
-        buffer = io.BytesIO()
         if is_rgb and array.ndim == 3 and array.shape[-1] == 2:
-            rgb = np.empty((*array.shape[:-1], 3), dtype=array.dtype)
+            rgb = np.zeros((*array.shape[:-1], 3), dtype=array.dtype)
             rgb[..., :2] = array
-            rgb[..., 2] = 0
-            imageio.imwrite(buffer, rgb, format="png", compress_level=1)
-        else:
-            imageio.imwrite(buffer, array, format="png", compress_level=1)
-        return buffer.getvalue()
+            array = rgb
+        return _encode_png(array)
 
     def navigate(self, state: SessionState, delta: int) -> Optional[Path]:
         if not state.files or state.current_path is None:

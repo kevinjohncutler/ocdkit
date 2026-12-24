@@ -1045,7 +1045,8 @@ function uploadMaskRegion(rect) {
     const baseIndex = (rect.y + row) * imgWidth + rect.x;
     for (let col = 0; col < rect.width; col += 1) {
       const idx = baseIndex + col;
-      const value = getDisplayValueForIndex(idx);
+      const label = maskValues[idx];
+      const value = label <= 0xffff ? label : getDisplayValueForIndex(idx);
       buffer[offset] = value & 0xff;
       buffer[offset + 1] = (value >> 8) & 0xff;
       offset += 2;
@@ -1386,6 +1387,7 @@ const texCoords = new Float32Array([
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, imageSource);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
   } else if (offscreen) {
+    baseImageDirty = Boolean(originalImageData);   // the canvas can be behind (flushBaseImage)
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, offscreen);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
@@ -1606,14 +1608,14 @@ function resizeWebglPipelineForNewImage(newWidth, newHeight) {
   return true;
 }
 
-function uploadBaseTextureFromCanvas() {
+function uploadBaseTexture(source) {
   if (!isWebglPipelineActive() || !webglPipeline || !webglPipeline.baseTexture) {
     return;
   }
   const { gl: pipelineGl, baseTexture } = webglPipeline;
   pipelineGl.bindTexture(pipelineGl.TEXTURE_2D, baseTexture);
   pipelineGl.pixelStorei(pipelineGl.UNPACK_FLIP_Y_WEBGL, true);
-  pipelineGl.texSubImage2D(pipelineGl.TEXTURE_2D, 0, 0, 0, pipelineGl.RGBA, pipelineGl.UNSIGNED_BYTE, offscreen);
+  pipelineGl.texSubImage2D(pipelineGl.TEXTURE_2D, 0, 0, 0, pipelineGl.RGBA, pipelineGl.UNSIGNED_BYTE, source);
   pipelineGl.pixelStorei(pipelineGl.UNPACK_FLIP_Y_WEBGL, false);
   pipelineGl.bindTexture(pipelineGl.TEXTURE_2D, null);
 }
@@ -1784,6 +1786,7 @@ function drawWebglFrame() {
   // the colormap LUT, if it was chosen before the pipeline existed (a page that
   // opened in 3D): built here, before any texture is bound for this frame
   if (imageCmapLutDirty && imageColormap !== 'gray' && imageColormap !== 'gray-clip') updateImageCmapTexture();
+  if (!(window.OcdHdr && OcdHdr.isActive())) flushBaseImage();
   const {
     gl: pipelineGl,
     program,
@@ -1809,7 +1812,10 @@ function drawWebglFrame() {
   // image→clip matrix) and the WebGL image is suppressed so the overlay shows
   // through; the WebGL canvas still draws labels/masks/overlays on top.
   const hdrActive = !!(window.OcdHdr && OcdHdr.isActive());
-  if (hdrActive) OcdHdr.draw(matrix);
+  if (hdrActive) {
+    if (hdrImageDirty) hdrSetImage();
+    OcdHdr.draw(matrix);
+  }
   pipelineGl.uniform1f(uniforms.maskOpacity, Math.max(0, Math.min(1, maskOpacity)));
   pipelineGl.uniform1f(uniforms.maskVisible, maskVisible ? 1 : 0);
   pipelineGl.uniform1f(uniforms.imageVisible, (imageVisible && !hdrActive) ? 1 : 0);
@@ -1900,7 +1906,7 @@ function drawAffinityGraphShared(matrix) {
     return;
   }
   const glCanvas = getOverlayCanvasElement();
-  const showLines = showAffinityGraph && maskVisible && affinityGraphInfo && affinityGraphInfo.values;
+  const showLines = affinityLinesWanted() && maskVisible && affinityGraphInfo && affinityGraphInfo.values;
   const showPoints = false;
   if (!showLines && !showPoints) {
     clearWebglOverlaySurface();
@@ -2710,10 +2716,14 @@ function setSourceRaw(raw) {
   }
 }
 // The HDR layer takes the full-precision values when there are any.
+let hdrImageDirty = false;               // the layer is off and still holds an older slice
+let hdrValues = null;                    // reused across slices (the layer copies it)
 function hdrSetImage() {
+  hdrImageDirty = false;
   if (!window.OcdHdr) return;
   if (sourceU16) {
-    const f = new Float32Array(sourceU16.length);
+    if (!hdrValues || hdrValues.length !== sourceU16.length) hdrValues = new Float32Array(sourceU16.length);
+    const f = hdrValues;
     for (let i = 0; i < f.length; i += 1) f[i] = sourceU16[i] / 65535;
     OcdHdr.setImage(f, imgWidth, imgHeight);
   } else {
@@ -6052,6 +6062,7 @@ function ensureWebglGeometry(width, height) {
     return;
   }
   const info = affinityGraphInfo;
+  if (info && !info.segments && affinityLinesWanted()) buildAffinityGraphSegments();
   const segments = info && info.segments ? info.segments : null;
   if (!segments) {
     // Clear buffers
@@ -6066,7 +6077,7 @@ function ensureWebglGeometry(width, height) {
     webglOverlay.vertexCount = 0;
     webglOverlay.width = width | 0;
     webglOverlay.height = height | 0;
-    webglOverlay.needsGeometryRebuild = false;
+    webglOverlay.needsGeometryRebuild = Boolean(info && info.values && !affinityLinesWanted());   // (built when shown)
     return;
   }
   // Build slot-based geometry and establish slot mapping per segment for live updates
@@ -6241,7 +6252,7 @@ function drawAffinityGraphWebgl() {
   if (!ensureWebglOverlayReady() || !webglOverlay || !webglOverlay.enabled) {
     return false;
   }
-  const showLines = showAffinityGraph && maskVisible && affinityGraphInfo && affinityGraphInfo.values;
+  const showLines = affinityLinesWanted() && maskVisible && affinityGraphInfo && affinityGraphInfo.values;
   const showPoints = false;
   if (webglOverlay.shared) {
     const matrix = computeWebglMatrix(webglOverlay.matrixCache, canvas.width, canvas.height);
@@ -6545,6 +6556,7 @@ function applyAffinityGraphPayload(payload) {
   affinityGraphSource = 'remote';
 }
 
+let localAffinityValues = null;          // reused from slice to slice
 function rebuildLocalAffinityGraph() {
   resetAffinityUpdateQueue();
   modelAffinityGraph = null;
@@ -6567,35 +6579,47 @@ function rebuildLocalAffinityGraph() {
     affinityGraphSource = 'local';
     return;
   }
-  const values = new Uint8Array(stepCount * planeStride);
-  // Always compute affinity based on raw instance labels (mode-invariant)
-  for (let index = 0; index < planeStride; index += 1) {
-    const rawLabel = (sourceMask[index] | 0);
-    if (rawLabel <= 0) {
-      continue;
-    }
-    const x = index % width;
-    const y = (index / width) | 0;
-    for (let s = 0; s < stepCount; s += 1) {
-      const [dyRaw, dxRaw] = affinitySteps[s];
-      const dx = dxRaw | 0;
-      const dy = dyRaw | 0;
-      const nx = x + dx;
-      const ny = y + dy;
-      const planeOffset = s * planeStride + index;
-      let value = 0;
-      if (nx >= 0 && nx < width && ny >= 0 && ny < height) {
-        const neighborIndex = ny * width + nx;
-        const neighborRaw = (sourceMask[neighborIndex] | 0);
-        if (neighborRaw > 0 && neighborRaw === rawLabel) {
-          value = 1;
+  // Always compute affinity based on raw instance labels (mode-invariant): a step
+  // connects two pixels of the same label. The outline follows from the same
+  // comparisons (as in updateOutlineForIndex), so both come from one pass.
+  if (!localAffinityValues || localAffinityValues.length !== stepCount * planeStride) {
+    localAffinityValues = new Uint8Array(stepCount * planeStride);
+  } else {
+    localAffinityValues.fill(0);
+  }
+  const values = localAffinityValues;
+  const outline = outlineState;
+  outline.fill(0);
+  const dxs = Int32Array.from(affinitySteps, (p) => p[1] | 0);
+  const dys = Int32Array.from(affinitySteps, (p) => p[0] | 0);
+  const shift = Int32Array.from(affinitySteps, (p) => (p[0] | 0) * width + (p[1] | 0));
+  const margin = Math.max(...Array.from(dxs, Math.abs), ...Array.from(dys, Math.abs));
+  for (let y = 0, index = 0; y < height; y += 1) {
+    const innerRow = y >= margin && y < height - margin;
+    for (let x = 0; x < width; x += 1, index += 1) {
+      const label = sourceMask[index] | 0;
+      if (label <= 0) continue;
+      let connected = 0;
+      if (innerRow && x >= margin && x < width - margin) {
+        for (let s = 0; s < stepCount; s += 1) {
+          if ((sourceMask[index + shift[s]] | 0) === label) {
+            values[s * planeStride + index] = 1;
+            connected += 1;
+          }
         }
-        const oppIdx = affinityOppositeSteps[s];
-        if (value && oppIdx >= 0) {
-          values[oppIdx * planeStride + neighborIndex] = 1;
+      } else {
+        for (let s = 0; s < stepCount; s += 1) {
+          const nx = x + dxs[s];
+          const ny = y + dys[s];
+          if (nx < 0 || nx >= width || ny < 0 || ny >= height) {
+            connected += 1;                // off the image: the cell is taken to go on
+          } else if ((sourceMask[index + shift[s]] | 0) === label) {
+            values[s * planeStride + index] = 1;
+            connected += 1;
+          }
         }
       }
-      values[planeOffset] = value;
+      if (connected > 0 && connected < stepCount) outline[index] = 1;
     }
   }
   affinityGraphInfo = {
@@ -6605,8 +6629,12 @@ function rebuildLocalAffinityGraph() {
     stepCount,
     segments: null,
   };
-  buildAffinityGraphSegments();
-  rebuildOutlineFromAffinity();
+  refreshAffinityGraphSegments();
+  if (isWebglPipelineActive()) {
+    markOutlineTextureFullDirty();
+  } else {
+    redrawMaskCanvas();
+  }
   if (typeof window !== 'undefined' && window.__VIEWER_DEBUG__) {
     window.__VIEWER_DEBUG__.lastLocalAffinityBuild = {
       stepCount: affinitySteps.length | 0,
@@ -6620,6 +6648,32 @@ function rebuildLocalAffinityGraph() {
   affinityGraphNeedsLocalRebuild = false;
   affinityGraphSource = 'local';
   markAffinityGeometryDirty();
+}
+
+// The line sets hold every connected pixel pair, which is slow to build for a large
+// frame, so they are built only when the graph is shown and can be seen (it fades
+// out as the view zooms out; below this opacity it changes no pixel by more than a
+// few levels of 255), and while stepping through a stack only once it stops.
+const MIN_AFFINITY_ALPHA = 0.01;
+let affinityLinesTimer = 0;
+function affinityLinesWanted() {
+  return !affinityLinesTimer && computeAffinityAlpha() >= MIN_AFFINITY_ALPHA;
+}
+function holdAffinityLines() {
+  clearTimeout(affinityLinesTimer);
+  affinityLinesTimer = setTimeout(() => {
+    affinityLinesTimer = 0;
+    if (showAffinityGraph && maskHasNonZero) draw();
+  }, 250);
+}
+function refreshAffinityGraphSegments() {
+  if (affinityLinesWanted()) {
+    buildAffinityGraphSegments();
+    return;
+  }
+  if (affinityGraphInfo) affinityGraphInfo.segments = null;
+  affinityGeometryDirty = true;
+  if (webglOverlay && webglOverlay.enabled) webglOverlay.needsGeometryRebuild = true;
 }
 
 function buildAffinityGraphSegments() {
@@ -6817,7 +6871,7 @@ function updateAffinityGraphForIndices(indices) {
   if (!sourceMask || sourceMask.length === 0) {
     return;
   }
-  if (showAffinityGraph && !info.segments) {
+  if (affinityLinesWanted() && !info.segments) {
     buildAffinityGraphSegments();
     if (!info.segments) {
       return;
@@ -6886,7 +6940,8 @@ function updateAffinityGraphForIndices(indices) {
     return;
   }
   const { values } = info;
-  const segments = showAffinityGraph ? info.segments : null;
+  const segments = affinityLinesWanted() ? info.segments : null;
+  if (!affinityLinesWanted() && info.segments) refreshAffinityGraphSegments();   // out of date from here on
   let outlineChanged = false;
   for (let listIdx = 0; listIdx < touchedCount; listIdx += 1) {
     const index = touchedList[listIdx];
@@ -7989,34 +8044,60 @@ function resetNColorAssignments() {
 
 // Legacy N-color mapping helpers removed under single-buffer model
 
+// The native image is computed only when it is about to be shown: while the image
+// layer (OcdHdr) paints the image, a new slice or window costs nothing here.
+// Drawing a frame brings it up to date (flushBaseImage).
+let baseImageDirty = false;
+let baseImageData = null;                // reused across slices of the same size
 function applyImageAdjustments() {
   if (!originalImageData) {
     return;
   }
-  const source = originalImageData.data;
-  const img = offCtx.createImageData(imgWidth, imgHeight);
-  const target = img.data;
+  baseImageDirty = true;
+  draw();
+  renderHistogram();
+}
+
+// The window, invert and gamma as a table over n levels, so a pixel costs one
+// lookup instead of a pow().
+function displayLut(n) {
   const low = windowLow / 255;
   const high = windowHigh / 255;
   const range = Math.max(high - low, 1 / 65535);
-  const src16 = (sourceU16 && sourceU16.length * 4 === source.length) ? sourceU16 : null;
-  for (let i = 0; i < source.length; i += 4) {
-    let value = src16 ? src16[i >> 2] / 65535 : source[i] / 255;
-    value = Math.min(Math.max((value - low) / range, 0), 1);
+  const lut = new Uint8Array(n);
+  for (let i = 0; i < n; i += 1) {
+    let value = Math.min(Math.max((i / (n - 1) - low) / range, 0), 1);
     if (imageInverted) value = 1 - value;
-    value = Math.pow(value, currentGamma);
-    const v = Math.round(value * 255);
+    lut[i] = Math.round(Math.pow(value, currentGamma) * 255);
+  }
+  return lut;
+}
+
+function flushBaseImage() {
+  if (!baseImageDirty || !originalImageData) return;
+  baseImageDirty = false;
+  const source = originalImageData.data;
+  if (!baseImageData || baseImageData.width !== imgWidth || baseImageData.height !== imgHeight) {
+    baseImageData = offCtx.createImageData(imgWidth, imgHeight);
+  }
+  const target = baseImageData.data;
+  const src16 = (sourceU16 && sourceU16.length * 4 === source.length) ? sourceU16 : null;
+  const lut = displayLut(src16 ? 65536 : 256);
+  for (let i = 0; i < source.length; i += 4) {
+    const v = lut[src16 ? src16[i >> 2] : source[i]];
     target[i] = v;
     target[i + 1] = v;
     target[i + 2] = v;
     target[i + 3] = source[i + 3];
   }
-  offCtx.putImageData(img, 0, 0);
-  if (isWebglPipelineActive()) {
-    uploadBaseTextureFromCanvas();
+  if (src16 && isWebglPipelineActive()) {
+    uploadBaseTexture(baseImageData);      // (opaque: the same pixels as by way of the canvas)
+    return;
   }
-  draw();
-  renderHistogram();
+  offCtx.putImageData(baseImageData, 0, 0);
+  if (isWebglPipelineActive()) {
+    uploadBaseTexture(offscreen);
+  }
 }
 
 // Swap only the displayed intensity image (same dimensions) without touching
@@ -8033,7 +8114,21 @@ window.__viewerSetSliceImageEl = function (img, raw) {
   hdrSetImage();
   applyImageAdjustments();   // re-applies current window/gamma → base texture + draw
 };
-window.__viewerFetchRawU16 = fetchRawU16;       // volume-mode fetches each slice's 16-bit values with its PNG
+// The same from the slice's 16-bit values alone, with no PNG to encode and decode.
+// Returns false if they do not fit the image on screen (the caller then loads the PNG).
+// With `more`, the caller sets the slice's mask right after, and that draws both.
+window.__viewerSetSliceRaw = function (raw, more) {
+  const n = imgWidth * imgHeight;
+  if (!raw || !raw.u16 || raw.u16.length !== n) return false;
+  if (!originalImageData || originalImageData.data.length !== 4 * n) return false;   // first image still loading
+  setSourceRaw(raw);
+  if (window.OcdHdr && OcdHdr.isActive()) hdrSetImage(); else hdrImageDirty = true;
+  baseImageDirty = true;
+  if (!more) draw();
+  renderHistogram();
+  return true;
+};
+window.__viewerFetchRawU16 = fetchRawU16;       // volume-mode fetches each slice's 16-bit values
 window.__viewerSetSliceImage = function (url) {
   const img = new Image();
   const raw = fetchRawU16(url);
@@ -8051,15 +8146,26 @@ window.__viewerSetSliceImage = function (url) {
 // affinity/outline (group boundaries == cell boundaries) is reliable. In
 // shuffled / sequential mode they are the cell labels. volume-mode.js fetches
 // the kind that matches `nColorActive`; this never changes the mode.
+function anyNonZero(values) {
+  for (let i = 0; i < values.length; i += 1) if (values[i] !== 0) return true;
+  return false;
+}
 window.__viewerSetMaskSlice = function (groups) {
   let nz = false;
+  // an empty slice after an empty slice: nothing to rebuild
+  if (window.__viewerMaskApplied === false && !maskHasNonZero
+      && (!groups || !anyNonZero(groups)) && !anyNonZero(maskValues)) {
+    draw();
+    return;
+  }
   if (groups && groups.length === maskValues.length) {
     maskValues.set(groups);                       // ncolor group IDs (display)
-    for (let i = 0; i < groups.length; i += 1) { if (groups[i]) { nz = true; break; } }
+    nz = anyNonZero(groups);
   } else {
     maskValues.fill(0);
   }
   nColorInstanceMask = null;                      // the server holds the labels
+  holdAffinityLines();
   maskHasNonZero = nz;
   window.__viewerMaskApplied = nz;   // test/automation hook
   if (typeof updateMaxLabelFromMask === 'function') updateMaxLabelFromMask();
@@ -8095,6 +8201,8 @@ window.__viewerCurrentLabel = function () { return currentLabel | 0; };
 // the 3D shader, so 2D slices and the 3D volume use identical colors).
 window.__viewerSetNColorPalette = function (colors) {
   if (typeof setNColorPaletteColors === 'function' && Array.isArray(colors) && colors.length) {
+    const now = nColorPaletteColors || [];       // (called for every slice, mostly with the same colors)
+    if (now.length === colors.length && colors.every((c, i) => c.every((v, k) => v === now[i][k]))) return;
     setNColorPaletteColors(colors, { render: true, schedule: false });
   }
 };
@@ -10861,6 +10969,7 @@ function initialize() {
   });
   shownImage = opening;
   pendingSegmentationPayload = null;
+  window.__viewerImageReady = false;                // (volume-mode shows no other slice until it is)
   img.onload = async () => {
     if (!opening.isCurrent()) return;               // another image was opened meanwhile
     const _decodeT = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -10935,6 +11044,7 @@ function initialize() {
     (document.getElementById('app') || document.documentElement).style.opacity = '1';
     // notify volume-mode so it can (re)load the mask slice after a (re)init,
     // e.g. when switching the slicing axis changes the image dimensions
+    window.__viewerImageReady = true;
     if (typeof window.__onViewerImageReady === 'function') {
       try { window.__onViewerImageReady(); } catch (e) {}
     }
@@ -11012,6 +11122,7 @@ function reinitializeForNewImage(config) {
   maskValues = new Uint32Array(px);
   outlineState = new Uint8Array(px);
   maskHasNonZero = false;
+  window.__viewerMaskApplied = undefined;         // the next mask slice is always applied
 
   // 4. Resize WebGL pipeline (reuse shaders/programs, just resize textures)
   const webglResized = resizeWebglPipelineForNewImage(imgWidth, imgHeight);

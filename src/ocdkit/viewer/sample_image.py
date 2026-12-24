@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Optional
 
@@ -265,6 +266,12 @@ def _in_parts(array: ArrayLike):
         yield part, flat[part]
 
 
+def in_threads(work, count: int) -> list:
+    """``[work(0), ..., work(count - 1)]``, on a few threads: NumPy lets them run at once."""
+    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
+        return list(pool.map(work, range(count)))
+
+
 def value_range(array: ArrayLike) -> tuple[float, float]:
     """The smallest and the largest value of *array*, leaving out NaN and infinity."""
     ends = []
@@ -281,6 +288,21 @@ def normalize(array: ArrayLike, dtype, ends: Optional[tuple[float, float]] = Non
     all of *dtype*, uint8 or uint16. A constant one is all 0. NaN becomes 0, and
     infinity the end it lies beyond."""
     # uint8 is worked out in 32 bits and rounded down, uint16 in 64 bits and to the nearest
+    array = np.asarray(array)
+    if array.dtype.kind in "iu" and array.dtype.itemsize <= 2 and array.size > 2**16:
+        # every value there is, once, and then a table: the same, many times faster
+        flat, native = array.reshape(-1), array.dtype.newbyteorder("=")
+        code = np.dtype(f"u{native.itemsize}")          # (the bits of a negative value are an index too)
+        table = normalize(np.arange(2**(8 * native.itemsize), dtype=code).view(native), dtype,
+                          value_range(array) if ends is None else ends)
+        out, step = np.empty(flat.size, dtype), 2**17      # (an index takes 8 bytes)
+
+        def convert(k: int) -> None:
+            part = slice(k * step, (k + 1) * step)
+            np.take(table, flat[part].astype(native, copy=False).view(code), out=out[part], mode="clip")
+
+        in_threads(convert, -(-flat.size // step))
+        return out.reshape(array.shape)
     in_uint8 = np.dtype(dtype) == np.uint8
     lo, hi = (np.float32 if in_uint8 else np.float64)(value_range(array) if ends is None else ends)
     out = np.zeros(np.size(array), dtype)
