@@ -24,7 +24,7 @@ dependencies = [
     # required for correct gain-map encoding via encode_native.
     "opencodecs>=0.1.12",
     "matplotlib",
-    "fastremap",
+    "fastremap>=1.17.3",  # before that, unique(return_inverse=True, return_counts=True) can fail or miscount
     "edt",
     "torch>=1.12",
     "dask[array]",
