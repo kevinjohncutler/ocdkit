@@ -61,6 +61,10 @@ const registerDropdown = ViewerUI.registerDropdown;
 const refreshDropdown = ViewerUI.refreshDropdown;
 const LABEL_COLORMAPS = ViewerColormap.LABEL_COLORMAPS;
 const setPanelCollapsed = ViewerUI.setPanelCollapsed;
+// The label pane folds when the labels are hidden. A floating pane opens and folds only by its icon.
+function foldLabelPane(folded) {
+  if (document.documentElement.dataset.panes !== 'float') setPanelCollapsed(labelStylePanel, folded);
+}
 const decodeBase64ToUint8 = ViewerState.decodeBase64ToUint8;
 const normalizeAngle = ViewerUI.normalizeAngle;
 const suppressDoubleTapZoom = ViewerUI.suppressDoubleTapZoom;
@@ -334,8 +338,9 @@ function getViewportSize() {
   // Use the true viewport size to avoid layout effects from scrolling sidebar
   const baseWidth = Math.max(1, Math.floor(window.innerWidth || document.documentElement.clientWidth || 1));
   const h = Math.max(1, Math.floor(window.innerHeight || document.documentElement.clientHeight || 1));
-  const leftInset = getLeftPanelWidthPx();
-  const rightInset = getRightPanelWidthPx();
+  const floating = document.documentElement.dataset.panes === 'float';   // the panes lie over the image
+  const leftInset = floating ? 0 : getLeftPanelWidthPx();
+  const rightInset = floating ? 0 : getRightPanelWidthPx();
   const visibleWidth = Math.max(1, baseWidth - leftInset - rightInset);
   return {
     width: baseWidth,
@@ -2231,6 +2236,53 @@ function beginPinchGesture() {
   renderHoverPreview();
 }
 
+// One finger moves the image, unless the switch beside the brush lets it draw. A tap of a
+// finger always uses the fill tool and the color picker. Two fingers move and zoom, so a
+// stroke starts only once the finger has moved a little, or left.
+const FINGER_SLOP_PX = 8;
+const FINGER_PINCH_MS = 250;      // a second finger that comes this early was meant as a pinch
+let finger = null;                // { id, pointer, evt, world, since, moved, draws }
+const fingerDrawToggle = document.getElementById('fingerDrawToggle');
+function fingerDraws() {
+  const mode = getActiveToolMode();
+  return Boolean(fingerDrawToggle && fingerDrawToggle.checked) && (mode === 'draw' || mode === 'erase');
+}
+
+// Whether the move is still too short to tell a stroke from a tap or a pinch.
+function moveFinger(evt, pointer) {
+  if (!finger || finger.id !== evt.pointerId || finger.moved) return false;
+  if (Math.hypot(pointer.x - finger.pointer.x, pointer.y - finger.pointer.y) < FINGER_SLOP_PX) return finger.draws;
+  finger.moved = true;
+  if (finger.draws) beginBrushStroke(finger.evt, finger.world);
+  return false;
+}
+
+function liftFinger(evt) {
+  const tap = finger;
+  if (!tap || tap.id !== evt.pointerId) return;
+  finger = null;
+  if (tap.moved) return;
+  const mode = getActiveToolMode();
+  if (tap.draws) {
+    beginBrushStroke(tap.evt, tap.world);      // (a dot, which ends right after this)
+  } else if (mode === 'fill' && !labelsHiddenBlock()) {
+    floodFill(tap.world);
+    scheduleStateSave();
+  } else if (mode === 'picker') {
+    pickColor(tap.world);
+    scheduleSettingsSave();
+  }
+}
+
+// A second finger has come.
+function leaveFinger() {
+  const first = finger;
+  finger = null;
+  if (!first || !first.draws || !isPainting) return;
+  endStroke();
+  if (performance.now() - first.since < FINGER_PINCH_MS) undo();
+}
+
 function handleTouchPointerDown(evt, pointer) {
   if (pointerState.shouldIgnoreTouch(evt)) {
     evt.preventDefault();
@@ -2248,6 +2300,7 @@ function handleTouchPointerDown(evt, pointer) {
     return;
   }
   if (touchPointers.size >= 2) {
+    leaveFinger();
     if (!pointerState.options.touch.enablePinchZoom && !pointerState.options.touch.enableRotate) {
       return;
     }
@@ -2262,6 +2315,8 @@ function handleTouchPointerDown(evt, pointer) {
     beginPinchGesture();
     return;
   }
+  finger = { id: evt.pointerId, pointer, evt, world: screenToImage(pointer), since: performance.now(), moved: false, draws: fingerDraws() };
+  if (finger.draws) return;
   // single finger: treat as pan gesture
   if (!pointerState.options.touch.enablePan) {
     return;
@@ -2698,6 +2753,7 @@ function rawUrlFor(url) {
   return null;
 }
 function fetchRawU16(url) {
+  if (window.ViewerLocal) return Promise.resolve(window.ViewerLocal.raw(url));   // (local-server.js)
   const raw = rawUrlFor(url);
   if (!raw) return Promise.resolve(null);
   return fetch(raw).then(async (r) => {
@@ -4206,6 +4262,17 @@ async function promptClearMasks({ skipConfirm = false } = {}) {
 }
 
 
+if (fingerDrawToggle) {
+  try {
+    fingerDrawToggle.checked = window.localStorage.getItem('VIEWER_FINGER_DRAWS') === '1';
+  } catch (_) { /* off */ }
+  fingerDrawToggle.addEventListener('change', () => {
+    try {
+      window.localStorage.setItem('VIEWER_FINGER_DRAWS', fingerDrawToggle.checked ? '1' : '0');
+    } catch (_) { /* for this page only */ }
+  });
+}
+
 function updateKernelToggle() {
   if (!brushKernelToggle) {
     return;
@@ -4282,11 +4349,11 @@ function setMaskDisplayMode(nextMode, { silent = false } = {}) {
   if (maskDisplayMode === MASK_DISPLAY_MODES.HIDDEN) {
     maskVisible = false;
     outlinesVisible = false;
-    setPanelCollapsed(labelStylePanel, true);
+    foldLabelPane(true);
   } else {
     maskVisible = true;
     outlinesVisible = maskDisplayMode === MASK_DISPLAY_MODES.OUTLINED || maskDisplayMode === MASK_DISPLAY_MODES.OUTLINE;
-    setPanelCollapsed(labelStylePanel, false);
+    foldLabelPane(false);
   }
   updateOverlayVisibility();          // the affinity graph shows/hides with the labels
   if (outlinesVisible) {
@@ -4586,16 +4653,16 @@ function restoreViewerState(saved) {
     maskDisplayMode = MASK_DISPLAY_MODES.OUTLINE;   // volumes: clean edges only
     outlinesVisible = true;
     maskVisible = true;
-    setPanelCollapsed(labelStylePanel, false);
+    foldLabelPane(false);
   } else if (typeof saved.maskDisplayMode === 'string') {
     maskDisplayMode = normalizeMaskDisplayMode(saved.maskDisplayMode);
     outlinesVisible = maskDisplayMode === MASK_DISPLAY_MODES.OUTLINED || maskDisplayMode === MASK_DISPLAY_MODES.OUTLINE;
     if (maskDisplayMode === MASK_DISPLAY_MODES.HIDDEN) {
       maskVisible = false;
-      setPanelCollapsed(labelStylePanel, true);
+      foldLabelPane(true);
     } else {
       maskVisible = true;
-      setPanelCollapsed(labelStylePanel, false);
+      foldLabelPane(false);
     }
   }
   if (typeof saved.clusterEnabled === 'boolean') {
@@ -7569,7 +7636,7 @@ function recenterView(bounds) {
     : getViewportSize();
   const visibleWidth = metrics.visibleWidth || Math.max(1, metrics.width - (metrics.leftInset || 0));
   const height = metrics.height || 0;
-  const leftInset = metrics.leftInset || getLeftPanelWidthPx();
+  const leftInset = metrics.leftInset ?? getLeftPanelWidthPx();
   const imageCenter = { x: imgWidth / 2, y: imgHeight / 2 };
   const target = { x: leftInset + (visibleWidth / 2), y: height / 2 };
   setOffsetForImagePoint(imageCenter, target);
@@ -10411,6 +10478,10 @@ canvas.addEventListener('pointermove', (evt) => {
       evt.preventDefault();
       return;
     }
+    if (moveFinger(evt, pointer)) {
+      evt.preventDefault();
+      return;
+    }
     if (isPanning && evt.pointerId === panPointerId) {
       queuePanPointer({ x: pointer.x, y: pointer.y });
       schedulePointerFrame();
@@ -10736,10 +10807,12 @@ function handlePointerUp(evt) {
     return;
   }
   pendingBrushDoubleTap = null;
+  liftFinger(evt);
   stopInteraction(evt);
 }
 
 function handlePointerCancel(evt) {
+  finger = null;
   pendingBrushDoubleTap = null;
   stopInteraction(evt);
 }
@@ -12073,7 +12146,7 @@ setImageVisible(imageVisible, { silent: true });
 if (imageHideToggle) {
   imageHideToggle.checked = !imageVisible;
 }
-setPanelCollapsed(labelStylePanel, !maskVisible);
+foldLabelPane(!maskVisible);
 syncMaskOpacityControls();
 updateMaskStyleControls();
 updateSegModeControls();

@@ -83,8 +83,10 @@ def _read_array(path: Path) -> np.ndarray:
 
     TIFFs go through opencodecs, which decodes them several times faster. It is used
     only when it returns the shape and type that tifffile reports for the only series.
-    Other layouts and formats go through imageio."""
+    NumPy files go through NumPy, other layouts and formats through imageio."""
     arr = None
+    if Path(path).suffix.lower() == ".npy":
+        arr = np.load(path, allow_pickle=False)
     if Path(path).suffix.lower() in _TIFF_EXTS:
         import tifffile
         try:
@@ -495,6 +497,19 @@ class SessionState:
         if path is None:
             return STATE_STORE.key(f"sample image of {self.session_id}")
         return STATE_STORE.key(f"upload {upload_id(path)}" if is_upload(path) else str(path.resolve()))
+
+
+def display_config() -> dict[str, Any]:
+    """The part of a page's config that is the same for every image."""
+    return {
+        "colorTable": get_instance_color_table().tolist(),
+        "maskOpacity": 0.8,
+        "maskThreshold": -2.0,
+        "flowThreshold": 0.0,
+        "cluster": True,
+        "affinitySeg": True,
+        "useWebglPipeline": True,
+    }
 
 
 class SessionManager:
@@ -1112,12 +1127,7 @@ class SessionManager:
             "sessionId": state.session_id,
             "width": int(width),
             "height": int(height),
-            "colorTable": get_instance_color_table().tolist(),
-            "maskOpacity": 0.8,
-            "maskThreshold": -2.0,
-            "flowThreshold": 0.0,
-            "cluster": True,
-            "affinitySeg": True,
+            **display_config(),
             "imagePath": str(state.current_path) if state.current_path else None,
             "imageName": state.current_path.name if state.current_path else "Sample Image",
             "directoryEntries": directory_entries,
@@ -1126,7 +1136,6 @@ class SessionManager:
             "hasPrev": bool(index is not None and index > 0),
             "hasNext": bool(index is not None and index < len(state.files) - 1),
             "isRgb": is_rgb,
-            "useWebglPipeline": True,
             "lostImage": state.lost_image,
         }
         if state.current_volume is not None:

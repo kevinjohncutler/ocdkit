@@ -16,9 +16,9 @@ def test_every_web_file_is_loaded():
     files = {path for path in WEB.rglob("*") if path.is_file() and not path.name.startswith(".")
              and not path.is_relative_to(UNUSED_ICONS) and not path.is_relative_to(VENDOR)}
     # The viewer page is put together from these lists. volume.html is a page of its own,
-    # opened as /static/volume.html.
+    # opened as /static/volume.html. The last two are for static_page().
     used = {assets.INDEX_HTML, WEB / "volume.html", *assets.HTML_FRAGMENTS, *assets.HTML_INCLUDED, *assets.CSS_FILES,
-            *assets.JS_FILES} & files
+            *assets.JS_FILES, assets.IMAGE_FILE_JS, assets.LOCAL_SERVER_JS} & files
     queue = list(used)
     while queue:
         path = queue.pop()

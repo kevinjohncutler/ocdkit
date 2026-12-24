@@ -7,6 +7,7 @@ pane.
 
 from __future__ import annotations
 
+import base64
 import json
 import re
 from pathlib import Path
@@ -34,6 +35,11 @@ NCOLOR_JS = WEB_DIR / "js" / "ncolor.js"
 COLORMAP_JS = WEB_DIR / "js" / "colormap.js"
 UI_UTILS_JS = WEB_DIR / "js" / "ui-utils.js"
 WORKER_CALLS_JS = WEB_DIR / "js" / "worker-calls.js"
+# these two only in static_page()
+IMAGE_FILE_JS = WEB_DIR / "js" / "image-file.js"
+LOCAL_SERVER_JS = WEB_DIR / "js" / "local-server.js"
+NCOLOR_WORKER_JS = WEB_DIR / "js" / "ncolor-worker.js"
+NCOLOR_ENGINE_DIR = WEB_DIR / "vendor" / "ncolor"
 STATE_PERSISTENCE_JS = WEB_DIR / "js" / "state-persistence.js"
 LABEL_FILE_JS = WEB_DIR / "js" / "label-file.js"
 FILE_NAVIGATION_JS = WEB_DIR / "js" / "file-navigation.js"
@@ -763,6 +769,53 @@ def build_html(
 ) -> str:
     return render_index(dict(config), inline_assets=inline_assets, ui_mode=ui_mode,
                         titlebar=titlebar)
+
+
+def static_page(title: str | None = None) -> str:
+    """The viewer as one HTML file that needs no server, for a phone or any static host.
+
+    2D images are opened from files and stay on the device, as do the edits on them. 3D
+    stacks and segmentation need the server. See ``js/local-server.js``, which answers the
+    page's requests and then starts the scripts of the viewer, the same ones as elsewhere.
+    """
+    from html import escape
+
+    from .session import display_config
+
+    def embedded(value: object) -> str:
+        return json.dumps(value).replace("</", "<\\/").replace("<!--", "<\\u0021--")
+
+    def read(path: Path) -> str:
+        return path.read_text(encoding="utf-8")
+
+    files = {
+        "config": display_config(),
+        "core": read(NCOLOR_ENGINE_DIR / "core.mjs"),
+        "ncolor": read(NCOLOR_ENGINE_DIR / "ncolor.mjs"),
+        "worker": read(NCOLOR_WORKER_JS),
+        "wasm": base64.b64encode((NCOLOR_ENGINE_DIR / "core.wasm").read_bytes()).decode("ascii"),
+    }
+    css = _inline_icons("\n".join(map(read, CSS_FILES)))
+    html = _get_index_template()
+    for old, new in (
+        ('<html lang="en"', '<html lang="en" data-local'),
+        ("user-scalable=no", "user-scalable=no, viewport-fit=cover"),
+        ("<title>ocdkit.viewer</title>", f"<title>{escape(title or 'ocdkit.viewer', quote=False)}</title>"),
+        ("<head>", f"<head>\n    {COLOR_SCHEME_META}\n    {early_background_style()}"),
+        (CSS_LINKS[0], f"    <style>{css}</style>"),
+        *((link, "") for link in CSS_LINKS[1:]),
+        ('<div id="app"></div>', f'<div id="app">\n{_get_layout_markup()}\n    </div>'),
+        ('    <script src="/static/app.js"></script>', "\n".join([
+            RESTORE_ACCENT_SCRIPT,
+            f'<script type="application/json" id="viewerFiles">{embedded(files)}</script>',
+            '<script type="text/plain" id="viewerScripts">' + "\n".join(map(read, JS_FILES)) + "</script>",
+            f"<script>{read(IMAGE_FILE_JS)}\n{read(LOCAL_SERVER_JS)}\nViewerLocal.start();</script>",
+        ])),
+    ):
+        if old not in html:
+            raise RuntimeError(f"index.html has changed: {old!r} is not in it")
+        html = html.replace(old, new, 1)
+    return html
 
 
 def append_gui_log(message: str) -> None:

@@ -414,7 +414,7 @@
         return;
       }
       if (evt.target && typeof evt.target.closest === 'function') {
-        var interactive = evt.target.closest('input, textarea, select, [contenteditable="true"]');
+        var interactive = evt.target.closest('input, textarea, select, button, label, [role="button"], [contenteditable="true"]');
         if (interactive) {
           reset();
           return;
@@ -567,6 +567,7 @@
   // ---------------------------------------------------------------------------
 
   var sliderRegistry = new Map();
+  var nativeSliders = new Map();      // id -> its range inputs, on iPhones and iPads
 
   function registerSlider(root) {
     var id = root.dataset.sliderId || root.dataset.slider || root.id;
@@ -612,6 +613,8 @@
         input.addEventListener('input', function () { updateNativeRangeFill(input); });
         input.addEventListener('change', function () { updateNativeRangeFill(input); });
       });
+      nativeSliders.set(id, inputs);
+      if (sideField) { sideField.style.display = 'none'; }        // its input moves too
       if (pillInputs.length) {          // native sliders: the value fields go below instead
         var below = document.createElement('div');
         below.className = 'clip-values';
@@ -1108,7 +1111,7 @@
     // the panel: five units per row plus its padding (the padding measured: the
     // panel's width minus a full-width row's)
     var refRow = left.querySelector('.panel-header');
-    if (refRow && refRow.offsetParent !== null) {
+    if (refRow && refRow.offsetParent !== null && !floating) {      // (floating panes have a width of their own)
       // (less the column's extra reach for the glass shadow, layout.css: it is
       // not part of the panel, and counting it would widen the panel every run)
       var bleed = parseFloat(getComputedStyle(left).getPropertyValue('--glass-bleed')) || 0;
@@ -1189,6 +1192,7 @@
   }
 
   function refreshSlider(id) {
+    (nativeSliders.get(id) || []).forEach(updateNativeRangeFill);
     var entry = sliderRegistry.get(id);
     if (entry && typeof entry.apply === 'function') {
       entry.apply();

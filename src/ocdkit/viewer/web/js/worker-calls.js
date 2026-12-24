@@ -3,12 +3,15 @@
  * ViewerWorker.at(url) returns { start, call }. The worker gets each message with an `id`
  * and answers { id, ...result }, or { id, error } with the reason as text and whatever
  * else its caller has to know. If the worker's file does not load, all calls fail, and the
- * next one starts it again.
+ * next one starts it again. A page without a server (local-server.js) answers the calls
+ * itself, or has the file at another address.
  */
 (function initViewerWorker(global) {
   'use strict';
 
-  function at(url) {
+  function at(path) {
+    const url = global.ViewerLocal ? global.ViewerLocal.worker(path) : path;
+    if (url.call) return url;
     const waiting = new Map();  // call id -> { resolve, reject }
     let worker = null;
     let lastId = 0;

@@ -39,7 +39,7 @@
       const what = `${answer.cells.toLocaleString('en-US')} ${answer.cells === 1 ? 'cell' : 'cells'}`;
       if (answer.tiff) {
         download(answer);
-        tell(`${answer.reason} Downloaded ${what} as ${answer.name}.`);
+        tell(`${answer.reason ? `${answer.reason} ` : ''}Downloaded ${what} as ${answer.name}.`);
       } else {
         tell(`Saved ${what} to ${answer.path.split(/[\\/]/).pop()}.`, answer.path);
       }
@@ -89,7 +89,7 @@
 
   function download({ name, tiff }) {
     const link = document.createElement('a');
-    const bytes = global.ViewerState.decodeBase64ToUint8(tiff);
+    const bytes = typeof tiff === 'string' ? global.ViewerState.decodeBase64ToUint8(tiff) : tiff;
     link.href = URL.createObjectURL(new Blob([bytes], { type: 'image/tiff' }));
     link.download = name;
     link.click();

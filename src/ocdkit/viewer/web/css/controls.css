@@ -1683,6 +1683,7 @@ html[data-panes="float"] {
 }
 /* (on a touch device the number stands beside its slider, which needs the room) */
 html[data-panes="float"]:has(.slider-native) { --pane-width: 300px; }
+html[data-panes="float"] :is(#leftPanel, #sidebar) { width: auto; }      /* (the viewer's columns, layout.css) */
 html[data-panes="float"] .side-panel {
   width: auto;
   padding: var(--pane-top) 40px var(--pane-bottom);      /* (40px toward the image: the glass casts a shadow, which a scrolling column would cut off) */
@@ -2813,6 +2814,16 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
 .brush-dim-toggle > .kernel-option:disabled:hover { color: var(--panel-text-color); }
 .brush-options-row .icon-toggle { flex: 0 0 calc(2 * var(--unit, 35px) - 3px); margin-left: auto; }
 .brush-options-row .icon-toggle > svg { width: 18px; height: 18px; }
+/* draw with a finger: only where there is a touch screen, and then it shares the space of Snap */
+.finger-draw-toggle { display: none; }
+@media (any-pointer: coarse) {
+  .brush-options-row .icon-toggle { flex-basis: calc(var(--unit, 35px) - 3px); }
+  .brush-options-row .finger-draw-toggle { display: flex; margin-left: 3px; }
+}
+/* a page without a server (local-server.js) has nothing to say about one, and no 3D stacks */
+html[data-local] :is(#systemInfoPanel, .view-mode-row) { display: none !important; }
+/* the keyboard shortcuts, where there is likely no keyboard */
+@media (hover: none) { #sidebar > .hint { display: none; } }
 /* row labels keep their width (normalizeLabelWidths sets one width per panel) */
 .slider-inline > .control-heading--lower, .label-style-row > .control-heading--lower { flex-shrink: 0; }
 /* the projection dropdown has no label: it spans the row */

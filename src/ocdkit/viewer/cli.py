@@ -4,6 +4,7 @@ Subcommands:
 
 * ``serve``    — run the FastAPI web server (HTTP/HTTPS).
 * ``desktop``  — launch a pywebview desktop window with embedded uvicorn.
+* ``page``     — write the viewer as one HTML file that needs no server.
 * ``plugins``  — list registered plugins.
 * ``describe`` — print one plugin's manifest as JSON.
 
@@ -109,6 +110,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     _add_common_plugin_arg(desktop)
 
+    # page
+    page = sub.add_parser(
+        "page",
+        help="Write the viewer as one HTML file that needs no server (2D images, no segmentation).",
+    )
+    page.add_argument("out", help="The HTML file to write.")
+    page.add_argument("--title", default=None, help="Title of the page (default: 'ocdkit.viewer').")
+
     # plugins / describe
     sub.add_parser("plugins", help="List registered plugins and exit.")
     desc = sub.add_parser("describe", help="Print a plugin's manifest JSON and exit.")
@@ -160,6 +169,12 @@ def main(argv: list[str] | None = None) -> None:
             eval_js=getattr(args, "eval_js", None),
             title=getattr(args, "title", None),
         )
+        return
+
+    if args.command == "page":
+        from .assets import static_page
+        with open(args.out, "w", encoding="utf-8", newline="\n") as file:
+            file.write(static_page(args.title))
         return
 
     if args.command == "plugins":
