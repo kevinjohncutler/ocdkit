@@ -434,7 +434,7 @@ class SessionManager:
         self._opening = _KeyedLocks()        # by session id: its first image is read once
         # Edited masks that could not be written when their volume was closed. By file, they
         # count as its contents. If the file has cells of somebody else, they are for their
-        # own session only, by ``(session id, image)``.
+        # own session only, by ``_own_key``.
         self._unwritten: dict[Any, _Unwritten] = {}
         self._max_count = max_count
         self._ttl_seconds = ttl_seconds
@@ -689,6 +689,12 @@ class SessionManager:
         state.mask_source_path = source
         state.mask_seen = seen
 
+    def _own_key(self, state: SessionState) -> tuple[str, Optional[Path]]:
+        """The key in ``_unwritten`` of labels that only their own session gets back. An
+        upload is found by it when the same file is sent again."""
+        path = state.current_path
+        return state.session_id, path and self._lasting(state, path)
+
     def _take_back(self, state: SessionState, key) -> bool:
         """Go on with the labels that could not be written, if *key* has some for this volume."""
         kept, volume = self._unwritten.get(key), state.current_volume
@@ -792,7 +798,7 @@ class SessionManager:
             return None
         with self._replacing(state):
             image, shape = state.current_path, state.current_volume.shape
-            if self._take_back(state, (state.session_id, image)):
+            if self._take_back(state, self._own_key(state)):
                 return str(self._mask_destination(state))
             source = self._auto_mask_path(image, shape)
             load = self._lasting(state, image)
@@ -1558,7 +1564,7 @@ class SessionManager:
             raise
         state.mask_source_path = state.mask_source_path or self._drawn_mask_path(state.current_path)
         state.save_error, state.mask_conflict = None, False
-        self._unwritten.pop((state.session_id, state.current_path), None)
+        self._unwritten.pop(self._own_key(state), None)
 
     def _write_labels(self, dest: Path, labels: np.ndarray, seen: Optional[_Seen]) -> _Seen:
         """Write the labels of a volume, unless *dest* holds others than were *seen* there."""
@@ -1592,7 +1598,7 @@ class SessionManager:
             if not self.flush_autosave(state):
                 dest = self._lasting(state, self._mask_destination(state))
                 others = state.mask_conflict or dest in self._unwritten
-                key = (state.session_id, state.current_path) if others else dest
+                key = self._own_key(state) if others else dest
                 self._unwritten[key] = _Unwritten(
                     dest, state.current_mask_volume, state.mask_source_path, state.mask_seen)
                 state.mask_unsaved = False

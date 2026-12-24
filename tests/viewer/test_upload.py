@@ -203,6 +203,9 @@ def test_two_sessions_on_one_uploaded_stack(client):
     assert client.post(f"/api/save_mask/{one}?pending=1").is_success
     assert "stack_masks_edited.tif: already exists and holds other cells" in client.post(
         f"/api/save_mask/{two}?pending=1").json()["detail"]
+    # sent again, the stack still has the edits that wait in this session, until they are downloaded
+    _upload_stack(client, two, value=3)
+    assert np.flatnonzero(_labels(two).any((1, 2))).tolist() == [2]
     assert "tiff" in client.post(f"/api/save_mask/{two}").json()
     _upload_stack(client, two, value=3)
     assert np.array_equal(_labels(two), _labels(one))
