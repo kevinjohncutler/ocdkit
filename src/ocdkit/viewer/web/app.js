@@ -4232,17 +4232,7 @@ function updateMaskStyleControls() {
   if (!maskStyleButtons || !maskStyleButtons.length) {
     return;
   }
-  maskStyleButtons.forEach((btn) => {
-    const mode = btn.getAttribute('data-mask-style');
-    const isActive = mode === maskDisplayMode;
-    if (isActive) {
-      btn.setAttribute('data-active', 'true');
-      btn.setAttribute('aria-pressed', 'true');
-    } else {
-      btn.removeAttribute('data-active');
-      btn.setAttribute('aria-pressed', 'false');
-    }
-  });
+  ViewerLabelPane.showStyle(maskStyleButtons, maskDisplayMode);
 }
 
 function setMaskDisplayMode(nextMode, { silent = false } = {}) {
@@ -8987,18 +8977,7 @@ function labelColorMode() {
   return nColorActive ? 'ncolor' : (labelShuffle ? 'shuffle' : 'sequential');
 }
 function syncLabelColorMode() {
-  const mode = labelColorMode();
-  if (ncolorSubsection) {
-    ncolorSubsection.dataset.mode = mode;
-    ncolorSubsection.classList.toggle('ncolor-active', mode === 'ncolor');   // (the swatches row)
-  }
-  if (!labelColorModeToggle) return;
-  labelColorModeToggle.querySelectorAll('[data-mode]').forEach((b) => {
-    const on = b.getAttribute('data-mode') === mode;
-    b.classList.toggle('is-active', on);
-    if (on) b.setAttribute('data-active', 'true'); else b.removeAttribute('data-active');
-    b.setAttribute('aria-pressed', on ? 'true' : 'false');
-  });
+  ViewerLabelPane.showColorMode(ncolorSubsection, labelColorModeToggle, labelColorMode());
 }
 
 function updateNColorPanel() {
@@ -9017,26 +8996,8 @@ function renderNColorSwatches() {
   if (!ncolorSwatches) {
     return;
   }
-  ncolorSwatches.innerHTML = '';
   const palette = nColorPaletteColors.length ? nColorPaletteColors : generateNColorSwatches(DEFAULT_NCOLOR_COUNT);
-  palette.forEach((rgb, idx) => {
-    const swatch = document.createElement('button');
-    swatch.type = 'button';
-    swatch.className = 'ncolor-swatch';
-    swatch.style.setProperty('--swatch-color', rgbToHex(rgb));
-    const input = document.createElement('input');
-    input.type = 'color';
-    input.value = rgbToHex(rgb);
-    input.addEventListener('input', (evt) => {
-      const next = hexToRgb(evt.target.value);
-      const updated = palette.slice();
-      updated[idx] = next;
-      setNColorPaletteColors(updated, { render: true });
-    });
-    swatch.appendChild(input);
-    swatch.addEventListener('click', () => input.click());
-    ncolorSwatches.appendChild(swatch);
-  });
+  ViewerLabelPane.showSwatches(ncolorSwatches, palette, (next) => setNColorPaletteColors(next, { render: true }));
   // Update colormap preview
   updateNColorColormapPreview();
 }
@@ -11860,38 +11821,14 @@ async function fetchSystemInfo() {
  * Update the cmap panel UI based on current colormap selection.
  */
 function updateCmapPanelUI() {
-  if (!cmapPanel) return;
-  const hasOffset = colormapHasOffset(labelColormap);
-  const gradient = generateColormapGradient(labelColormap);
-  // Update panel class for CSS targeting
-  cmapPanel.classList.toggle('cmap-no-offset', !hasOffset);
-  // Update slider track gradient and knob visibility
-  if (cmapHueOffsetWrapper) {
-    const track = cmapHueOffsetWrapper.querySelector('.slider-track');
-    if (track) {
-      // Set gradient via CSS custom property - ::before uses clip-path for rounded inset
-      track.style.setProperty('--cmap-gradient', gradient);
-    }
-    cmapHueOffsetWrapper.classList.toggle('no-offset', !hasOffset);
-  }
-  // Update preview pill gradient (shown for non-cyclic colormaps)
-  if (cmapPreviewPill) {
-    cmapPreviewPill.style.backgroundImage = gradient;
-  }
+  ViewerLabelPane.showColormap(cmapPanel, cmapHueOffsetWrapper, cmapPreviewPill, labelColormap);
 }
 
 function initCmapSelect() {
   if (!cmapSelect) {
     return;
   }
-  cmapSelect.innerHTML = '';
-  LABEL_COLORMAPS.forEach((entry) => {
-    const option = document.createElement('option');
-    option.value = entry.value;
-    option.textContent = entry.label;
-    cmapSelect.appendChild(option);
-  });
-  cmapSelect.value = labelColormap;
+  ViewerLabelPane.fillColormaps(cmapSelect, labelColormap);
   // Update dropdown entry's options array (it was empty at registration time)
   const dropdownEntry = ViewerUI.getDropdown('cmapSelect');
   if (dropdownEntry) {
