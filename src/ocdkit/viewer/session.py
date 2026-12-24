@@ -1909,7 +1909,10 @@ class SessionManager:
         src = state.source_u16
         if src is None or src.ndim != 3:                  # no full-precision copy: the 8-bit one, spread out
             src = np.asarray(state.current_volume, np.uint16) * 257
-        return sum(in_threads(lambda z: np.bincount(src[z].ravel(), minlength=65536), len(src))).astype(np.uint32)
+        parts = min(8, len(src))                          # (each holds only one set of counts)
+        def counted(k):
+            return sum(np.bincount(plane.ravel(), minlength=65536) for plane in src[k::parts])
+        return sum(in_threads(counted, parts)).astype(np.uint32)
 
     def _raw_u16(self, arr: np.ndarray) -> tuple[bytes, dict[str, str]]:
         H, W = arr.shape

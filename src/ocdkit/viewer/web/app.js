@@ -8110,6 +8110,7 @@ window.__viewerSetSliceImageEl = function (img, raw) {
   if (!img || !img.naturalWidth) return;          // a failed load (e.g. lost session): keep the current image
   offCtx.drawImage(img, 0, 0);
   originalImageData = offCtx.getImageData(0, 0, imgWidth, imgHeight);
+  holdAffinityLines();
   setSourceRaw(raw);                              // the slice's 16-bit values (fetched with the PNG)
   hdrSetImage();
   applyImageAdjustments();   // re-applies current window/gamma → base texture + draw
@@ -8121,6 +8122,7 @@ window.__viewerSetSliceRaw = function (raw, more) {
   const n = imgWidth * imgHeight;
   if (!raw || !raw.u16 || raw.u16.length !== n) return false;
   if (!originalImageData || originalImageData.data.length !== 4 * n) return false;   // first image still loading
+  holdAffinityLines();
   setSourceRaw(raw);
   if (window.OcdHdr && OcdHdr.isActive()) hdrSetImage(); else hdrImageDirty = true;
   baseImageDirty = true;
@@ -8165,7 +8167,6 @@ window.__viewerSetMaskSlice = function (groups) {
     maskValues.fill(0);
   }
   nColorInstanceMask = null;                      // the server holds the labels
-  holdAffinityLines();
   maskHasNonZero = nz;
   window.__viewerMaskApplied = nz;   // test/automation hook
   if (typeof updateMaxLabelFromMask === 'function') updateMaxLabelFromMask();
@@ -10969,7 +10970,7 @@ function initialize() {
   });
   shownImage = opening;
   pendingSegmentationPayload = null;
-  window.__viewerImageReady = false;                // (volume-mode shows no other slice until it is)
+  window.__viewerImagePending = true;               // (volume-mode shows no other slice meanwhile)
   img.onload = async () => {
     if (!opening.isCurrent()) return;               // another image was opened meanwhile
     const _decodeT = typeof performance !== 'undefined' ? performance.now() : 0;
@@ -11044,7 +11045,7 @@ function initialize() {
     (document.getElementById('app') || document.documentElement).style.opacity = '1';
     // notify volume-mode so it can (re)load the mask slice after a (re)init,
     // e.g. when switching the slicing axis changes the image dimensions
-    window.__viewerImageReady = true;
+    window.__viewerImagePending = false;
     if (typeof window.__onViewerImageReady === 'function') {
       try { window.__onViewerImageReady(); } catch (e) {}
     }
@@ -11058,6 +11059,9 @@ function initialize() {
     }
     setLoadingOverlay('Failed to load image', true);
     (document.getElementById('app') || document.documentElement).style.opacity = '1';
+    if (!opening.isCurrent()) return;
+    window.__viewerImagePending = false;
+    if (window.__onViewerImageFailed) window.__onViewerImageFailed();
   };
   img.src = imageDataUrl;
   updateCursor();

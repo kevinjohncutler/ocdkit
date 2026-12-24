@@ -84,3 +84,18 @@ def test_the_histogram_counts_every_voxel(tmp_path):
     state = _open(tmp_path / "v.tif")
     hist = SESSION_MANAGER.volume_histogram(state)
     assert np.array_equal(hist, np.bincount(state.source_u16.ravel(), minlength=65536)) and hist.dtype == np.uint32
+
+
+def test_the_histogram_of_many_small_slices_takes_little_memory(tmp_path):
+    import tracemalloc
+
+    vol = np.random.default_rng(0).integers(0, 65535, (2000, 16, 16)).astype(np.uint16)
+    tifffile.imwrite(tmp_path / "many.tif", vol, photometric="minisblack")
+    state = SESSION_MANAGER.get_or_create(None)
+    SESSION_MANAGER.set_image(state, tmp_path / "many.tif")
+    tracemalloc.start()
+    hist = SESSION_MANAGER.volume_histogram(state)
+    peak = tracemalloc.get_traced_memory()[1]
+    tracemalloc.stop()
+    assert hist.sum() == vol.size
+    assert peak < 50e6                                     # one set of counts is 0.5 MB

@@ -354,6 +354,72 @@ def test_the_image_that_the_page_opens_with_does_not_cover_a_slice(page, viewer_
     assert [z for z in range(6) if state.current_mask_volume[z].any()] == [1]
 
 
+def _shows(page, state, axis, z):
+    """The page shows slice ``z`` along ``axis``, with its labels."""
+    image, labels = page.evaluate("[Array.from(sourceU16), Array.from(window.__viewerGetMask(), (v) => +(v > 0))]")
+    assert image == state.source_u16.take(z, axis).ravel().tolist()
+    assert labels == (state.current_mask_volume.take(z, axis) > 0).astype(int).ravel().tolist()
+
+
+def test_slices_load_after_the_axis_changes_twice(page, viewer_server, tmp_path):
+    """The second change comes while a slice waits for the image of the first."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate("""() => {
+        const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+        Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(url) {
+            setTimeout(() => src.set.call(this, url), 500);
+        } }); }""")
+    page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
+    page.evaluate("void window.__volumeMode.showSlice(6)")
+    page.wait_for_timeout(200)
+    page.evaluate("document.querySelector('[data-axis=\"2\"]').click()")
+    page.wait_for_timeout(1200)
+    page.evaluate("void window.__volumeMode.showSlice(5)")
+    page.wait_for_timeout(800)
+    _shows(page, state, 2, 5)
+
+
+def test_slices_load_after_the_image_of_an_axis_failed(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.route("**/api/volume_slice/**", lambda route: route.abort(), times=1)
+    page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
+    page.wait_for_timeout(500)
+    page.evaluate("void window.__volumeMode.showSlice(6)")
+    page.wait_for_timeout(800)
+    _shows(page, state, 1, 6)
+
+
+def test_a_slice_whose_labels_do_not_come_is_not_shown_without_them(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    for z in (1, 2):
+        page.evaluate("(z) => window.__volumeMode.showSlice(z)", z)
+    page.context.set_offline(True)
+    page.evaluate("void window.__volumeMode.showSlice(1)")          # (its image is still in the page)
+    page.wait_for_timeout(600)
+    _shows(page, state, 0, 2)
+    page.context.set_offline(False)
+    page.evaluate("window.__volumeMode.showSlice(1)")
+    _shows(page, state, 0, 1)
+
+
+def test_the_affinity_lines_stay_after_a_stroke(page, viewer_server, tmp_path):
+    _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.wait_for_timeout(500)
+    seen = page.evaluate("""async (stroke) => {
+        viewState.scale = 40;
+        draw();
+        await new Promise((r) => setTimeout(r, 400));
+        const seen = [Boolean(affinityGraphInfo.segments)];
+        (0, eval)(stroke);
+        const t0 = performance.now();
+        while (performance.now() - t0 < 700) {
+            await new Promise(requestAnimationFrame);
+            seen.push(Boolean(affinityGraphInfo && affinityGraphInfo.segments));
+        }
+        return seen; }""", STROKE)
+    assert all(seen)
+
+
 def test_another_stack_does_not_wait_for_a_segmentation(page, viewer_server, tmp_path):
     state = _open(page, viewer_server, _segmentable(tmp_path))
     dialogs = []

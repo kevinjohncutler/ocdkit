@@ -334,13 +334,18 @@
     // the new image is in.
     let rehomeOnReady = false;
     // The image that the page opens with, or gets for another axis, would cover a slice
-    // that is shown before it.
-    let imageReady, imageIsReady;
-    function awaitImage() { imageReady = new Promise((res) => { imageIsReady = res; }); }
+    // that is shown before it. So slices wait until it is there, has failed, or is
+    // replaced by the image of yet another axis.
+    let imageDone, imageIsDone = () => {};
+    function awaitImage() {
+      imageIsDone();
+      imageDone = new Promise((res) => { imageIsDone = res; });
+    }
     awaitImage();
-    if (window.__viewerImageReady) imageIsReady();
+    if (window.__viewerImagePending === false) imageIsDone();
+    window.__onViewerImageFailed = () => imageIsDone();
     window.__onViewerImageReady = function () {
-      imageIsReady();
+      imageIsDone();
       if (rehomeOnReady) {
         rehomeOnReady = false;
         if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
@@ -424,9 +429,14 @@
         if (labelGroups.length <= 1) await fetchNColorMap();
         maskReady = fetchMaskSlice(z, axis, kind).catch(() => null);
       }
-      const [raw, mask] = await Promise.all([rawReady, maskReady, imageReady]);
+      const [raw, mask] = await Promise.all([rawReady, maskReady, imageDone]);
       await window.__viewerStrokeEnd();
       if (seq !== axisSeq) return;                      // the slicing plane changed meanwhile
+      // no answer about the labels: keep the slice on screen, and do not show this one without them
+      if (withMask && !mask) {
+        if (window.__viewerCheckSession) window.__viewerCheckSession(sliceUrl(z, axis));
+        return;
+      }
       const fits = () => withMask && kind === maskKind();
       if (!window.__viewerSetSliceRaw(raw, fits())) {
         // no 16-bit values: the 8-bit PNG
@@ -443,8 +453,8 @@
       }
       shownSlice = z;
       if (fits()) {
-        if (mask && mask.labels) applyNColorPalette();
-        window.__viewerSetMaskSlice(mask && mask.labels);
+        if (mask.labels) applyNColorPalette();
+        window.__viewerSetMaskSlice(mask.labels);
       }
       // the mode or the labels changed mid-scrub: fetch them again
       if (hasMask && (!fits() || known !== maskSeq)) updateMaskSlice();
