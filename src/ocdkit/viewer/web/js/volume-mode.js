@@ -146,6 +146,7 @@
                  : [cfg.volumeDepth || 1, cfg.height || 0, cfg.width || 0];
     let curAxis = 0;
     function depthOf(a) { return vshape[a] || 1; }
+    const firstSlice = (a) => depthOf(a) >> 1;           // shown after a switch to axis a
     function sliceDims(a) {                              // {height, width} of a slice along axis a
       const rest = vshape.filter((_, i) => i !== a);
       return { height: rest[0], width: rest[1] };
@@ -335,11 +336,13 @@
     // the new image is in.
     let rehomeOnReady = false;
     window.__onViewerImageReady = function () {
-      if (!_restoring && hasMask) updateMaskSlice();
       if (rehomeOnReady) {
         rehomeOnReady = false;
         if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
+        shownSlice = firstSlice(curAxis);
+        if (slice !== shownSlice) showSlice(slice);     // another one was chosen while this one loaded
       }
+      if (!_restoring && hasMask) updateMaskSlice();
     };
 
     // Edits persist via __onViewerStroke (which writes LABELS to the volume).
@@ -670,7 +673,7 @@
       curAxis = a;
       _scrubSeq += 1;                                   // a slice of the old axis that still loads is dropped
       const dep = depthOf(a);
-      slice = shownSlice = dep >> 1;
+      slice = shownSlice = firstSlice(a);
       slider.max = String(Math.max(0, dep - 1));
       slider.value = String(slice);
       paintLabel();

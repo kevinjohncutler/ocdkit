@@ -152,6 +152,29 @@ def test_a_late_slice_does_not_move_the_strokes_on_another_axis(page, viewer_ser
     assert np.argwhere(state.current_mask_volume != before).tolist() == [[2, 20, x] for x in range(3)]
 
 
+def test_the_slice_chosen_while_another_axis_loads_is_shown(page, viewer_server, tmp_path, monkeypatch):
+    encode = SESSION_MANAGER.encode_slice_png
+
+    def late(state, z, axis=0):
+        if (z, axis) == (20, 1):                               # the first slice of that axis
+            time.sleep(0.8)
+        return encode(state, z, axis)
+
+    monkeypatch.setattr(SESSION_MANAGER, "encode_slice_png", late)
+    _open(page, viewer_server, _segmentable(tmp_path))
+    page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
+    page.evaluate("window.__volumeMode.showSlice(6)")
+    page.wait_for_timeout(1500)
+    pixels = """() => Array.from(offscreen.getContext('2d').getImageData(0, 0, imgWidth, imgHeight).data)"""
+    shown = page.evaluate(pixels)
+    page.evaluate("window.__volumeMode.showSlice(6)")
+    page.wait_for_timeout(300)
+    assert shown == page.evaluate(pixels)
+    page.evaluate("window.__volumeMode.showSlice(20)")
+    page.wait_for_timeout(1500)
+    assert shown != page.evaluate(pixels)
+
+
 def test_another_stack_does_not_wait_for_a_segmentation(page, viewer_server, tmp_path):
     state = _open(page, viewer_server, _segmentable(tmp_path))
     dialogs = []
