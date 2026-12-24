@@ -241,6 +241,9 @@ def test_failed_autosave_is_reported(gpu_browser, viewer_server, tmp_path):
 
         for path in ("fill_ray", "ncolor_map"):                 # (both say how the last save went)
             pg.route(f"**/api/{path}/**", add_error)
+        # (and the page asks once more, 2 seconds after the last edit)
+        pg.route("**/api/save_mask/**&pending=1", lambda route: route.fulfill(
+            status=500, json={"ok": False, "error": "save_failed", "detail": now[0]}) if now[0] else route.continue_())
         _show(pg, "3d")
         _delete_at(pg, x, y)
         notice = pg.locator('[data-notice="label-file"]')       # stays up until a save works
