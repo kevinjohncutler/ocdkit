@@ -145,12 +145,13 @@ def test_slices_show_an_edit_made_in_3d(gpu_browser, viewer_server, tmp_path):
         assert not np.array_equal(shown, before[z] > 0)
 
 
-def _status(pg):
-    """The status line's text while it can be seen, else ''."""
-    pg.wait_for_timeout(500)                                # (it fades in and out)
-    return pg.evaluate("""() => {
+def _status(pg, text):
+    """What the status line says once ``text`` can be read there. It comes with a frame of the
+    3D view, and fades in, and both take long where the view is drawn in software."""
+    return pg.wait_for_function("""(text) => {
         const el = document.getElementById('volumeStatus');
-        return el && getComputedStyle(el).opacity === '1' ? el.textContent : ''; }""")
+        return el && getComputedStyle(el).opacity === '1' && el.textContent.includes(text) && el.textContent; }""",
+        arg=text).json_value()
 
 
 def _drag(pg, x, y, dx):
@@ -168,7 +169,7 @@ def test_refused_edits_are_reported(gpu_browser, viewer_server, tmp_path):
         pg.route("**/api/paint_sphere/**", lambda route: route.abort())
         slice_labels = pg.evaluate("Array.from(maskValues)")
         pg.evaluate("maskValues[0] = 1; window.__onViewerStroke([0], [1])")
-        assert "not saved" in _status(pg)
+        _status(pg, "not saved")
         assert pg.evaluate("Array.from(maskValues)") == slice_labels
         # an erase stroke in 3D that the server refuses, giving its reason
         _show(pg, "3d")
@@ -177,12 +178,13 @@ def test_refused_edits_are_reported(gpu_browser, viewer_server, tmp_path):
         pg.evaluate("selectToolMode('erase')")
         with pg.expect_response("**/api/ncolor_volume/**"):
             _drag(pg, x, y, 10)
-        assert _status(pg) == "Stroke not saved: too many points"
+        assert _status(pg, "too many points") == "Stroke not saved: too many points"
         np.testing.assert_array_equal(pg.volume.current_mask_volume, before)
         # turning the view shows the frame rate, but not in place of the message
         pg.evaluate("selectToolMode('draw')")
         _drag(pg, x, y, 60)
-        assert _status(pg) == "Stroke not saved: too many points"
+        pg.wait_for_timeout(500)
+        assert _status(pg, "too many points") == "Stroke not saved: too many points"
 
 
 def _labeled(pg):
@@ -284,11 +286,11 @@ def test_volume_wider_than_a_texture(gpu_browser, viewer_server, tmp_path):
         x, y = _center(pg)
         pg.route("**/api/volume_raw/**", lambda route: route.continue_(url=route.request.url.split("&limit")[0]))
         pg.evaluate("window.__volumeMode.setMode('3d')")
-        assert "cannot hold the volume" in _status(pg)
+        _status(pg, "cannot hold the volume")
         assert pg.evaluate("window.__volumeMode.getMode()") == "2d"
         pg.unroute("**/api/volume_raw/**")
         _show(pg, "3d")
-        assert "1152 of 2304 voxels along X" in _status(pg)
+        _status(pg, "1152 of 2304 voxels along X")
         pg.evaluate("window.__volumeMode.gpu().setCamera({ radius: 120 })")
         pg.wait_for_timeout(300)
         colored = _colored(pg)
@@ -364,7 +366,7 @@ def test_lost_graphics_device(gpu_browser, viewer_server, tmp_path):
         assert _cells(pg) == 99
         # lost again right away: a new view does not help
         assert pg.evaluate(lose)
-        assert "graphics device" in _status(pg)
+        _status(pg, "graphics device")
         assert pg.evaluate("window.__volumeMode.getMode()") == "2d"
         pg.click("#viewModePanel [data-view='3d']")
         pg.wait_for_function("window.__volumeMode.gpu()")
@@ -376,7 +378,7 @@ def test_failed_3d_load_can_be_tried_again(gpu_browser, viewer_server, tmp_path)
         pg.route("**/api/volume_raw/**", lambda route: route.fulfill(
             status=500, json={"ok": False, "error": "internal server error", "detail": "MemoryError: "}))
         pg.click("#viewModePanel [data-view='3d']")
-        assert "MemoryError" in _status(pg)
+        _status(pg, "MemoryError")
         assert pg.evaluate("window.__volumeMode.getMode()") == "2d"
         assert pg.evaluate("window.__viewerMaskDisplayMode()") == style
         pg.unroute("**/api/volume_raw/**")
