@@ -65,6 +65,17 @@
     return spec.help ? spec.label + ': ' + spec.help : spec.label;
   }
 
+  // Sliders and dropdowns get their looks once they are in the page.
+  function register(panel) {
+    if (!global.ViewerUI) return;
+    panel.querySelectorAll('[data-slider-id]').forEach(function (n) {
+      try { global.ViewerUI.registerSlider(n); } catch (e) { console.warn(e); }
+    });
+    panel.querySelectorAll('[data-dropdown-id]').forEach(function (n) {
+      try { global.ViewerUI.registerDropdown(n); } catch (e) { console.warn(e); }
+    });
+  }
+
   // ---------------------------------------------------------------------------
   // One set of controls: its values, and the rows that show them
   // ---------------------------------------------------------------------------
@@ -599,17 +610,6 @@
     });
   }
 
-  // Sliders and dropdowns get their looks once they are in the page.
-  function register(panel) {
-    if (!global.ViewerUI) return;
-    panel.querySelectorAll('[data-slider-id]').forEach(function (n) {
-      try { global.ViewerUI.registerSlider(n); } catch (e) { console.warn(e); }
-    });
-    panel.querySelectorAll('[data-dropdown-id]').forEach(function (n) {
-      try { global.ViewerUI.registerDropdown(n); } catch (e) { console.warn(e); }
-    });
-  }
-
   // A pane: its icon in the corner (it collapses the pane), its title beside it,
   // and its rows. Add it to a .side-panel column.
   function buildPane(spec) {
@@ -665,5 +665,5 @@
     root.classList.toggle('accent-light', !/^#f/i.test(ink));
   }
 
-  global.ViewerControls = { create: create, setAccent: setAccent, el: el, isSvgIcon: isSvgIcon };
+  global.ViewerControls = { create: create, register: register, setAccent: setAccent, el: el, isSvgIcon: isSvgIcon };
 })(window);

@@ -280,16 +280,62 @@
 
   // ── Palette Generation ─────────────────────────────────────────────────────
 
+  function oklab(rgb) {
+    const [r, g, b] = rgb.slice(0, 3).map(function (v) { return _srgbToLinear(v / 255); });
+    const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+    const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+    const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+    return [
+      0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+      1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+      0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+    ];
+  }
+
+  function visibleDifference(a, b) {
+    return Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+  }
+
+  /**
+   * Places of `count` colors in order around a cyclic colormap, the first at
+   * `offset`, such that the two most similar ones differ as much as they can.
+   * Equal steps of the hue do not do that: sinebow changes little to the eye
+   * across its greens, where its cycle closes, so that the last color would look
+   * like the first.
+   */
+  function cyclePlaces(count, offset, colormap) {
+    const start = (((offset || 0) % 1) + 1) % 1;
+    const size = Math.max(360, 4 * count);
+    const labs = Array.from({ length: size }, function (_, i) { return oklab(getColormapColorAtT((start + i / size) % 1, colormap)); });
+    // The difference of a color from the most similar one of the others.
+    const room = function (i, taken, k) {
+      let least = Infinity;
+      for (let j = 0; j < count; j += 1) if (j !== k) least = Math.min(least, visibleDifference(labs[i], labs[taken[j]]));
+      return least;
+    };
+    // From equal steps of the hue, each color moves between its two neighbors to where it has the most room.
+    const taken = Array.from({ length: count }, function (_, k) { return Math.round(k * size / count); });
+    for (let round = 0, moved = true; round < 40 && moved; round += 1) {
+      moved = false;
+      for (let k = 1; k < count; k += 1) {
+        let best = taken[k], most = room(best, taken, k);
+        for (let i = taken[k - 1] + 1; i < (k + 1 < count ? taken[k + 1] : size); i += 1) {
+          const r = room(i, taken, k);
+          if (r > most) { most = r; best = i; }
+        }
+        if (best !== taken[k]) { taken[k] = best; moved = true; }
+      }
+    }
+    return taken.map(function (i) { return (start + i / size) % 1; });
+  }
+
   function generateNColorSwatches(count, hueOffset, colormap) {
     const swatches = [];
     const total = Math.max(2, count);
-    const offset = hueOffset || 0;
-    const hasCyclicOffset = colormapHasOffset(colormap);
+    const places = colormapHasOffset(colormap) ? cyclePlaces(total, hueOffset, colormap) : null;
 
     for (let i = 0; i < total; i += 1) {
-      const t = hasCyclicOffset
-        ? (offset + i / total) % 1
-        : i / (total - 1 || 1);
+      const t = places ? places[i] : i / (total - 1 || 1);
       const rgb = getColormapColorAtT(t, colormap);
       swatches.push([rgb[0], rgb[1], rgb[2]]);
     }
@@ -304,11 +350,25 @@
     if (base.length >= target) {
       return base;
     }
+    // The colors there are stay; each new one is the color of the map that is
+    // farthest from all of them.
     const next = base.slice();
-    for (let i = next.length; i < target; i += 1) {
-      const t = (0.35 + i / Math.max(target, 2)) % 1;
-      const rgb = sinebowColor(t);
-      next.push([rgb[0], rgb[1], rgb[2]]);
+    const choice = [];
+    for (let i = 0; i < 180; i += 1) {
+      const rgb = getColormapColorAtT(i / 180, colormap || 'sinebow').slice(0, 3);
+      choice.push({ rgb: rgb, lab: oklab(rgb), gap: Infinity });
+    }
+    const near = function (rgb) {
+      const lab = oklab(rgb);
+      choice.forEach(function (c) {
+        c.gap = Math.min(c.gap, visibleDifference(c.lab, lab));
+      });
+    };
+    next.forEach(near);
+    while (next.length < target) {
+      const best = choice.reduce(function (a, b) { return b.gap > a.gap ? b : a; });
+      next.push(best.rgb.slice());
+      near(best.rgb);
     }
     return next;
   }

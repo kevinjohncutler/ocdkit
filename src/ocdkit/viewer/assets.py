@@ -8,8 +8,10 @@ pane.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any, Mapping, Sequence
+from urllib.parse import quote
 
 VIEWER_DIR = Path(__file__).resolve().parent
 WEB_DIR = (VIEWER_DIR / "web").resolve()
@@ -36,6 +38,7 @@ STATE_PERSISTENCE_JS = WEB_DIR / "js" / "state-persistence.js"
 LABEL_FILE_JS = WEB_DIR / "js" / "label-file.js"
 FILE_NAVIGATION_JS = WEB_DIR / "js" / "file-navigation.js"
 CONTROLS_JS = WEB_DIR / "js" / "controls.js"
+LABEL_PANE_JS = WEB_DIR / "js" / "label-pane.js"
 PLUGIN_PANEL_JS = WEB_DIR / "js" / "plugin-panel.js"
 TOOLTIP_EDITOR_JS = WEB_DIR / "js" / "tooltip-editor.js"
 HDR_IMAGE_LAYER_JS = WEB_DIR / "js" / "hdr_image_layer.js"
@@ -58,6 +61,7 @@ HDR_HEADROOM_JS = PLOT_WEB_DIR / "hdr_headroom.js"
 HDR_COLORMAP_JS = PLOT_WEB_DIR / "hdr_colormap.js"
 COLORMAP_IMAGE_JS = PLOT_WEB_DIR / "colormap_image.js"
 
+HTML_INCLUDED = [HTML_DIR / "label-panel.html"]      # by the fragments below
 HTML_FRAGMENTS = [
     HTML_DIR / "left-panel.html",
     HTML_DIR / "viewer.html",
@@ -93,6 +97,7 @@ JS_FILES = [
     LABEL_FILE_JS,
     FILE_NAVIGATION_JS,
     CONTROLS_JS,
+    LABEL_PANE_JS,
     PLUGIN_PANEL_JS,
     TOOLTIP_EDITOR_JS,
     BRUSH_JS,
@@ -128,6 +133,7 @@ JS_STATIC_PATHS = (
     "/static/js/label-file.js",
     "/static/js/file-navigation.js",
     "/static/js/controls.js",
+    "/static/js/label-pane.js",
     "/static/js/plugin-panel.js",
     "/static/js/tooltip-editor.js",
     "/static/js/brush.js",
@@ -149,16 +155,26 @@ JS_STATIC_PATHS = (
 )
 
 
+def _inline_icons(css: str) -> str:
+    """The icons that ``css`` takes from the viewer's server, written into it."""
+    def inline(match: re.Match[str]) -> str:
+        return f"url('data:image/svg+xml,{quote((WEB_DIR / match[1]).read_text(encoding='utf-8'))}')"
+
+    return re.sub(r"url\('/static/(icons/[\w.-]+\.svg)'\)", inline, css)
+
+
 def ui_kit() -> dict[str, str]:
     """The viewer's look for any other page: ``{"css": ..., "js": ...}`` to inline.
 
     The page puts ``.side-panel`` columns in ``#app`` (``#leftPanel`` and
     ``#sidebar``) and fills them with ``ViewerControls`` panes, see ``controls.js``.
-    Nothing in it needs the viewer's server.
+    ``ViewerLabelPane.create`` gives it the viewer's label pane, and
+    ``ViewerColormap`` its label colors. Nothing in it needs the viewer's server.
     """
     css = "\n".join(p.read_text(encoding="utf-8") for p in (CSS_DIR / "layout.css", CSS_DIR / "tools.css", CSS_DIR / "controls.css"))
-    js = "\n".join(p.read_text(encoding="utf-8") for p in (UI_UTILS_JS, CONTROLS_JS))
-    return {"css": css, "js": js}
+    js = "\n".join(p.read_text(encoding="utf-8") for p in (COLORMAP_JS, UI_UTILS_JS, CONTROLS_JS, LABEL_PANE_JS))
+    markup = json.dumps(_load_fragment(HTML_DIR / "label-panel.html")).replace("</", "<\\/")
+    return {"css": _inline_icons(css), "js": f"{js}\nViewerLabelPane.markup = {markup};\n"}
 
 
 _INDEX_HTML_CACHE: dict[str, object] = {"content": "", "mtime": None}
@@ -187,7 +203,7 @@ def _bundle_cache_buster() -> str:
     bundled file changes, but doesn't require reading file contents.
     """
     total = 0
-    for path in JS_FILES + CSS_FILES + HTML_FRAGMENTS + [INDEX_HTML]:
+    for path in JS_FILES + CSS_FILES + HTML_FRAGMENTS + HTML_INCLUDED + [INDEX_HTML]:
         try:
             total += path.stat().st_mtime_ns
         except FileNotFoundError:
@@ -542,7 +558,7 @@ def _load_fragment(path: Path) -> str:
         lines.pop(0)
         while lines and not lines[0].strip():
             lines.pop(0)
-    return "\n".join(lines)
+    return re.sub(r"<!-- include ([\w-]+\.html) -->", lambda m: _load_fragment(HTML_DIR / m[1]), "\n".join(lines))
 
 
 def _get_index_template() -> str:
@@ -571,7 +587,7 @@ def _snapshot_mtimes(paths: Sequence[Path]) -> dict[str, int]:
 
 def _get_layout_markup() -> str:
     global _LAYOUT_MARKUP_CACHE
-    mtimes = _snapshot_mtimes(HTML_FRAGMENTS)
+    mtimes = _snapshot_mtimes(HTML_FRAGMENTS + HTML_INCLUDED)
     cached_markup = _LAYOUT_MARKUP_CACHE.get("markup")
     cached_mtimes = _LAYOUT_MARKUP_CACHE.get("mtimes")
     if cached_markup and cached_mtimes == mtimes:
@@ -605,7 +621,7 @@ def _prime_static_caches() -> None:
         _LAYOUT_MARKUP_CACHE["markup"] = "\n".join(
             _load_fragment(path) for path in HTML_FRAGMENTS
         )
-        _LAYOUT_MARKUP_CACHE["mtimes"] = _snapshot_mtimes(HTML_FRAGMENTS)
+        _LAYOUT_MARKUP_CACHE["mtimes"] = _snapshot_mtimes(HTML_FRAGMENTS + HTML_INCLUDED)
     if all(p.exists() for p in CSS_FILES):
         _INLINE_CSS_CACHE["text"] = "\n".join(
             path.read_text(encoding="utf-8") for path in CSS_FILES

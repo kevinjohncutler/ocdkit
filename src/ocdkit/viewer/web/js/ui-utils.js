@@ -1019,8 +1019,9 @@
       if (sec.closest('#leftPanel')) { return; }
       var heads = panelLabelHeads(sec);
       // a pane labeled by icons (a plugin pane with a corner icon) uses the left
-      // panel's grid: each icon spans unit 1, centered, like the host rows
-      if (sec.querySelector(':scope > .pane-icon')) {
+      // panel's grid: each icon spans unit 1, centered, like the host rows; the
+      // label pane keeps that grid in any column (label-pane.js)
+      if (sec.querySelector(':scope > .pane-icon') || sec.classList.contains('label-panel')) {
         heads.forEach(function (h) {
           var g = parseFloat(getComputedStyle(h.parentElement).columnGap) || 0;
           h.style.minWidth = 'var(--unit, 35px)';
