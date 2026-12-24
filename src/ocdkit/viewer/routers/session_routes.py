@@ -348,13 +348,17 @@ def api_sidecar_mask(session_id: str) -> dict:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
         raise UnknownSession() from exc
+    version = ""
+    if state.current_path is not None and state.current_volume is None:   # before the labels are read:
+        version = SESSION_MANAGER.mask_version(                           # a newer file is not seen yet
+            state.current_path, state.current_image.shape[:2], read=True)
     arr = SESSION_MANAGER.sidecar_mask_2d(state)
     if arr is None:
         raise NotFound("no_mask")
     labels = np.ascontiguousarray(arr.astype(np.uint32, copy=False))
     h, w = labels.shape
     return {"mask": base64.b64encode(labels.tobytes()).decode("ascii"),
-            "width": int(w), "height": int(h)}
+            "width": int(w), "height": int(h), "version": version}
 
 
 @router.get("/mask_slice/{session_id}")
@@ -567,11 +571,14 @@ def api_save_mask(session_id: str, pending: int = 0, image: Optional[str] = None
 
 
 @router.post("/save_labels/{session_id}")
-async def api_save_labels(session_id: str, request: Request, image: str = "") -> dict:
+async def api_save_labels(session_id: str, request: Request, image: str = "",
+                          base: Optional[str] = None) -> dict:
     """Write the cell labels of the 2D ``image`` (the page config's imagePath, empty for
     the sample) to a file beside it, see :meth:`SessionManager.save_labels`. The body is
-    one little-endian uint32 per pixel, plain or as gzip. An image that this browser has
-    sent need not be open: the answer holds the file, which takes no more than the labels."""
+    one little-endian uint32 per pixel, plain or as gzip. ``base`` is the version of the
+    mask file that the page knows: one that was changed since is not replaced (409). An
+    image that this browser has sent need not be open: the answer holds the file, which
+    takes no more than the labels."""
     # (as when the page is loaded: a page can still save after a restart of the server)
     state = await run_in_threadpool(SESSION_MANAGER.get_or_create, session_id)
     path = state.current_path
@@ -598,7 +605,8 @@ async def api_save_labels(session_id: str, request: Request, image: str = "") ->
     labels = np.frombuffer(body, "<u4").reshape(shape)
     try:
         return {"ok": True, **await run_in_threadpool(
-            SESSION_MANAGER.save_labels, state, path or Path("sample.tif"), labels, has_folder=has_folder)}
+            SESSION_MANAGER.save_labels, state, path or Path("sample.tif"), labels, has_folder=has_folder,
+            base=base)}
     except OSError as exc:
         raise APIError(exc.strerror or str(exc)) from exc
 

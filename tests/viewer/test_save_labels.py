@@ -67,7 +67,9 @@ def test_the_file_is_beside_the_image_and_loads_again(client, folder, name, pack
     path = _image(folder, name)
     answer = _save(client, _open(path), _labels(), pack=pack)
     saved = folder / (path.stem + "_masks.tif")
-    assert answer.json() == {"ok": True, "cells": 2, "path": str(saved)}
+    answer = answer.json()
+    assert answer.pop("version")
+    assert answer == {"ok": True, "cells": 2, "path": str(saved)}
     assert sorted(p.name for p in folder.iterdir()) == sorted([name, saved.name])
     assert np.array_equal(tifffile.imread(saved), _labels())
     state = _open(path)

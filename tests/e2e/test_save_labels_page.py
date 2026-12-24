@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import errno
+import re
 
 import imageio.v2 as imageio
 import numpy as np
@@ -336,3 +337,38 @@ def test_cells_of_a_stack_merged_with_the_fill_tool_are_one_cell(page, tmp_path)
     page.get_by_text("Saved 2 cells to v_masks_edited.tif.").wait_for(timeout=10000)
     saved = tifffile.imread(tmp_path / "v_masks_edited.tif")
     assert np.array_equal(saved, np.where(labels == 2, 1, labels))
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_second_window_asks_before_it_replaces_the_file(page, tmp_path, existing):
+    _images(tmp_path, SIZE, names=("a",))
+    if existing:
+        tifffile.imwrite(tmp_path / "a_masks.tif", _cells())
+    saved = tmp_path / ("a_masks_edited.tif" if existing else "a_masks.tif")
+    _open(page, tmp_path / "a.png")
+    other = page.context.new_page()
+    other.goto(page.url)
+    for window, dy in ((page, 0), (other, 120)):
+        _wait_for_image(window, "a.png")
+        if existing:
+            window.wait_for_function("() => maskValues.some((v) => v)")
+        _stroke(window, dy)
+    for _ in range(2):                           # a window can save again and again
+        page.locator("#saveStateButton").click()
+    assert "Saved" in _notice(page)
+    _stroke(page, -120)
+    page.locator("#saveStateButton").click()
+    page.locator(NOTICE).get_by_text(f"Saved {5 if existing else 2} cells").wait_for(timeout=10000)
+    first = tifffile.imread(saved)
+
+    other.locator("#saveStateButton").click()
+    text = _notice(other)
+    assert f"{saved.name} has been changed since, for example in another window" in text
+    assert np.array_equal(tifffile.imread(saved), first)
+    other.locator(NOTICE).get_by_role("button", name="Save anyway").click()
+    other.locator(NOTICE).get_by_text(re.compile(r"Saved \d")).wait_for(timeout=10000)
+    assert not np.array_equal(tifffile.imread(saved), first)
+    page.locator("#saveStateButton").click()     # and now it is this window that has to ask
+    page.locator(NOTICE).get_by_role("button", name="Save anyway").wait_for(timeout=10000)
+    page.locator(NOTICE).get_by_role("button", name="Dismiss").click()
+    other.close()

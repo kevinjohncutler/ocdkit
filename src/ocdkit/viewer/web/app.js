@@ -88,6 +88,7 @@ let directoryPath = CONFIG.directoryPath || null;
 let savedState = CONFIG.savedState || null;  // where the labels of the image are saved
 let lostImage = CONFIG.lostImage || null;    // the image that a reload should have shown
 let hasSidecarMask = Boolean(CONFIG.hasSidecarMask);
+let labelFile = { version: CONFIG.maskVersion };   // the mask file of the image, as this page knows it
 const savedViewerState = ViewerState.loadLocalViewerState(localStateKey);
 let hasPendingSavedNiter = false;
 let pendingSavedNiter = null;
@@ -4456,11 +4457,13 @@ function collectSettings() {
 // segmentation: cell labels, or their N-color groups when N-color is on. They are
 // saved with the first edit, not before: until then the file has the last word.
 async function loadSidecarMask(opening) {
+  const file = labelFile;
   try {
     const res = await fetch('/api/sidecar_mask/' + encodeURIComponent(sessionId));
     if (!res.ok) return;
     const payload = await res.json();
     if (!await showSegmentation(payload, opening)) return;
+    file.version = payload.version;
     if (typeof ViewerHistory.clear === 'function') ViewerHistory.clear();
     updateHistoryButtons();
   } catch (err) {
@@ -4487,6 +4490,7 @@ function saveLabels() {
     image: currentImageName,
     url: `/api/save_labels/${encodeURIComponent(sessionId)}?image=${image}`,
     labels: cellLabels(),
+    file: labelFile,
   });
 }
 
@@ -10994,6 +10998,7 @@ function reinitializeForNewImage(config) {
   savedState = config.savedState || null;
   lostImage = config.lostImage || null;
   hasSidecarMask = Boolean(config.hasSidecarMask);
+  labelFile = { version: config.maskVersion };
 
   // 2. Resize offscreen + mask canvases
   const px = imgWidth * imgHeight;

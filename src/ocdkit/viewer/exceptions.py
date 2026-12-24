@@ -49,6 +49,13 @@ class UnknownSession(NotFound):
     error = "unknown session"
 
 
+class MaskFileChanged(APIError):
+    """The page has not seen what the mask file holds now. ``detail`` has the ``version`` of
+    that file, with which a save goes ahead."""
+
+    status_code = 409
+
+
 class ImageNotOpen(APIError):
     status_code = status.HTTP_409_CONFLICT
     error = "this image is no longer open"

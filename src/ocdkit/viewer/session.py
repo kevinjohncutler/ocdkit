@@ -38,7 +38,7 @@ SESSION_TTL_SECONDS = float(_os.environ.get("OCDKIT_VIEWER_SESSION_TTL", "3600")
 import numpy as np
 from imageio import v2 as imageio
 
-from .exceptions import BadRequest
+from .exceptions import BadRequest, MaskFileChanged
 from .masks import color_new_cells
 from .sample_image import (
     _ensure_spatial_last,
@@ -112,6 +112,11 @@ class _Seen(NamedTuple):
         a network drive can change it when nobody has written the file."""
         return path == self.path and (self.stamp_of(path) == self.stamp
                                       or self.checksum_of(imageio.imread(path)) == self.checksum)
+
+    @property
+    def version(self) -> str:
+        """What a page keeps of this, see ``SessionManager.mask_version``."""
+        return ".".join(map(str, (*self.stamp, self.checksum)))
 
 
 class _Unwritten(NamedTuple):
@@ -204,24 +209,53 @@ def _same_shape(a, b) -> bool:
     return [n for n in a if n > 1] == [n for n in b if n > 1]
 
 
-def _has_shape(path: Path, shape) -> bool:
-    """Whether the file *path* holds an image of *shape*, from its header. Raises OSError
-    if the file cannot be read, which says nothing about what it holds."""
+def _shape_in(path: Path) -> Optional[tuple]:
+    """The shape of the image in the file *path*, from its header, or None if it holds none.
+    Raises OSError if the file cannot be read, which says nothing about what it holds."""
     if not os.path.isfile(path):
-        return False
+        return None
     try:
         if path.suffix.lower() in _TIFF_EXTS:      # (imageio gives the shape of one page)
             import tifffile
             with tifffile.TiffFile(path) as file:
-                found = file.series[0].shape
-        else:
-            from imageio import v3
-            found = v3.improps(path).shape
+                return tuple(file.series[0].shape)
+        from imageio import v3
+        return tuple(v3.improps(path).shape)
     except Exception as exc:
         if getattr(exc, "errno", None):            # (not set if imageio does not know the format)
             raise
+        return None
+
+
+def _has_shape(path: Path, shape) -> bool:
+    """Whether the file *path* holds an image of *shape*. Raises as ``_shape_in`` does."""
+    found = _shape_in(path)
+    return found is not None and _same_shape(found, shape)
+
+
+def _has_twin(image: Path, shape) -> bool:
+    """Whether another image of *shape* (its pixels, without colors) has the name of *image*
+    but for the type: ``foo.tif`` and ``foo.png``. ``foo_masks.tif`` could be of either."""
+    if not image.is_absolute():                    # the sample, which is no file
         return False
-    return _same_shape(found, shape)
+    for ext in sorted(SUPPORTED_IMAGE_EXTS):
+        for path in (image.with_name(image.stem + ext), image.with_name(image.stem + ext.upper())):
+            try:
+                if not os.path.exists(path) or os.path.samefile(path, image):
+                    continue
+                found = _shape_in(path)
+            except OSError:                        # there, but it cannot be read now
+                return True
+            if not found:
+                continue
+            pixels = [found]
+            if found[-1] in (1, 2, 3, 4):
+                pixels.append(found[:-1])
+            if found[0] in (1, 3, 4):
+                pixels.append(found[1:])
+            if any(_same_shape(p, shape) for p in pixels):
+                return True
+    return False
 
 
 def _narrow_labels(arr: np.ndarray) -> np.ndarray:
@@ -723,6 +757,8 @@ class SessionManager:
     # A stack and its projection (``foo.tif`` and ``foo.png``) share that name, so only a file
     # with the shape of the image counts as its mask. An image that finds the name of its
     # edited mask taken by such a file uses its full name instead: ``foo.png_masks_edited.tif``.
+    # So do two images of one shape (see ``_has_twin``). Each shows ``foo_masks.tif`` until it has
+    # a file of its own, which therefore comes first, and neither writes it.
 
     def _fits(self, path: Path, shape) -> bool:
         """Whether *path* holds labels of *shape* (also when they could not be written yet).
@@ -754,8 +790,8 @@ class SessionManager:
 
     def _newest_mask_path(self, source: Path, image: Optional[Path], shape) -> Path:
         """The ``*_edited`` sibling of the mask file *source* if there is one, else *source*."""
-        edited = self._edited_mask_paths(source, image)
-        for path in (*edited, edited[0].with_suffix(source.suffix)):   # other programs write a PNG
+        first, second = self._edited_mask_paths(source, image)
+        for path in (second, first, first.with_suffix(source.suffix)):   # other programs write a PNG
             if self._fits(path, shape):
                 return path
         return source
@@ -763,13 +799,15 @@ class SessionManager:
     def _free_mask_path(self, source: Path, image: Optional[Path], shape) -> Path:
         """The file that the edits of the mask file *source* are written to."""
         first, second = self._edited_mask_paths(source, image)
+        if self._fits(second, shape) or (image is not None and _has_twin(image, shape)):
+            return second
         taken = first in self._unwritten or os.path.exists(first)
         return second if taken and not self._fits(first, shape) else first
 
     @staticmethod
-    def _drawn_mask_path(image: Path) -> Path:
+    def _drawn_mask_path(image: Path, shape) -> Path:
         """The name of a mask for an image that has none, one ``_auto_mask_path`` finds."""
-        return image.with_name(image.stem + "_masks.tif")
+        return image.with_name((image.name if _has_twin(image, shape) else image.stem) + "_masks.tif")
 
     def _mask_destination(self, state: SessionState) -> Optional[Path]:
         """The file the session's mask is saved to (see also ``_lasting``). None when there
@@ -777,7 +815,7 @@ class SessionManager:
         mask, source, image = state.current_mask_volume, state.mask_source_path, state.current_path
         if mask is None or (source is None and (image is None or not mask.any())):
             return None
-        return self._free_mask_path(source or self._drawn_mask_path(image), image, mask.shape)
+        return self._free_mask_path(source or self._drawn_mask_path(image, mask.shape), image, mask.shape)
 
     @staticmethod
     def _lasting(state: SessionState, path: Path) -> Path:
@@ -794,7 +832,7 @@ class SessionManager:
         # both spellings are one file, and that is the one of ``_drawn_mask_path``.
         exts = (".tif", image.suffix) if image.suffix.lower() == ".tif" else (image.suffix, ".tif")
         return [image.with_name(name + suffix + ext)
-                for name in (image.stem, image.name)
+                for name in (image.name, image.stem)
                 for suffix in ("_masks", "_cp_masks", "_masks_edited", "_cp_masks_edited")
                 for ext in exts]
 
@@ -824,7 +862,7 @@ class SessionManager:
                 load = self._newest_mask_path(source, image, shape)
             try:
                 # the original stays the source of the edits
-                self.set_mask(state, load, source_path=source or self._drawn_mask_path(image))
+                self.set_mask(state, load, source_path=source or self._drawn_mask_path(image, shape))
                 return str(load)
             except Exception:
                 return None   # unreadable → leave as it is
@@ -845,38 +883,83 @@ class SessionManager:
         except Exception:
             return None
 
+    def _own_mask_path(self, image: Path, shape) -> Optional[Path]:
+        """As ``_auto_mask_path``, but never OCDKIT_VIEWER_SAMPLE_MASKS of another image."""
+        names, mask = self._mask_names(image), self._auto_mask_path(image, shape)
+        return mask if mask in names else next((path for path in names if self._fits(path, shape)), None)
+
+    def mask_version(self, image: Path, shape, known: str = "", *, read: bool = False) -> str:
+        """Which cells the mask file of a 2D *image* holds: "" without a file, else its stamp
+        and, with *read*, a checksum of the cells. The answer is *known* if that still holds,
+        also with another stamp: a network drive can change it when nobody has written the file."""
+        source = self._own_mask_path(image, shape)
+        if source is None:
+            return ""
+        path = self._newest_mask_path(source, image, shape)
+        parts = known.split(".")
+        old_stamp, old_checksum = parts[:3], parts[3] if len(parts) > 3 else None
+        try:
+            stamp = [str(n) for n in _Seen.stamp_of(path)]
+            if stamp == old_stamp:
+                return known
+            if not (read or old_checksum):
+                return ".".join(stamp)
+            checksum = str(_Seen.checksum_of(imageio.imread(path)))
+        except FileNotFoundError:
+            return ""
+        except Exception:                 # nobody knows what it holds
+            return "unreadable"
+        return known if checksum == old_checksum else ".".join((*stamp, checksum))
+
     def save_labels(self, state: SessionState, image: Path, labels: np.ndarray, *,
-                    has_folder: bool = True) -> dict[str, Any]:
+                    has_folder: bool = True, base: Optional[str] = None) -> dict[str, Any]:
         """Write the cell labels of a 2D *image* to a TIFF beside it: ``foo_masks.tif`` if it
         has no mask file yet, and for as long as that file holds what this session wrote. A
         mask file that was there before stays as it is, and its ``*_edited`` sibling is
         written. Without *has_folder* the image is in no folder of the user. Returns the
-        answer of :meth:`_saved`."""
+        answer of :meth:`_saved`, with the ``version`` of the new file.
+
+        *base* is the :meth:`mask_version` that the page has started from. If the file holds
+        other cells by now, from another window for example, nothing is written and
+        MaskFileChanged is raised."""
         labels = _narrow_labels(labels)
-        new = self._drawn_mask_path(image)
+        new = self._drawn_mask_path(image, labels.shape)
         if not has_folder:
             return self._saved(new.name, labels, None)
-        mask = self._auto_mask_path(image, labels.shape)
-        if mask not in self._mask_names(image):   # none, or OCDKIT_VIEWER_SAMPLE_MASKS of another image
-            mask = None
+        checksum, version = _Seen.checksum_of(labels), ""
 
         def is_own() -> bool:
             return new in state.own_masks and state.own_masks[new].is_in(new)
 
         def write() -> Path:
-            if mask in (None, new):
+            nonlocal version
+            path, stamp = write_file()
+            version = _Seen(path, stamp, checksum).version
+            return path
+
+        def write_file() -> tuple[Path, tuple]:
+            # (a page that has seen a newer file than *new* goes on in that one, which is shown)
+            if mask in (None, new) and (base is None or shown in (None, new)):
                 try:
                     stamp = self._write_mask_atomic(new, labels, is_own, **_LABEL_TIFF)
-                    state.own_masks[new] = _Seen(new, stamp, _Seen.checksum_of(labels))
-                    return new
+                    state.own_masks[new] = _Seen(new, stamp, checksum)
+                    return new, stamp
                 except _NotReplaced:      # from now on all goes to the sibling, which is found first
                     state.own_masks.pop(new, None)
             dest = self._free_mask_path(mask or new, image, labels.shape)
-            self._write_mask_atomic(dest, labels, **_LABEL_TIFF)
-            return dest
+            return dest, self._write_mask_atomic(dest, labels, **_LABEL_TIFF)
 
-        with state.save_lock:             # a second Save must find what the first one made
-            return self._saved((self._edited_mask_path(mask) if mask else new).name, labels, write)
+        # a second Save must find what the first one made, also one from another browser
+        with state.save_lock, _WRITE_LOCKS(image):
+            mask = self._own_mask_path(image, labels.shape)
+            shown = mask and self._newest_mask_path(mask, image, labels.shape)
+            if mask and base is not None and self.mask_version(image, labels.shape, base) != base:
+                now = self.mask_version(image, labels.shape, read=True)
+                if now and now.split(".")[-1] != str(checksum):
+                    raise MaskFileChanged(f"{shown.name} has been changed since, for example in another window",
+                                          detail={"version": now})
+            answer = self._saved((self._edited_mask_path(mask) if mask else new).name, labels, write)
+            return {**answer, "version": version} if "path" in answer else answer
 
     @staticmethod
     def _saved(name: str, labels: np.ndarray, write: Optional[Callable[[], Path]]) -> dict[str, Any]:
@@ -1021,6 +1104,8 @@ class SessionManager:
             # when the image opens without labels of its own
             config["hasSidecarMask"] = (state.current_path is not None
                                         and self._auto_mask_path(state.current_path, (height, width)) is not None)
+            config["maskVersion"] = ("" if state.current_path is None or is_upload(state.current_path)
+                                     else self.mask_version(state.current_path, (height, width)))
             # the edits made here before: the page fetches them (GET /api/state/{key})
             key = state.edits_key()
             config["savedState"] = {"key": key, "exists": STATE_STORE.exists(key)}
@@ -1594,7 +1679,7 @@ class SessionManager:
                 return None
             source, name = state.mask_source_path, dest.name
             if state.current_path is not None:
-                drawn = self._drawn_mask_path(state.current_path)
+                drawn = self._drawn_mask_path(state.current_path, labels.shape)
                 if not any(map(os.path.exists, (source or drawn, dest))):
                     name = drawn.name        # a download without any mask file is no edited one
             write = functools.partial(self._put_mask, state, dest, labels)
@@ -1631,7 +1716,7 @@ class SessionManager:
             state.save_error_path = state.current_path
             logger.error("could not save the edited mask %s: %s", dest, exc)
             raise
-        state.mask_source_path = state.mask_source_path or self._drawn_mask_path(state.current_path)
+        state.mask_source_path = state.mask_source_path or self._drawn_mask_path(state.current_path, labels.shape)
         state.save_error, state.mask_conflict = None, False
         self._unwritten.pop(self._own_key(state), None)
         return dest
