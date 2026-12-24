@@ -75,6 +75,16 @@ def _sent(answer, name, reason, cells=2):
     return tifffile.imread(io.BytesIO(base64.b64decode(answer["tiff"])))
 
 
+def _press_save(state):
+    """The answer to the Save button on the volume of *state*."""
+    from fastapi.testclient import TestClient
+    from ocdkit.viewer.app import create_app
+
+    r = TestClient(create_app(), raise_server_exceptions=False).post(f"/api/save_mask/{state.session_id}")
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
 def test_edited_path_suffix_and_no_double_suffix(tmp_path):
     p = tmp_path / "foo_masks.tif"
     assert SESSION_MANAGER._edited_mask_path(p).name == "foo_masks_edited.tif"
@@ -550,6 +560,8 @@ def test_an_edited_mask_that_cannot_be_read_is_not_replaced(tmp_path):
         pytest.skip("a file cannot be made unreadable here")
     _paint(state, label=6, z=2)
     assert not SESSION_MANAGER.flush_autosave(state) and "Permission denied" in state.save_error
+    labels = _sent(_press_save(state), edited.name, f"{edited.name} cannot be read (Permission denied)", cells=3)
+    assert np.array_equal(labels, state.current_mask_volume) and state.mask_unsaved
     second = _open(img)
     assert second.current_mask_volume is None
     edited.chmod(0o644)
@@ -588,6 +600,8 @@ def test_a_file_that_belongs_to_another_image_is_never_replaced(tmp_path):
         SESSION_MANAGER.save_edited_mask(state)
     with pytest.raises(FileExistsError):
         SESSION_MANAGER._write_mask_atomic(names[0], state.current_mask_volume)
+    reason = f"{names[1].name} already exists and holds the cells of another image"
+    assert np.array_equal(_sent(_press_save(state), names[1].name, reason, cells=1), state.current_mask_volume)
     assert [path.read_bytes() for path in names] == before and "already exists" in state.save_error
     names[1].unlink()
     assert SESSION_MANAGER.flush_autosave(state) and _saved(names[1])

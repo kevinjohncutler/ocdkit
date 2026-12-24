@@ -182,6 +182,27 @@ def test_a_read_only_folder(client, folder):
         folder.chmod(0o700)
 
 
+def test_a_file_that_must_stay_is_not_replaced(client, folder):
+    """Both names of the mask belong to stacks, or the mask cannot be read now."""
+    state = _open(_image(folder))
+    names = [folder / name for name in ("a_masks_edited.tif", "a.png_masks_edited.tif")]
+    for path in names:
+        tifffile.imwrite(path, np.ones((5, *SHAPE), np.uint8), photometric="minisblack")
+    before = [path.read_bytes() for path in names]
+    _check_download(_save(client, state, _labels()), names[1].name,
+                    f"{names[1].name} already exists and holds the cells of another image.")
+    assert [path.read_bytes() for path in names] == before
+    names[1].unlink()
+    assert _save(client, state, _labels()).json()["path"] == str(names[1])
+    names[1].chmod(0)
+    if os.access(names[1], os.R_OK):                      # Windows, or running as root
+        pytest.skip("a file cannot be made unreadable here")
+    _check_download(_save(client, state, _labels(9)), names[1].name,
+                    f"{names[1].name} cannot be read (Permission denied).")
+    names[1].chmod(0o644)
+    assert np.array_equal(tifffile.imread(names[1]), _labels())
+
+
 def test_a_full_disk_leaves_the_last_file(client, folder, monkeypatch):
     state = _open(_image(folder))
     _save(client, state, _labels(5))

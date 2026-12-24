@@ -76,6 +76,14 @@ _LABEL_TIFF = {"compression": "zlib", "photometric": "minisblack"}
 _NO_FOLDER = (errno.EACCES, errno.EPERM, errno.EROFS, errno.ENOENT)
 
 
+class _NotReplaced(FileExistsError):
+    """The file with the name of a mask was left as it is. ``strerror`` completes the
+    sentence that starts with its name."""
+
+    def __init__(self, path: Path, reason: str) -> None:
+        super().__init__(errno.EEXIST, reason, str(path))
+
+
 def _absolute(path) -> Path:
     """*path* made absolute. Symlinks are NOT followed: a linked file stays in the
     folder it was opened from, with the files that belong to it."""
@@ -754,8 +762,8 @@ class SessionManager:
     @staticmethod
     def _saved(dest: Path, labels: np.ndarray, write: Optional[Callable[[], Any]]) -> dict[str, Any]:
         """Save *labels* to *dest* with *write*, and return the answer to the Save button:
-        the number of ``cells`` and the ``path``. Without *write*, or if the folder cannot
-        be written, there is no path but the file itself: its ``name``, its bytes
+        the number of ``cells`` and the ``path``. Without *write*, or if there is no place
+        for the file, there is no path but the file itself: its ``name``, its bytes
         (``tiff``, base64), and the ``reason``."""
         import fastremap
         import tifffile
@@ -765,6 +773,8 @@ class SessionManager:
             try:
                 write()
                 return {**result, "path": str(dest)}
+            except _NotReplaced as exc:
+                reason = f"{dest.name} {exc.strerror}."
             except OSError as exc:
                 if exc.errno not in _NO_FOLDER:
                     raise
@@ -1505,8 +1515,12 @@ class SessionManager:
         import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
         tmp = dest.with_name(f"{dest.name}.{secrets.token_hex(4)}.tmp")
         with _WRITE_LOCKS(dest):
-            if os.path.exists(dest) and not (replace and _has_shape(dest, arr.shape)):
-                raise FileExistsError(errno.EEXIST, "already exists and is not this mask", str(dest))
+            try:
+                taken = os.path.exists(dest) and not (replace and _has_shape(dest, arr.shape))
+            except OSError as exc:
+                raise _NotReplaced(dest, f"cannot be read ({exc.strerror or exc})") from exc
+            if taken:
+                raise _NotReplaced(dest, "already exists and holds the cells of another image")
             try:
                 tifffile.imwrite(str(tmp), arr, **options)
                 _os.replace(tmp, dest)
