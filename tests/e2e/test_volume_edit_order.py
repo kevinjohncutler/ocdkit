@@ -374,6 +374,29 @@ def test_a_stack_in_a_folder_that_cannot_be_written_is_downloaded(page, viewer_s
     assert np.count_nonzero(tifffile.imread(tmp_path / "saved.tif")) == 6 * 36 + 3
 
 
+def test_the_cells_of_another_window_are_not_replaced(page, viewer_server, tmp_path):
+    """The second window to edit a stack is told so, and gets its labels as a download."""
+    path = _stack(tmp_path, "a")
+    window = page.context.browser.new_context().new_page()     # (with a session of its own)
+    _open(page, viewer_server, path)
+    _open(window, viewer_server, path)
+    page.evaluate(STROKE)
+    page.locator("#saveStateButton").click()
+    page.get_by_text("Saved 2 cells to a_masks_edited.tif.").wait_for()
+    saved = (tmp_path / "a_masks_edited.tif").read_bytes()
+    window.evaluate(STROKE)
+    window.locator(NOTICE).get_by_text("holds other cells").wait_for(timeout=6000)
+    with window.expect_download() as download:
+        window.locator(NOTICE).get_by_role("button", name="Try again").click()
+    download.value.save_as(tmp_path / "saved.tif")
+    assert np.count_nonzero(tifffile.imread(tmp_path / "saved.tif")) == 6 * 36 + 3
+    window.wait_for_timeout(2500)                              # (the notice does not come back by itself)
+    text = window.locator(NOTICE).inner_text()
+    assert "holds other cells" in text and "Downloaded 2 cells as a_masks_edited.tif." in text
+    assert (tmp_path / "a_masks_edited.tif").read_bytes() == saved
+    window.context.close()
+
+
 def test_only_the_reload_is_offered_once_the_session_is_lost(page, viewer_server, tmp_path, monkeypatch):
     _open(page, viewer_server, _stack(tmp_path, "a"))
     with _writes_fail(monkeypatch):

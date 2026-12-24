@@ -165,6 +165,31 @@ def test_the_edits_on_an_upload_outlive_the_server(page, tmp_path):
     assert _painted(page) == painted
 
 
+def test_the_labels_of_an_uploaded_stack_outlive_the_server(page, tmp_path):
+    volume, _ = _volume(tmp_path)
+    _upload(page, volume)
+    page.wait_for_function("() => window.__volumeMode")
+    _stroke(page)
+    page.evaluate("async () => { await window.__viewerVolumeEditsSent(); }")
+    painted = _painted(page)
+    SESSION_MANAGER.flush_all()                     # what a restart of the server does
+    remove_uploads()
+    SESSION_MANAGER._sessions.clear()
+    page.reload(wait_until="networkidle")
+    _upload(page, volume)
+    page.wait_for_function("(count) => maskValues.filter((v) => v).length === count", arg=painted, timeout=10000)
+    assert painted > 0
+
+
+def test_earlier_uploads_stay_in_reach(page, tmp_path):
+    _images(tmp_path, SIZE)
+    for name in ("a.png", "b.png"):
+        _upload(page, tmp_path / name)
+    for key, name in (("w", "a.png"), ("s", "b.png")):
+        page.keyboard.press(key)
+        _wait_for_image(page, name)
+
+
 @pytest.mark.parametrize("stack", [False, True], ids=["image", "stack"])
 def test_the_page_asks_for_an_upload_that_a_restart_has_removed(page, tmp_path, stack):
     if stack:
