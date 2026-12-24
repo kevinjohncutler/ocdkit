@@ -3,8 +3,8 @@
  * ViewerLabelFile.save({ image, url, labels, again }) sends the labels to `url`, or
  * nothing for a volume, whose labels are on the server. The server puts the file beside
  * the image. Where it cannot, it sends the file back, and the browser downloads it.
- * A notice says how many cells are in which file, or why there is none, and then offers
- * to try `again` (by default with the same labels).
+ * A notice says how many cells are in which file (in which folder, when the pointer is on
+ * it), or why there is none, and then offers to try `again` (by default with the same labels).
  *
  * The server also writes the labels of a volume by itself. failed({ image, again, label }, reason)
  * tells that this did not work, and settled() that it did: a page has one label file, so it
@@ -29,7 +29,7 @@
         download(answer);
         tell(`${answer.reason} Downloaded ${what} as ${answer.name}.`);
       } else {
-        tell(`Saved ${what} to ${answer.path.split(/[\\/]/).pop()}.`);
+        tell(`Saved ${what} to ${answer.path.split(/[\\/]/).pop()}.`, answer.path);
       }
     } catch (err) {
       if (err.message === 'unknown session') global.__viewerShowSessionLost();
@@ -54,10 +54,10 @@
     if (failing) hide();
   }
 
-  function tell(text) {
+  function tell(text, title) {
     clearTimeout(hideTimer);
     failing = false;
-    global.ViewerNotice.show(NOTICE, text);
+    global.ViewerNotice.show(NOTICE, text, { title });
     hideTimer = setTimeout(hide, SHOWN_MS);
   }
 

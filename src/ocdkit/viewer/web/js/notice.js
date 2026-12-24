@@ -1,7 +1,7 @@
 /* notice.js: messages at the top of the page that stay until they are settled.
  *
  *   ViewerNotice.show('save', 'Your edits are not saved.',
- *                     { actions: [{ label: 'Try again', onClick: retry }] });
+ *                     { actions: [{ label: 'Try again', onClick: retry }], title: 'more, on hover' });
  *   ViewerNotice.hide('save');
  *
  * Showing an id again replaces its message. Loaded first, so that every other
@@ -13,7 +13,7 @@
   const notices = new Map();  // id -> element
   let stack = null;
 
-  function show(id, text, { actions = [] } = {}) {
+  function show(id, text, { actions = [], title = '' } = {}) {
     hide(id);
     if (!stack) {
       stack = document.createElement('div');
@@ -26,6 +26,7 @@
     notice.setAttribute('role', 'alert');
     const message = document.createElement('span');
     message.textContent = text;
+    if (title) message.title = title;
     notice.appendChild(message);
     actions.forEach(({ label, onClick }) => {
       const button = document.createElement('button');

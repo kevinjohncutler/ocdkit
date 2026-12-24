@@ -587,7 +587,7 @@ async def api_save_labels(session_id: str, request: Request, image: str = "") ->
     labels = np.frombuffer(body, "<u4").reshape(shape)
     try:
         return {"ok": True, **await run_in_threadpool(
-            SESSION_MANAGER.save_labels, path or Path("sample.tif"), labels, has_folder=has_folder)}
+            SESSION_MANAGER.save_labels, state, path or Path("sample.tif"), labels, has_folder=has_folder)}
     except OSError as exc:
         raise APIError(exc.strerror or str(exc)) from exc
 

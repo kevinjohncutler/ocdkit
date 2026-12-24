@@ -1728,9 +1728,11 @@
     document.querySelectorAll('[title]').forEach(adoptTitle);
     // Code that sets a title later (a label that changes with state, a node added
     // after load) would otherwise get the browser's native tooltip on top of
-    // ours: adopt those titles as they appear.
+    // ours: adopt those titles as they appear. An element that is removed under the
+    // pointer sends no pointerout: its tooltip goes away here.
     if (typeof MutationObserver === 'function') {
       new MutationObserver(function (records) {
+        if (tooltipState.target && !tooltipState.target.isConnected) hideTooltip();
         records.forEach(function (r) {
           if (r.type === 'attributes') {
             if (r.target.nodeType === 1 && r.target.hasAttribute('title')) adoptTitle(r.target);

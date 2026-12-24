@@ -12,7 +12,7 @@ from ocdkit.utils.gpu import (
     to_device, from_device, torch_zoom,
     ensure_torch, torch_and, empty_cache,
     get_device, resolve_device, seed_all,
-    torch_CPU, torch_GPU, ARM,
+    torch_CPU, torch_GPU, ARM, triton_ready,
 )
 
 
@@ -241,3 +241,38 @@ class TestTorchZoom:
         y = torch_zoom(x, scale_factor=0.5, dim=2)
         assert y.device.type == torch_GPU.type
         assert y.shape[-2:] == (2, 3)
+
+
+class TestTritonReady:
+    """Triton is installed with PyTorch on Linux, but cannot start without a C compiler and the Python headers."""
+
+    @pytest.fixture(autouse=True)
+    def fresh(self):
+        triton_ready.cache_clear()
+        yield
+        triton_ready.cache_clear()
+
+    def test_false_when_it_cannot_start(self, monkeypatch, caplog):
+        import sys
+        import types
+
+        class Active:
+            def get_current_device(self):
+                raise RuntimeError("gcc: Python.h: No such file or directory")
+
+        runtime = types.ModuleType("triton.runtime")
+        runtime.driver = types.SimpleNamespace(active=Active())
+        triton = types.ModuleType("triton")
+        triton.runtime = runtime
+        monkeypatch.setitem(sys.modules, "triton", triton)
+        monkeypatch.setitem(sys.modules, "triton.runtime", runtime)
+        assert triton_ready() is False
+        assert "C compiler" in caplog.text
+
+    @pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
+    def test_simplex_noise_falls_back(self, monkeypatch):
+        from ocdkit.noise import simplex
+        args = dict(shape=(32, 32), scales=[8.0, 5.0], seeds=[1, 2], device="cuda")
+        first = simplex.simplex_noise_batched(**args)
+        monkeypatch.setattr(simplex, "triton_ready", lambda: False)
+        torch.testing.assert_close(simplex.simplex_noise_batched(**args), first, atol=1e-6, rtol=0)

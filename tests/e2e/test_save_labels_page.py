@@ -39,6 +39,7 @@ def test_save_writes_the_cells_and_not_their_colors(page, tmp_path):
     page.keyboard.press("ControlOrMeta+s")
     assert _notice(page) == "Saved 3 cells to a_masks_edited.tif."
     saved = tmp_path / "a_masks_edited.tif"
+    assert page.locator(NOTICE).get_by_text("Saved 3 cells").get_attribute("data-tooltip") == str(saved)
     assert np.array_equal(tifffile.imread(saved), _cells())
     assert np.array_equal(imageio.imread(tmp_path / "a_masks.png"), _cells())
 
@@ -50,7 +51,10 @@ def test_save_writes_the_cells_and_not_their_colors(page, tmp_path):
     labels = tifffile.imread(saved)
     new = labels == 901
     assert new.any() and np.array_equal(np.where(new, 0, labels), np.where(new, 0, _cells()))
+    page.locator(NOTICE).get_by_text("Saved 4 cells").hover()
+    page.locator(".omni-tooltip.visible").get_by_text(str(saved)).wait_for()
     page.locator(NOTICE).wait_for(state="detached", timeout=10000)
+    page.locator(".omni-tooltip.visible").wait_for(state="detached", timeout=2000)
 
     # the file is what a page without saved edits opens with
     _wait_until_saved(page)
@@ -61,11 +65,23 @@ def test_save_writes_the_cells_and_not_their_colors(page, tmp_path):
     assert np.array_equal(np.reshape(shown, labels.shape), labels)
 
 
+def test_another_image_in_the_window_brings_its_masks(page, tmp_path):
+    _images(tmp_path, SIZE)
+    tifffile.imwrite(tmp_path / "b_masks.tif", _cells())
+    for name, cells in (("a.png", 0), ("b.png", 40000), ("a.png", 0)):
+        _open(page, tmp_path / name)
+        page.wait_for_function("(n) => maskValues.filter((v) => v).length === n", arg=cells, timeout=10000)
+    _stroke(page)
+    page.locator("#saveStateButton").click()
+    assert _notice(page) == "Saved 1 cell to a_masks.tif."
+    assert np.array_equal(tifffile.imread(tmp_path / "b_masks.tif"), _cells())
+
+
 def test_save_downloads_the_labels_of_the_sample(page, tmp_path):
     _stroke(page)
     with page.expect_download() as download:
         page.locator("#saveStateButton").click()
-    assert download.value.suggested_filename.endswith("_masks_edited.tif")
+    assert download.value.suggested_filename.endswith("_masks.tif")
     download.value.save_as(tmp_path / "labels.tif")
     painted = page.evaluate("() => maskValues.reduce((n, v) => n + (v ? 1 : 0), 0)")
     assert np.count_nonzero(tifffile.imread(tmp_path / "labels.tif")) == painted > 0
@@ -87,7 +103,7 @@ def test_a_failed_save_says_why(page, tmp_path, monkeypatch):
     assert "The cells of a.png are not saved to a file (No space left on device" in _notice(page)
     monkeypatch.setattr(SESSION_MANAGER, "_write_mask_atomic", write)
     page.locator(NOTICE).get_by_role("button", name="Try again").click()
-    page.get_by_text("Saved 1 cell to a_masks_edited.tif.").wait_for(timeout=10000)
+    page.get_by_text("Saved 1 cell to a_masks.tif.").wait_for(timeout=10000)
 
 
 def _volume(folder):
@@ -125,7 +141,7 @@ def _download(page, path):
     """The labels that Save sends to the browser."""
     with page.expect_download() as download:
         page.locator("#saveStateButton").click()
-    assert download.value.suggested_filename == path.stem + "_masks_edited.tif"
+    assert download.value.suggested_filename == path.stem + "_masks.tif"
     saved = path.with_name("saved.tif")
     download.value.save_as(saved)
     return tifffile.imread(saved)
@@ -139,7 +155,7 @@ def test_save_downloads_the_labels_of_an_uploaded_volume(page, tmp_path):
     saved = _download(page, volume)
     assert saved.shape == labels.shape and np.unique(saved).size == 2
     assert _notice(page) == ("This image has no folder on the server. "
-                             "Downloaded 1 cell as v_masks_edited.tif.")
+                             "Downloaded 1 cell as v_masks.tif.")
     assert sorted(path.name for path in tmp_path.iterdir()) == ["saved.tif", "v.tif"]
 
 

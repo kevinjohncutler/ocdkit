@@ -390,6 +390,8 @@ class SessionState:
     save_error_path: Optional[Path] = None   # ... and the image that it was for
     mask_conflict: bool = False        # it failed because the file has cells of somebody else
     save_timer: Any = field(default=None, compare=False, repr=False)  # debounce timer for autosave
+    # the mask files that this session made for 2D images, by path, as it wrote them: _Seen
+    own_masks: dict = field(default_factory=dict)
     # Whoever changes the mask or needs all of it unchanged holds ``lock``. A save
     # holds it only while it copies the labels, and ``save_lock`` (always taken
     # first) until they are written, so an older copy never overwrites a newer one.
@@ -758,7 +760,7 @@ class SessionManager:
     @staticmethod
     def _drawn_mask_path(image: Path) -> Path:
         """The name of a mask for an image that has none, one ``_auto_mask_path`` finds."""
-        return image.with_name(image.stem + "_masks" + image.suffix)
+        return image.with_name(image.stem + "_masks.tif")
 
     def _mask_destination(self, state: SessionState) -> Optional[Path]:
         """The file the session's mask is saved to (see also ``_lasting``). None when there
@@ -779,11 +781,13 @@ class SessionManager:
         """Every name of a mask of *image*, of the image's own type or a TIFF."""
         # Prefer the BASE mask (so it stays the source + _maybe_auto_mask resumes
         # from its *_edited sibling); fall back to a standalone *_edited only when
-        # no base exists.
+        # no base exists. Beside ``foo.TIF``, ``foo_masks.tif`` comes first: on many drives
+        # both spellings are one file, and that is the one of ``_drawn_mask_path``.
+        exts = (".tif", image.suffix) if image.suffix.lower() == ".tif" else (image.suffix, ".tif")
         return [image.with_name(name + suffix + ext)
                 for name in (image.stem, image.name)
                 for suffix in ("_masks", "_cp_masks", "_masks_edited", "_cp_masks_edited")
-                for ext in (image.suffix, ".tif")]
+                for ext in exts]
 
     def _auto_mask_path(self, image: Optional[Path], shape) -> Optional[Path]:
         """The mask file of an *image* of *shape*: env override, else a sibling named
@@ -832,41 +836,63 @@ class SessionManager:
         except Exception:
             return None
 
-    def save_labels(self, image: Path, labels: np.ndarray, *, has_folder: bool = True) -> dict[str, Any]:
-        """Write the cell labels of a 2D *image* to its ``*_masks_edited`` TIFF, beside
-        it. Without *has_folder* the image is in no folder of the user. Returns the answer
-        of :meth:`_saved`."""
+    def save_labels(self, state: SessionState, image: Path, labels: np.ndarray, *,
+                    has_folder: bool = True) -> dict[str, Any]:
+        """Write the cell labels of a 2D *image* to a TIFF beside it: ``foo_masks.tif`` if it
+        has no mask file yet, and for as long as that file holds what this session wrote. A
+        mask file that was there before stays as it is, and its ``*_edited`` sibling is
+        written. Without *has_folder* the image is in no folder of the user. Returns the
+        answer of :meth:`_saved`."""
         labels = _narrow_labels(labels)
+        new = self._drawn_mask_path(image)
+        if not has_folder:
+            return self._saved(new.name, labels, None)
         mask = self._auto_mask_path(image, labels.shape)
         if mask not in self._mask_names(image):   # none, or OCDKIT_VIEWER_SAMPLE_MASKS of another image
-            mask = self._drawn_mask_path(image)
-        dest = self._free_mask_path(mask, image, labels.shape)
-        write = functools.partial(self._write_mask_atomic, dest, labels, **_LABEL_TIFF)
-        return self._saved(dest, labels, write if has_folder else None)
+            mask = None
+
+        def is_own() -> bool:
+            return new in state.own_masks and state.own_masks[new].is_in(new)
+
+        def write() -> Path:
+            if mask in (None, new):
+                try:
+                    stamp = self._write_mask_atomic(new, labels, is_own, **_LABEL_TIFF)
+                    state.own_masks[new] = _Seen(new, stamp, _Seen.checksum_of(labels))
+                    return new
+                except _NotReplaced:      # from now on all goes to the sibling, which is found first
+                    state.own_masks.pop(new, None)
+            dest = self._free_mask_path(mask or new, image, labels.shape)
+            self._write_mask_atomic(dest, labels, **_LABEL_TIFF)
+            return dest
+
+        with state.save_lock:             # a second Save must find what the first one made
+            return self._saved((self._edited_mask_path(mask) if mask else new).name, labels, write)
 
     @staticmethod
-    def _saved(dest: Path, labels: np.ndarray, write: Optional[Callable[[], Any]]) -> dict[str, Any]:
-        """Save *labels* to *dest* with *write*, and return the answer to the Save button:
-        the number of ``cells`` and the ``path``. Without *write*, or if there is no place
-        for the file, there is no path but the file itself: its ``name``, its bytes
-        (``tiff``, base64), and the ``reason``."""
+    def _saved(name: str, labels: np.ndarray, write: Optional[Callable[[], Path]]) -> dict[str, Any]:
+        """Save *labels* with *write*, which returns the file, and return the answer to the
+        Save button: the number of ``cells`` and the ``path``. Without *write*, or if there
+        is no place for the file, there is no path but the file itself: a ``name`` for it
+        (that of the file in its place, if there is one), its bytes (``tiff``, base64), and
+        the ``reason``."""
         import fastremap
         import tifffile
         result: dict[str, Any] = {"cells": int(np.count_nonzero(fastremap.unique(labels)))}
         reason = "This image has no folder on the server."
         if write is not None:
             try:
-                write()
-                return {**result, "path": str(dest)}
+                return {**result, "path": str(write())}
             except _NotReplaced as exc:
-                reason = f"{dest.name} {exc.strerror}."
+                name = Path(exc.filename).name
+                reason = f"{name} {exc.strerror}."
             except OSError as exc:
                 if exc.errno not in _NO_FOLDER:
                     raise
                 reason = f"The folder of the image cannot be written ({exc.strerror})."
         buffer = io.BytesIO()
         tifffile.imwrite(buffer, _narrow_labels(labels), **_LABEL_TIFF)
-        return {**result, "name": dest.name, "reason": reason,
+        return {**result, "name": name, "reason": reason,
                 "tiff": base64.b64encode(buffer.getvalue()).decode("ascii")}
 
     def _maybe_auto_mask(self, state: SessionState) -> None:
@@ -1535,12 +1561,17 @@ class SessionManager:
             dest, labels = self._take_mask(state)
             if dest is None:
                 return None
+            source, name = state.mask_source_path, dest.name
+            if state.current_path is not None:
+                drawn = self._drawn_mask_path(state.current_path)
+                if not any(map(os.path.exists, (source or drawn, dest))):
+                    name = drawn.name        # a download without any mask file is no edited one
             write = functools.partial(self._put_mask, state, dest, labels)
             if is_upload(dest):              # only the viewer finds that file: send it as well
                 with suppress(Exception):
                     write()
                 write = None
-            answer = self._saved(dest, labels, write)
+            answer = self._saved(name, labels, write)
             with state.lock:
                 if state.mask_conflict and "tiff" in answer and state.save_timer is None:
                     # saved in the browser, and not edited since: opened again, the volume has the file's cells
@@ -1559,8 +1590,8 @@ class SessionManager:
             state.mask_unsaved = False           # (such an edit sets it again)
             return dest, labels
 
-    def _put_mask(self, state: SessionState, dest: Path, labels: np.ndarray) -> None:
-        """Write what ``_take_mask`` gave."""
+    def _put_mask(self, state: SessionState, dest: Path, labels: np.ndarray) -> Path:
+        """Write what ``_take_mask`` gave. Returns *dest*."""
         try:
             state.mask_seen = self._write_labels(self._lasting(state, dest), labels, state.mask_seen)
         except Exception as exc:
@@ -1572,6 +1603,7 @@ class SessionManager:
         state.mask_source_path = state.mask_source_path or self._drawn_mask_path(state.current_path)
         state.save_error, state.mask_conflict = None, False
         self._unwritten.pop(self._own_key(state), None)
+        return dest
 
     def _write_labels(self, dest: Path, labels: np.ndarray, seen: Optional[_Seen]) -> _Seen:
         """Write the labels of a volume, unless *dest* holds others than were *seen* there."""

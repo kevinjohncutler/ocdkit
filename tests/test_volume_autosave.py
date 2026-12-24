@@ -377,6 +377,19 @@ def test_edit_that_cannot_be_saved_comes_back_with_its_volume(locked_folder, tmp
     assert _saved(locked_folder / "vol_masks_edited.tif")
 
 
+def test_a_download_is_named_as_an_edit_only_of_a_file(locked_folder):
+    """Labels drawn on a volume without a mask file are no edited version of anything."""
+    locked_folder.chmod(0o755)
+    state = _open(_volume(locked_folder, "bare", masks=False))
+    locked_folder.chmod(0o555)
+    _paint(state)
+    _sent(_press_save(state), "bare_masks.tif", "Permission denied", cells=1)
+    locked_folder.chmod(0o755)
+    assert _press_save(state)["path"] == str(locked_folder / "bare_masks_edited.tif")
+    locked_folder.chmod(0o555)
+    _sent(_press_save(state), "bare_masks_edited.tif", "Permission denied", cells=1)
+
+
 @pytest.mark.parametrize("button", ["open_mask", "auto_mask"])
 def test_edits_are_not_in_their_own_way_when_no_other_mask_was_opened(locked_folder, tmp_path, button):
     """The labels stay open, so they are saved as soon as their folder can be written."""
@@ -413,7 +426,7 @@ def test_save_of_an_uploaded_volume_sends_the_file(tmp_path, monkeypatch):
     state = SESSION_MANAGER.get(sid)
     _paint(state)
     _paint(state, label=6, z=2)
-    labels = _sent(client.post(f"/api/save_mask/{sid}").json(), "scan_masks_edited.tif", "no folder")
+    labels = _sent(client.post(f"/api/save_mask/{sid}").json(), "scan_masks.tif", "no folder")
     assert np.array_equal(labels, state.current_mask_volume) and labels.dtype == np.uint8
     client.post("/api/open_image", json={"sessionId": sid, "path": config["imagePath"]})
     assert _painted(state.current_mask_volume)           # it is there until the server stops
@@ -644,18 +657,26 @@ def test_images_with_one_stem_keep_their_own_masks(tmp_path, volume_first):
             _paint(state, label, z)
             assert SESSION_MANAGER.flush_autosave(state), state.save_error
 
+    flat_state = _open(flat)
+
     def save_flat():
         for label in (7, 9):
-            SESSION_MANAGER.save_labels(flat, np.full((30, 30), label, np.uint32))
+            SESSION_MANAGER.save_labels(flat_state, flat, np.full((30, 30), label, np.uint32))
 
     first, second = (save_volume, save_flat) if volume_first else (save_flat, save_volume)
     for save in (first, second, first):                  # each goes on in its own file
         save()
-    assert len(list(tmp_path.iterdir())) == 4
+    assert {p.name for p in tmp_path.iterdir()} == {"vol.tif", "vol.png", "vol_masks.tif", "vol_masks_edited.tif"}
     volume = _open(img)
     assert _painted(volume.current_mask_volume) and _painted(volume.current_mask_volume, 6, 2)
     assert (SESSION_MANAGER.sidecar_mask_2d(_open(flat)) == 9).all()
     assert volume.files == [flat, img]
+    # another session leaves both files alone
+    saved = SESSION_MANAGER.save_labels(_open(flat), flat, np.full((30, 30), 4, np.uint32))
+    assert saved["path"] == str(tmp_path / "vol.png_masks_edited.tif")
+    assert (SESSION_MANAGER.sidecar_mask_2d(_open(flat)) == 4).all()
+    assert (tifffile.imread(tmp_path / "vol_masks.tif") == 9).all()
+    assert np.array_equal(_open(img).current_mask_volume, volume.current_mask_volume)
 
 
 def test_a_mask_of_another_shape_hides_none(tmp_path):

@@ -30,9 +30,12 @@ dependencies = [
     "dask[array]",
     "natsort",
     "numba",
-    # Zeiss .czi reader: no wheels for Python 3.14 and later, where pip would have to
-    # compile it. ocdkit.io.image._czi_file explains that when a .czi file is opened.
-    "aicspylibczi; python_version < '3.14'",
+    # .czi files: aicspylibczi where it has wheels (it would have to be compiled
+    # for Python 3.14 and later, and on ARM Linux and Windows), otherwise czifile,
+    # which is pure Python and has the interface ocdkit.io uses from Python 3.12. Python
+    # 3.11 on ARM gets neither: ocdkit.io.image._czi_reader explains that when a .czi file is opened.
+    "aicspylibczi; python_version < '3.14' and platform_machine != 'aarch64' and platform_machine != 'ARM64'",
+    "czifile>=2026.3.12; python_version >= '3.14' or (python_version >= '3.12' and (platform_machine == 'aarch64' or platform_machine == 'ARM64'))",
     "ncolor>=1.5.1",
     "cmap",
     "tqdm",

@@ -1830,6 +1830,7 @@ button:not(:disabled):hover {
   transition: opacity 0.12s ease, transform 0.12s ease;
   pointer-events: none;
   white-space: pre-line;
+  overflow-wrap: anywhere;   /* (paths) */
 }
 
 .omni-tooltip.visible {
@@ -1921,6 +1922,10 @@ button:not(:disabled):hover {
   -webkit-backdrop-filter: blur(var(--control-blur));
   font-size: 0.8rem;
   line-height: 1.3;
+}
+
+.viewer-notice > span {
+  overflow-wrap: anywhere;   /* (long file names) */
 }
 
 .viewer-notice > span:last-child {   /* no buttons */

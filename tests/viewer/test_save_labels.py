@@ -66,7 +66,7 @@ def _save(client, state, labels, image=None, pack=gzip.compress):
 def test_the_file_is_beside_the_image_and_loads_again(client, folder, name, pack):
     path = _image(folder, name)
     answer = _save(client, _open(path), _labels(), pack=pack)
-    saved = folder / (path.stem + "_masks_edited.tif")
+    saved = folder / (path.stem + "_masks.tif")
     assert answer.json() == {"ok": True, "cells": 2, "path": str(saved)}
     assert sorted(p.name for p in folder.iterdir()) == sorted([name, saved.name])
     assert np.array_equal(tifffile.imread(saved), _labels())
@@ -87,27 +87,15 @@ def test_the_file_is_small_and_lossless(client, folder, top, dtype):
         assert np.array_equal(page.asarray(), _labels(top))
 
 
-@pytest.mark.parametrize("mask", ["a_masks.png", "a_masks.tif", "a_cp_masks.png"])
-def test_the_original_masks_stay_as_they_are(client, folder, mask):
-    path = _image(folder)
-    imageio.imwrite(folder / mask, _labels(9).astype(np.uint8))
-    before = (folder / mask).read_bytes()
-    for top in (5, 6):   # the second time replaces the first
-        answer = _save(client, _open(path), _labels(top)).json()
-        assert answer["path"] == str(folder / mask.replace("masks", "masks_edited").replace(".png", ".tif"))
-        assert np.array_equal(SESSION_MANAGER.sidecar_mask_2d(_open(path)), _labels(top))
-    assert (folder / mask).read_bytes() == before
-    assert len(list(folder.iterdir())) == 3
-
-
 def test_the_masks_of_the_sample_are_not_those_of_its_neighbor(client, folder, monkeypatch):
     sample, neighbor = _image(folder), _image(folder, "b.png")
     tifffile.imwrite(folder / "a_masks.tif", _labels())
     monkeypatch.setenv("OCDKIT_VIEWER_SAMPLE_MASKS", str(folder / "a_masks.tif"))
     for image, top in ((sample, 7), (neighbor, 9)):
         assert _save(client, _open(image), _labels(top)).json()["ok"]
+    assert np.array_equal(tifffile.imread(folder / "a_masks.tif"), _labels())
     assert np.array_equal(tifffile.imread(folder / "a_masks_edited.tif"), _labels(7))
-    assert np.array_equal(tifffile.imread(folder / "b_masks_edited.tif"), _labels(9))
+    assert np.array_equal(tifffile.imread(folder / "b_masks.tif"), _labels(9))
 
 
 def test_an_edited_mask_of_another_program_still_loads(folder):
@@ -121,8 +109,9 @@ def _check_download(answer, name, reason):
     answer = answer.json()
     assert "path" not in answer and answer["cells"] == 2
     assert answer["name"] == name and reason in answer["reason"]
-    data = io.BytesIO(base64.b64decode(answer["tiff"]))
-    assert tifffile.imread(data).dtype == np.uint8
+    labels = tifffile.imread(io.BytesIO(base64.b64decode(answer["tiff"])))
+    assert labels.dtype == np.uint8 and np.unique(labels).size == 3
+    return labels
 
 
 def _upload(client, session, name="cells.png", shape=SHAPE):
@@ -135,9 +124,11 @@ def _upload(client, session, name="cells.png", shape=SHAPE):
 
 def test_an_uploaded_image_has_no_folder(client):
     session = SESSION_MANAGER.get_or_create(None)
-    _upload(client, session)
-    _check_download(_save(client, session, _labels()), "cells_masks_edited.tif", "no folder")
-    assert not list(session.current_path.parent.glob("cells_masks*"))
+    _upload(client, session, "zürich 1.png")
+    for _ in range(2):
+        labels = _check_download(_save(client, session, _labels()), "zürich 1_masks.tif", "no folder")
+        assert np.array_equal(labels, _labels())
+    assert not list(session.current_path.parent.glob("*_masks*"))   # not picked up by another upload of that name
 
 
 @pytest.mark.parametrize("gone", ["another tab", "restart"])
@@ -151,7 +142,7 @@ def test_an_uploaded_image_that_is_gone_can_still_be_saved(client, folder, gone)
         assert not os.path.exists(image)
     else:
         _upload(client, session, "other.png", (8, 8))
-    _check_download(_save(client, session, _labels(), image), "cells_masks_edited.tif", "no folder")
+    _check_download(_save(client, session, _labels(), image), "cells_masks.tif", "no folder")
     assert _save(client, session, _labels()[:-1], image).status_code == 400
     # only what this browser has sent, and never an image in a folder of the user
     other = SESSION_MANAGER.get_or_create(None)
@@ -168,7 +159,7 @@ def test_the_sample_has_no_folder(client, monkeypatch):
     state = SESSION_MANAGER.get_or_create(None)
     labels = np.zeros(state.current_image.shape[:2], np.uint32)
     labels[0, :2] = 1, 2
-    _check_download(_save(client, state, labels), "sample_masks_edited.tif", "no folder")
+    _check_download(_save(client, state, labels), "sample_masks.tif", "no folder")
 
 
 @pytest.mark.skipif(sys.platform == "win32" or not hasattr(os, "geteuid") or os.geteuid() == 0,
@@ -177,30 +168,35 @@ def test_a_read_only_folder(client, folder):
     state = _open(_image(folder))
     folder.chmod(0o500)
     try:
+        _check_download(_save(client, state, _labels()), "a_masks.tif", "Permission denied")
+        folder.chmod(0o700)
+        imageio.imwrite(folder / "a_masks.png", _labels(9).astype(np.uint8))
+        folder.chmod(0o500)
         _check_download(_save(client, state, _labels()), "a_masks_edited.tif", "Permission denied")
     finally:
         folder.chmod(0o700)
 
 
 def test_a_file_that_must_stay_is_not_replaced(client, folder):
-    """Both names of the mask belong to stacks, or the mask cannot be read now."""
+    """All names of the mask belong to stacks, or the mask cannot be read now."""
     state = _open(_image(folder))
-    names = [folder / name for name in ("a_masks_edited.tif", "a.png_masks_edited.tif")]
+    names = [folder / name for name in ("a_masks.tif", "a_masks_edited.tif", "a.png_masks_edited.tif")]
     for path in names:
         tifffile.imwrite(path, np.ones((5, *SHAPE), np.uint8), photometric="minisblack")
     before = [path.read_bytes() for path in names]
-    _check_download(_save(client, state, _labels()), names[1].name,
-                    f"{names[1].name} already exists and holds the cells of another image.")
+    last = names[-1]
+    _check_download(_save(client, state, _labels()), last.name,
+                    f"{last.name} already exists and holds the cells of another image.")
     assert [path.read_bytes() for path in names] == before
-    names[1].unlink()
-    assert _save(client, state, _labels()).json()["path"] == str(names[1])
-    names[1].chmod(0)
-    if os.access(names[1], os.R_OK):                      # Windows, or running as root
+    last.unlink()
+    assert _save(client, state, _labels()).json()["path"] == str(last)
+    last.chmod(0)
+    if os.access(last, os.R_OK):                          # Windows, or running as root
         pytest.skip("a file cannot be made unreadable here")
-    _check_download(_save(client, state, _labels(9)), names[1].name,
-                    f"{names[1].name} cannot be read (Permission denied).")
-    names[1].chmod(0o644)
-    assert np.array_equal(tifffile.imread(names[1]), _labels())
+    _check_download(_save(client, state, _labels(9)), last.name,
+                    f"{last.name} cannot be read (Permission denied).")
+    last.chmod(0o644)
+    assert np.array_equal(tifffile.imread(last), _labels())
 
 
 def test_a_full_disk_leaves_the_last_file(client, folder, monkeypatch):
@@ -210,19 +206,33 @@ def test_a_full_disk_leaves_the_last_file(client, folder, monkeypatch):
     def full(*args, **kwargs):
         raise OSError(errno.ENOSPC, "No space left on device")
 
-    monkeypatch.setattr(os, "replace", full)
-    answer = _save(client, state, _labels(6))
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", full)
+        answer = _save(client, state, _labels(6))
     assert answer.status_code == 500
     assert "No space left on device" in answer.json()["error"]
-    assert np.array_equal(tifffile.imread(folder / "a_masks_edited.tif"), _labels(5))
+    assert np.array_equal(tifffile.imread(folder / "a_masks.tif"), _labels(5))
+    assert _save(client, state, _labels(6)).json()["path"] == str(folder / "a_masks.tif")   # there is space again
     assert len(list(folder.iterdir())) == 2
 
 
 def test_labels_of_another_image_are_refused(client, folder):
     state = _open(_image(folder))
-    assert _save(client, state, _labels(), image=str(folder / "b.png")).status_code == 409
-    assert _save(client, state, _labels()[:-1]).status_code == 400
-    assert _save(client, state, np.zeros((400, 600))).status_code == 400
-    assert _save(client, state, np.zeros((400, 600)), pack=bytes).status_code == 400
-    assert _save(client, state, _labels(), pack=lambda data: gzip.compress(data)[:20] + b"?" * 40).status_code == 400
+
+    def refused(status, labels=_labels(), **options):
+        answer = _save(client, state, labels, **options)
+        assert answer.status_code == status and (answer.json().get("detail") or answer.json()["error"])
+
+    def all_refused():
+        refused(409, image=str(folder / "b.png"))
+        refused(400, _labels()[:-1])
+        refused(400, np.zeros((400, 600)))
+        refused(400, np.zeros((400, 600)), pack=bytes)
+        refused(400, pack=lambda data: data[:-4])
+        refused(400, pack=lambda data: gzip.compress(data)[:20] + b"?" * 40)
+
+    all_refused()
     assert [p.name for p in folder.iterdir()] == ["a.png"]
+    assert _save(client, state, _labels()).json()["path"] == str(folder / "a_masks.tif")
+    all_refused()
+    assert np.array_equal(tifffile.imread(folder / "a_masks.tif"), _labels())

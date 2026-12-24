@@ -157,6 +157,94 @@ def test_2d_switching_modes_keeps_the_labels(page2d):
         assert np.array_equal(_mask(pg), labels), mode       # labels come back unchanged
 
 
+@pytest.mark.parametrize("mode", MODES)
+def test_2d_save_writes_cell_labels_next_to_the_image(browser, viewer_server, tmp_path, mode):
+    """Ctrl+S (or the Save button) writes the cells, not the N-color groups, and opening the image loads them."""
+    tifffile = pytest.importorskip("tifffile")
+    image = tmp_path / "cells.tif"
+    tifffile.imwrite(image, (np.arange(120 * 160) % 251).astype(np.uint8).reshape(120, 160))
+    pg = _new_page(browser, viewer_server["url"])
+
+    def open_image():
+        pg.evaluate("(path) => { ViewerFileNav.openImageByPath(path); }", str(image))
+        pg.wait_for_function("(path) => currentImagePath === path && imgWidth === 160", arg=str(image), timeout=15000)
+        pg.wait_for_timeout(500)
+
+    open_image()
+    labels = _labels_2d(160, 120)
+    b64 = base64.b64encode(labels.astype("<u4").tobytes()).decode()
+    _set_mode(pg, "sequential")
+    pg.evaluate("""([b64, w, h]) => {
+        applySegmentationMask({ mask: b64, width: w, height: h }, { forceInstanceMask: true });
+        updateMaxLabelFromMask(); draw(); }""", [b64, 160, 120])
+    _set_mode(pg, mode)
+    pg.evaluate("() => setViewOrientation(Math.PI / 2, true)")          # the view does not change what is saved
+    pg.mouse.move(*_client_xy(pg, 20, 20))
+    pg.keyboard.press("0")
+    pg.keyboard.press("g")
+    _click(pg, 20, 20)                                                  # remove cell A
+    want = np.where(labels == 1, 0, labels)
+    pg.keyboard.press("Control+s")
+    notice = pg.get_by_text("Saved 3 cells to cells_masks.tif.", exact=True)
+    notice.wait_for(timeout=5000)
+    assert notice.is_visible() and notice.get_attribute("data-tooltip") == str(tmp_path / "cells_masks.tif")
+    assert np.array_equal(tifffile.imread(tmp_path / "cells_masks.tif"), want)
+    pg.click("#saveStateButton")
+    pg.wait_for_timeout(300)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["cells.tif", "cells_masks.tif"]
+    assert not pg._test_errors, pg._test_errors
+    pg.context.close()
+    # a new page finds the saved masks
+    pg = _new_page(browser, viewer_server["url"])
+    open_image()
+    pg.wait_for_function("() => maskHasNonZero", timeout=5000)
+    _set_mode(pg, "sequential")
+    assert _same_partition(_mask(pg), want)
+    pg.context.close()
+
+
+def test_2d_save_downloads_the_masks_of_a_picked_file(browser, viewer_server, tmp_path):
+    """The file picker uploads the image, so there is no folder to save in: Save downloads the masks."""
+    tifffile = pytest.importorskip("tifffile")
+    image = tmp_path / "picked.tif"
+    tifffile.imwrite(image, (np.arange(120 * 160) % 251).astype(np.uint8).reshape(120, 160))
+    pg = _new_page(browser, viewer_server["url"])
+    with pg.expect_file_chooser() as chooser:
+        pg.evaluate("() => { ViewerFileNav.selectImageFile(); }")
+    chooser.value.set_files(str(image))
+    pg.wait_for_function("() => imgWidth === 160 && String(currentImagePath).endsWith('picked.tif')", timeout=15000)
+    pg.wait_for_timeout(500)
+    labels = _labels_2d(160, 120)
+    pg.evaluate("""([b64, w, h]) => {
+        applySegmentationMask({ mask: b64, width: w, height: h }, { forceInstanceMask: true });
+        updateMaxLabelFromMask(); draw(); }""", [base64.b64encode(labels.astype("<u4").tobytes()).decode(), 160, 120])
+    with pg.expect_download(timeout=8000) as download:
+        pg.click("#saveStateButton")
+    assert download.value.suggested_filename == "picked_masks.tif"
+    saved = tifffile.imread(download.value.path())
+    assert _same_partition(saved, labels)
+    assert not pg._test_errors, pg._test_errors
+    pg.context.close()
+
+
+@pytest.mark.parametrize("mode", MODES)
+def test_2d_removing_one_cell_and_undo(page2d, mode):
+    """0, then G, then a click removes the cell under the cursor and nothing else; one undo brings it back."""
+    pg = page2d
+    _set_mode(pg, mode)
+    before = _mask(pg)
+    pg.mouse.move(*_client_xy(pg, 20, 20))
+    pg.keyboard.press("0")
+    pg.keyboard.press("g")
+    _click(pg, 20, 20)                                       # cell A, which touches B
+    want = before.copy()
+    want[10:40, 10:40] = 0
+    assert np.array_equal(_mask(pg), want)
+    pg.keyboard.press("Control+z")
+    pg.wait_for_timeout(150)
+    assert np.array_equal(_mask(pg), before)
+
+
 @pytest.mark.parametrize("mode", ["shuffle", "sequential"])
 def test_2d_label_mode_stroke_paints_the_label(page2d, mode):
     pg, labels = page2d, page2d._labels

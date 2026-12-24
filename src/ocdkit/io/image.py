@@ -1,5 +1,6 @@
 """Image reading and writing (TIFF, NPY, NPZ, CZI, PNG, JPEG, JPEG 2000, WebP, JXL, BMP)."""
 
+import importlib
 import logging
 import os
 
@@ -7,20 +8,24 @@ from .imports import *
 import tifffile
 import imagecodecs
 
+from ..array.convert import native_byte_order
+
 io_logger = logging.getLogger(__name__)
 
 
-def _czi_file(path):
-    """Open a Zeiss ``.czi`` file. The reader has no wheels for some new Python versions."""
-    try:
-        from aicspylibczi import CziFile
-    except ModuleNotFoundError as exc:
-        raise ImportError(
-            "Reading .czi files needs the aicspylibczi package. Install it with "
-            "'pip install aicspylibczi'. On a Python version without a prebuilt package "
-            "(3.14 and later for now), that needs CMake and a C++ compiler."
-        ) from exc
-    return CziFile(path)
+def _czi_reader():
+    """The package that reads Zeiss ``.czi`` files: aicspylibczi, or czifile where that has
+    no wheels for this Python or processor."""
+    for name in ('aicspylibczi', 'czifile'):
+        try:
+            return importlib.import_module(name)
+        except ImportError as exc:
+            reason = exc
+    raise ImportError(
+        "Reading .czi files needs the czifile package (Python 3.12 and later), which "
+        "'pip install czifile' installs, or the aicspylibczi package. Without a prebuilt "
+        "package for this computer, 'pip install aicspylibczi' needs CMake and a C++ compiler."
+    ) from reason
 
 
 def imread(filename):
@@ -30,30 +35,31 @@ def imread(filename):
     - ``.tif`` / ``.tiff`` -> tifffile
     - ``.npy`` -> numpy
     - ``.npz`` -> numpy (key ``arr_0``, else the only array in the file)
-    - ``.czi`` -> aicspylibczi
+    - ``.czi`` -> aicspylibczi, or czifile where that is not installed
     - everything else -> imagecodecs (``None`` if the content is not an image)
 
     A missing file raises :class:`FileNotFoundError` for every extension.
     """
     ext = os.path.splitext(filename)[-1].lower()
     if ext in ('.tif', '.tiff'):
-        return tifffile.imread(filename)
+        return native_byte_order(tifffile.imread(filename))
     elif ext == '.npy':
-        return np.load(filename)
+        return native_byte_order(np.load(filename))
     elif ext == '.npz':
         with np.load(filename) as archive:
             names = archive.files
-            if 'arr_0' in names:
-                return archive['arr_0']
-            if len(names) == 1:
-                return archive[names[0]]
+            if 'arr_0' in names or len(names) == 1:
+                return native_byte_order(archive['arr_0' if 'arr_0' in names else names[0]])
         raise ValueError(f"{filename} holds {len(names)} arrays and none is called arr_0; "
                          f"pick one with np.load: {', '.join(names)}")
     elif ext == '.czi':
         # aicspylibczi is ~5x faster than bioio for raw pixel reads (146 MB
         # CZI: 19 ms vs 108 ms). bioio's value is its uniform multi-format
         # API and xarray output; for ndarray reads we can skip that overhead.
-        return _czi_file(filename).read_image()[0]
+        reader = _czi_reader()
+        if reader.__name__ == 'czifile':
+            return _imread_czifile(reader, filename)
+        return reader.CziFile(filename).read_image()[0]
     else:
         with open(filename, 'rb') as f:
             data = f.read()
@@ -62,6 +68,20 @@ def imread(filename):
         except Exception as e:
             io_logger.critical('ERROR: could not read file, %s' % e)
             return None
+
+
+def _imread_czifile(czifile, filename):
+    """Read a .czi file with czifile, with the axes that aicspylibczi returns: scene, time, channel, depth, row, column."""
+    scenes = []
+    with czifile.CziFile(filename) as czi:
+        for scene in czi.scenes.values():
+            arr, dims = scene.asarray(), list(scene.dims)
+            for d in 'TCZ':       # czifile leaves out axes of length one
+                if d not in dims:
+                    arr, dims = arr[None], [d] + dims
+            order = [d for d in dims if d not in 'TCZYXS'] + list('TCZYX') + [d for d in dims if d == 'S']
+            scenes.append(arr.transpose([dims.index(d) for d in order]))
+    return np.stack(scenes)
 
 
 def imwrite(filename, arr, **kwargs):

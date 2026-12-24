@@ -136,7 +136,7 @@ def test_labels_of_a_stack_are_found_when_it_is_sent_again(client, monkeypatch, 
     first = _upload_stack(client, session)
     _paint(client, session, 2)
     if saved_before:
-        assert client.post(f"/api/save_mask/{session}").json()["name"] == "stack_masks_edited.tif"
+        assert client.post(f"/api/save_mask/{session}").json()["name"] == "stack_masks.tif"
         _paint(client, session, 3)
     drawn = _labels(session).copy()
     other = _upload_stack(client, session, "other.tif")

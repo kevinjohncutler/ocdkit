@@ -138,7 +138,7 @@ class CziSliceSource(Source):
     """Lazy in-memory render of one channel from a CZI file.
 
     For single-excitation CZIs (one channel per spectral slice).
-    Decodes only the requested channel plane via :mod:`aicspylibczi`,
+    Decodes only the requested channel plane via :mod:`aicspylibczi` (or :mod:`czifile`),
     hands the 2D array to ``render_fn``, caches the result.
 
     Same shape as :class:`NpySliceSource` — the two are interchangeable
@@ -175,10 +175,13 @@ class CziSliceSource(Source):
     def get_bytes(self) -> bytes:
         if self._cached is not None:
             return self._cached
-        from .image import _czi_file
-        czi = _czi_file(self.path)
+        from .image import _czi_reader
+        reader = _czi_reader()
         # Decode just the requested channel plane.
-        slc, _ = czi.read_image(C=self.channel_index)
+        if reader.__name__ == 'czifile':
+            slc = reader.imread(self.path, C=self.channel_index)
+        else:
+            slc, _ = reader.CziFile(self.path).read_image(C=self.channel_index)
         # czi returns extra leading dims; squeeze to 2D.
         slc = np.squeeze(slc)
         if slc.ndim != 2:
@@ -207,9 +210,14 @@ def _peek_npy_shape(path: str, channel_index: int) -> tuple:
 
 
 def _peek_czi_shape(path: str) -> tuple:
-    """Header-only ``(H, W)`` peek for a CZI file via aicspylibczi."""
-    from .image import _czi_file
-    czi = _czi_file(path)
+    """Header-only ``(H, W)`` peek for a CZI file via aicspylibczi or czifile."""
+    from .image import _czi_reader
+    reader = _czi_reader()
+    if reader.__name__ == 'czifile':
+        with reader.CziFile(path) as czi:
+            sizes = next(iter(czi.scenes.values())).sizes
+        return (int(sizes['Y']), int(sizes['X']))
+    czi = reader.CziFile(path)
     dims = czi.get_dims_shape()[0]   # dict like {'X': (0, W), 'Y': (0, H), ...}
     h = dims.get('Y', (0, 1))[1]
     w = dims.get('X', (0, 1))[1]
