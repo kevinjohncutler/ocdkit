@@ -17,7 +17,7 @@ def test_every_web_file_is_loaded():
              and not path.is_relative_to(UNUSED_ICONS) and not path.is_relative_to(VENDOR)}
     # The viewer page is put together from these lists. volume.html is a page of its own,
     # opened as /static/volume.html.
-    used = {assets.INDEX_HTML, WEB / "volume.html", *assets.HTML_FRAGMENTS, *assets.CSS_FILES,
+    used = {assets.INDEX_HTML, WEB / "volume.html", *assets.HTML_FRAGMENTS, *assets.HTML_INCLUDED, *assets.CSS_FILES,
             *assets.JS_FILES} & files
     queue = list(used)
     while queue:

@@ -172,7 +172,7 @@ def ui_kit() -> dict[str, str]:
     ``ViewerColormap`` its label colors. Nothing in it needs the viewer's server.
     """
     css = "\n".join(p.read_text(encoding="utf-8") for p in (CSS_DIR / "layout.css", CSS_DIR / "tools.css", CSS_DIR / "controls.css"))
-    js = "\n".join(p.read_text(encoding="utf-8") for p in (COLORMAP_JS, UI_UTILS_JS, CONTROLS_JS, LABEL_PANE_JS))
+    js = "\n".join(p.read_text(encoding="utf-8") for p in (HDR_COLORMAP_JS, COLORMAP_JS, UI_UTILS_JS, CONTROLS_JS, LABEL_PANE_JS))
     markup = json.dumps(_load_fragment(HTML_DIR / "label-panel.html")).replace("</", "<\\/")
     return {"css": _inline_icons(css), "js": f"{js}\nViewerLabelPane.markup = {markup};\n"}
 

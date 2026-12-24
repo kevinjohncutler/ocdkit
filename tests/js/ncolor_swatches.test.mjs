@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
 const here = path.dirname(fileURLToPath(import.meta.url));
+globalThis.HdrColormap ??= require(path.join(here, "../../src/ocdkit/plot/web/hdr_colormap.js"));
 require(path.join(here, "../../src/ocdkit/viewer/web/js/colormap.js"));
 const C = globalThis.ViewerColormap;
 
