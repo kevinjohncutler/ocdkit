@@ -392,7 +392,8 @@ def api_put_mask_slice(session_id: str, request: Request, z: int = 0, axis: int 
 
 @router.get("/ncolor_map/{session_id}")
 def api_ncolor_map(session_id: str) -> dict:
-    """label → ncolor group (list indexed by label) for per-label 2D coloring."""
+    """label → ncolor group (list indexed by label) for per-label 2D coloring, and whether
+    there is something to undo or to redo."""
     try:
         state = SESSION_MANAGER.get(session_id)
     except KeyError as exc:
@@ -400,7 +401,7 @@ def api_ncolor_map(session_id: str) -> dict:
     m = SESSION_MANAGER.ncolor_map(state)
     if m is None:
         raise NotFound("no_mask")
-    return {"groups": m}
+    return {"groups": m, **SESSION_MANAGER.edit_status(state)}
 
 
 @router.post("/paint_sphere/{session_id}")

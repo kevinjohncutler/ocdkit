@@ -125,7 +125,9 @@
       try {
         const r = await fetch("/api/ncolor_map/" + encodeURIComponent(cfg.sessionId) + "?t=" + Date.now());
         if (!r.ok) return;
-        labelGroups = (await r.json()).groups || [0];
+        const j = await r.json();
+        labelGroups = j.groups || [0];
+        showEditStatus(j);
         applyNColorPalette();
         if (window.__viewerLabelsChanged) window.__viewerLabelsChanged();   // sequential spread
       } catch (e) { /* keep prior palette */ }
@@ -475,16 +477,15 @@
       clearTimeout(saveCheck);
       saveCheck = setTimeout(checkSaved, 2000);
       if (j) {
-        hasMask = true; window.__viewerMaskEdited = false;
-        srvCanUndo = !!j.canUndo; srvCanRedo = !!j.canRedo;
-        showSaveError(j.saveError);
+        if (j.changed !== false) hasMask = true;
+        window.__viewerMaskEdited = false;
+        showEditStatus(j);
       }
       if (!j || j.changed !== false) labelsOld = true;
     }
     async function showEdited() {
       if (waiting) return;                              // (once, after the last of them)
       if (labelsOld) { labelsOld = false; await labelsChanged(); }
-      else if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();   // (nothing left to undo)
     }
     // The server writes its labels a moment after the last edit, so the reply to that one
     // cannot say whether it worked. Ask once edits have settled.
@@ -518,12 +519,16 @@
     async function labelsChanged() {
       await fetchNColorMap();
       await Promise.all([updateMaskSlice(), refresh3DLabels()]);
-      if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
     }
 
     // ----- server-owned undo / redo (the mask volume is the source of truth) -----
     let srvCanUndo = false, srvCanRedo = false;
-    window.__viewerVolumeActive = () => !!(cfg.isVolume && (hasMask || waiting));
+    function showEditStatus({ canUndo, canRedo, saveError }) {
+      srvCanUndo = !!canUndo; srvCanRedo = !!canRedo;
+      if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
+      showSaveError(saveError);
+    }
+    window.__viewerVolumeActive = () => true;            // (also before there is a mask)
     window.__viewerVolumeCanUndo = () => srvCanUndo;
     window.__viewerVolumeCanRedo = () => srvCanRedo;
     window.__viewerVolumeUndo = () => sendEdit("undo", "", {}, "Undo failed");

@@ -13,6 +13,8 @@ tifffile = pytest.importorskip("tifffile")
 
 from ocdkit.viewer.session import SESSION_MANAGER
 
+from .test_state_save import _stroke
+
 NOTICE = "[data-notice='label-file']"
 SHAPE = (6, 40, 50)
 STROKE = "window.__onViewerStroke([1000, 1001, 1002], [3])"
@@ -90,6 +92,48 @@ def test_an_undo_waits_for_the_stroke_before_it(page, viewer_server, tmp_path, m
     assert np.count_nonzero(state.current_mask_volume) == (6 * 36 if masks else 0)
     assert np.count_nonzero(page.evaluate("Array.from(maskValues)")) == (36 if masks else 0)
     assert SESSION_MANAGER.can_redo(state) and not SESSION_MANAGER.can_undo(state)
+
+
+def _buttons(pg):
+    """Whether Undo and Redo can be pressed."""
+    return pg.evaluate("[!undoButton.disabled, !redoButton.disabled]")
+
+
+def test_a_refused_first_stroke_leaves_nothing_to_undo(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
+    page.route("**/api/paint_sphere/**", lambda route: route.abort())
+    page.evaluate("applyCurrentLabel(3)")
+    _stroke(page)
+    page.wait_for_function("document.getElementById('volumeStatus').textContent.includes('not saved')")
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    page.wait_for_timeout(300)
+    assert _buttons(page) == [False, False] and not _shown(page).any()
+    page.evaluate("undo(); redo()")                            # (their keys work also then)
+    page.wait_for_timeout(500)
+    assert _buttons(page) == [False, False] and not _shown(page).any()
+    assert state.current_mask_volume is None
+
+
+def test_undo_is_there_after_a_reload(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate(STROKE + "; " + STROKE.replace("1000", "990") + "; undo()")
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    page.reload(wait_until="networkidle")
+    assert _buttons(page) == [True, True]
+    page.locator("#undoButton").click()
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    page.wait_for_timeout(300)
+    assert _buttons(page) == [False, True]
+    assert np.count_nonzero(state.current_mask_volume) == 6 * 36
+
+
+def test_labels_from_a_file_have_nothing_to_undo(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate(STROKE)
+    page.wait_for_function("!undoButton.disabled")
+    state.undo_stack = None                                    # what a mask file from the dialog does
+    page.locator("#loadMasksButton").click()
+    page.wait_for_function("undoButton.disabled", timeout=5000)
 
 
 def test_opening_another_stack_waits_for_the_strokes(page, viewer_server, tmp_path):
