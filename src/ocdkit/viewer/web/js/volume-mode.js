@@ -668,6 +668,7 @@
       if (a === curAxis) return;
       await persistIfEdited();
       curAxis = a;
+      _scrubSeq += 1;                                   // a slice of the old axis that still loads is dropped
       const dep = depthOf(a);
       slice = shownSlice = dep >> 1;
       slider.max = String(Math.max(0, dep - 1));

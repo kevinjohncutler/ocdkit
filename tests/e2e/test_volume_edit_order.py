@@ -140,6 +140,18 @@ def test_segment_takes_the_slice_it_was_asked_for(page, viewer_server, tmp_path)
     assert [z for z in range(6) if state.current_mask_volume[z].any()] == [2]
 
 
+def test_a_late_slice_does_not_move_the_strokes_on_another_axis(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    before = state.current_mask_volume.copy()
+    _slow(page, "mask_slice/")
+    page.evaluate("() => { window.__volumeMode.showSlice(4); document.querySelector('[data-axis=\"1\"]').click(); }")
+    page.wait_for_timeout(1500)
+    assert page.evaluate("[window.__volumeMode.getSlice(), imgHeight, imgWidth]") == [20, 6, 50]
+    page.evaluate("window.__onViewerStroke([100, 101, 102], [3])")
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    assert np.argwhere(state.current_mask_volume != before).tolist() == [[2, 20, x] for x in range(3)]
+
+
 def test_another_stack_does_not_wait_for_a_segmentation(page, viewer_server, tmp_path):
     state = _open(page, viewer_server, _segmentable(tmp_path))
     dialogs = []
