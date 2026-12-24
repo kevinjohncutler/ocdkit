@@ -397,9 +397,45 @@ def test_a_slice_whose_labels_do_not_come_is_not_shown_without_them(page, viewer
     page.evaluate("void window.__volumeMode.showSlice(1)")          # (its image is still in the page)
     page.wait_for_timeout(600)
     _shows(page, state, 0, 2)
+    assert page.evaluate("[window.__volumeMode.getSlice(), window.__viewerVolumeSlice().volumeSlice]") == [2, 2]
     page.context.set_offline(False)
     page.evaluate("window.__volumeMode.showSlice(1)")
     _shows(page, state, 0, 1)
+
+
+@pytest.mark.parametrize("path, axis", [("volume_slice_raw", 0), ("mask_slice", 0), ("volume_slice_raw", 1)])
+def test_a_request_without_an_answer_does_not_stop_the_slices(page, viewer_server, tmp_path, path, axis):
+    """The first request for a slice, or for the image of another axis, hangs."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate("""(path) => {
+        const send = window.fetch;
+        let hung = false;
+        window.fetch = (url, init) => {
+            if (hung || !String(url).includes('/api/' + path)) return send(url, init);
+            hung = true;
+            return new Promise((r) => setTimeout(() => r(send(url, init)), 7000));
+        }; }""", path)
+    if axis:
+        page.evaluate("document.querySelector('[data-axis=\"1\"]').click()")
+    page.evaluate("void window.__volumeMode.showSlice(1)")
+    page.wait_for_timeout(300)
+    page.evaluate("void window.__volumeMode.showSlice(5)")
+    page.wait_for_timeout(4500)
+    _shows(page, state, axis, 5)
+    page.wait_for_timeout(3500)                             # the late answer does not cover it
+    _shows(page, state, axis, 5)
+    assert page.evaluate("window.__viewerVolumeSlice().volumeSlice") == 5
+
+
+def test_segment_works_on_the_slice_on_screen(page, viewer_server, tmp_path):
+    """Not on one that is asked for and has not come."""
+    _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate("window.__volumeMode.showSlice(2)")
+    _slow(page, "mask_slice")
+    page.evaluate("void window.__volumeMode.showSlice(4)")
+    assert page.evaluate("window.__viewerVolumeSlice().volumeSlice") == 2
+    page.wait_for_timeout(1000)
+    assert page.evaluate("window.__viewerVolumeSlice().volumeSlice") == 4
 
 
 def test_the_affinity_lines_stay_after_a_stroke(page, viewer_server, tmp_path):

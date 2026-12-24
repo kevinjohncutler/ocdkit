@@ -334,24 +334,31 @@
     // the new image is in.
     let rehomeOnReady = false;
     // The image that the page opens with, or gets for another axis, would cover a slice
-    // that is shown before it. So slices wait until it is there, has failed, or is
-    // replaced by the image of yet another axis.
-    let imageDone, imageIsDone = () => {};
-    function awaitImage() {
-      imageIsDone();
-      imageDone = new Promise((res) => { imageIsDone = res; });
+    // that is shown before it. So slices wait until it is there, has failed, is
+    // replaced by the image of yet another axis, or takes too long.
+    let imageDone, endWait = null, imageSlice;           // (imageSlice: the slice it holds)
+    function imageIsDone() {
+      if (endWait) endWait();
+      endWait = null;
     }
-    awaitImage();
+    function awaitImage(z) {
+      imageIsDone();
+      imageSlice = z;
+      imageDone = new Promise((res) => { endWait = res; });
+    }
+    awaitImage(shownSlice);
     if (window.__viewerImagePending === false) imageIsDone();
     window.__onViewerImageFailed = () => imageIsDone();
     window.__onViewerImageReady = function () {
+      const late = !endWait;                            // it covered a slice that did not wait for it
       imageIsDone();
+      shownSlice = imageSlice;
       if (rehomeOnReady) {
         rehomeOnReady = false;
         if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
-        shownSlice = firstSlice(curAxis);
       }
-      if (!_restoring && hasMask) updateMaskSlice();
+      if (late) showSlice(slice);
+      else if (!_restoring && hasMask) updateMaskSlice();
     };
 
     // Edits persist via __onViewerStroke (which writes LABELS to the volume).
@@ -384,21 +391,28 @@
     // One slice loads at a time, every loaded slice is shown, and the next one is
     // whichever was asked for last, so a fast drag skips slices but keeps moving.
     // (Discarding a slice because a newer one had been asked for meant that nothing
-    // was drawn until the drag stopped.) Resolves once the last one asked for is shown.
-    let wanted = null, pump = null, axisSeq = 0, saveTimer = 0;
+    // was drawn until the drag stopped.) One that takes longer than PATIENCE_MS, perhaps
+    // because a request never gets an answer, is given up once another is asked for.
+    // Resolves once the last one asked for is shown.
+    const PATIENCE_MS = 3000;
+    let wanted = null, pump = null, axisSeq = 0, loadSeq = 0, saveTimer = 0, giveUp = () => {};
     function saveVolStateNow() {
       clearTimeout(saveTimer);
       saveTimer = 0;
       saveVolState();
     }
     window.addEventListener("pagehide", () => { if (saveTimer) saveVolStateNow(); });
-    function showSlice(z) {
-      z = Math.max(0, Math.min(depthOf(curAxis) - 1, z | 0));
+    function setSliceNumber(z) {
       slice = z;
       slider.value = String(z);
       paintLabel();
+    }
+    function showSlice(z) {
+      z = Math.max(0, Math.min(depthOf(curAxis) - 1, z | 0));
+      setSliceNumber(z);
       if (!saveTimer) saveTimer = setTimeout(saveVolStateNow, 250);
       wanted = z;
+      giveUp();
       if (!pump) pump = pumpSlices().finally(() => { pump = null; });
       return pump;
     }
@@ -407,7 +421,24 @@
       while (wanted !== null) {
         const z = wanted, axis = curAxis, seq = axisSeq, before = shownSlice;
         wanted = null;
-        try { await loadSlice(z, axis, seq); } catch (e) { console.warn("[viewer] slice", z, "failed:", e); }
+        const start = performance.now();
+        let timer;
+        const overtaken = new Promise((res) => {
+          giveUp = () => {
+            if (wanted === null || performance.now() - start < PATIENCE_MS) return;
+            sliceCache.delete(axis + ":" + z);          // (its request may be the one without an answer)
+            imageIsDone();
+            res();
+          };
+          timer = setTimeout(giveUp, PATIENCE_MS + 10);
+        });
+        try { await Promise.race([loadSlice(z, axis, seq), overtaken]); } catch (e) { console.warn("[viewer] slice", z, "failed:", e); }
+        clearTimeout(timer);
+        giveUp = () => {};
+        if (wanted === null && seq === axisSeq && shownSlice !== z) {     // failed: name the one on screen
+          setSliceNumber(shownSlice);
+          continue;
+        }
         // let the browser paint this slice and handle input before the next one
         if (!document.hidden) await new Promise((res) => { requestAnimationFrame(res); setTimeout(res, 50); });
         if (wanted === null && seq === axisSeq) {       // caught up: read ahead
@@ -422,7 +453,8 @@
     // Load the slice and its mask in parallel, then apply both in one synchronous
     // block so the frame never shows a new image over the old mask.
     async function loadSlice(z, axis, seq) {
-      const kind = maskKind(), known = maskSeq, withMask = hasMask;
+      const id = ++loadSeq, kind = maskKind(), known = maskSeq, withMask = hasMask;
+      const dropped = () => seq !== axisSeq || id !== loadSeq;    // for another axis or slice
       const rawReady = rawSlice(z, axis);
       let maskReady = Promise.resolve(null);
       if (withMask) {
@@ -431,7 +463,7 @@
       }
       const [raw, mask] = await Promise.all([rawReady, maskReady, imageDone]);
       await window.__viewerStrokeEnd();
-      if (seq !== axisSeq) return;                      // the slicing plane changed meanwhile
+      if (dropped()) return;
       // no answer about the labels: keep the slice on screen, and do not show this one without them
       if (withMask && !mask) {
         if (window.__viewerCheckSession) window.__viewerCheckSession(sliceUrl(z, axis));
@@ -444,7 +476,7 @@
         const img = new Image();
         await new Promise((res) => { img.onload = res; img.onerror = res; img.src = url; });
         await window.__viewerStrokeEnd();
-        if (seq !== axisSeq) return;
+        if (dropped()) return;
         if (!img.naturalWidth) {                        // failed to load: don't draw a broken image;
           if (window.__viewerCheckSession) window.__viewerCheckSession(url);   // lost session -> reload banner
           return;
@@ -633,7 +665,7 @@
     // (names the file too: app.js no longer knows it after an axis switch, and the label that
     // is chosen, so that no new cell gets it and later strokes with it stay a cell of their own)
     window.__viewerVolumeSlice = () => ({
-      image_path: cfg.imagePath || "", volumeSlice: slice, volumeAxis: curAxis,
+      image_path: cfg.imagePath || "", volumeSlice: shownSlice, volumeAxis: curAxis,
       ...(nColorOn() ? {} : { currentLabel: window.__viewerCurrentLabel() }),
     });
     window.__viewerVolumeSegment = enqueue;
@@ -791,7 +823,7 @@
                   "?z=" + slice + "&axis=" + a + "&t=" + Date.now();
       if (typeof window.__viewer_reinitialize === "function") {
         rehomeOnReady = true;
-        awaitImage();
+        awaitImage(slice);
         window.__viewer_reinitialize({
           width: dim.width, height: dim.height, imageUrl: url,
           imageName: (cfg.imageName || "volume") + " [" + AXES[a] + "]",
