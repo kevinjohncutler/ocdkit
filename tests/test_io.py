@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import tifffile
 
 import ocdkit.io as ocdkit_io
 from ocdkit.io import check_dir, getname, imread, imwrite, findbetween, get_image_files, find_files, adjust_file_path
@@ -112,6 +113,20 @@ class TestImageRoundtrips:
         imwrite(str(path), arr)
         loaded = imread(str(path))
         assert loaded.shape == arr.shape
+
+    @pytest.mark.parametrize("dtype", ["u1", "u2", "f4"])
+    @pytest.mark.parametrize("imagej", [False, True])
+    def test_big_endian_tiff_reads_in_native_order(self, tmp_path, dtype, imagej):
+        """ImageJ, Fiji, and QuPath write big-endian files."""
+        arr = np.arange(48).reshape(6, 8).astype(dtype)
+        tifffile.imwrite(tmp_path / "a.tif", arr, byteorder=">", imagej=imagej)
+        loaded = imread(str(tmp_path / "a.tif"))
+        assert loaded.dtype.byteorder in "=|"
+        np.testing.assert_array_equal(loaded, arr)
+        np.save(tmp_path / "a.npy", arr.astype(">" + dtype))
+        loaded = imread(str(tmp_path / "a.npy"))
+        assert loaded.dtype.byteorder in "=|"
+        np.testing.assert_array_equal(loaded, arr)
 
     @pytest.fixture(params=["aicspylibczi", "czifile"])
     def czi_reader(self, request, monkeypatch):

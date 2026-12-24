@@ -17,6 +17,19 @@ def get_module(x):
     )
 
 
+def native_byte_order(arr):
+    """*arr* with the byte order of this computer, without copying where possible.
+
+    ImageJ, Fiji, and QuPath write big-endian TIFF files. tifffile returns their pixels with an explicit byte order
+    (``dtype.byteorder`` is ``'<'`` or ``'>'`` instead of ``'='``), which compiled code often refuses.
+    """
+    dtype = arr.dtype
+    if dtype.byteorder not in '<>':
+        return arr
+    native = dtype.newbyteorder('=')
+    return arr.view(native) if dtype.isnative else arr.astype(native)
+
+
 def safe_divide(num, den, cutoff=0):
     """Division ignoring zeros and NaNs in the denominator."""
     module = get_module(num)

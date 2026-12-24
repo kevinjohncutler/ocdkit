@@ -7,6 +7,8 @@ from .imports import *
 import tifffile
 import imagecodecs
 
+from ..array.convert import native_byte_order
+
 io_logger = logging.getLogger(__name__)
 
 
@@ -22,11 +24,11 @@ def imread(filename):
     """
     ext = os.path.splitext(filename)[-1].lower()
     if ext in ('.tif', '.tiff'):
-        return tifffile.imread(filename)
+        return native_byte_order(tifffile.imread(filename))
     elif ext == '.npy':
-        return np.load(filename)
+        return native_byte_order(np.load(filename))
     elif ext == '.npz':
-        return np.load(filename)['arr_0']
+        return native_byte_order(np.load(filename)['arr_0'])
     elif ext == '.czi':
         # aicspylibczi is ~5x faster than bioio for raw pixel reads (146 MB
         # CZI: 19 ms vs 108 ms). bioio's value is its uniform multi-format
