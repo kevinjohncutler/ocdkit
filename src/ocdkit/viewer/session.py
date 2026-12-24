@@ -1596,17 +1596,20 @@ class SessionManager:
     def _write_mask_atomic(dest: Path, arr: np.ndarray, may_replace: Callable[[], bool] = lambda: True,
                            put: Optional[Callable[[Path, Path], None]] = None, **options: Any) -> tuple:
         """Write the labels to a temp file of its own, then put that in place in
-        one step (with *put*, if given), so neither a crash nor a second writer can corrupt the saved mask.
+        one step (with *put* if given), so neither a crash nor a second writer can corrupt
+        the saved mask.
         *options* go to ``tifffile.imwrite``. Raises when it cannot be written, or when
-        *dest* exists and must stay: if its labels have another shape, or *may_replace*
-        says so. Returns the stamp of the new file."""
+        *dest* exists and must stay: if its labels have another shape, or if *may_replace*
+        denies it. Returns the stamp of the new file."""
         import tifffile                       # volume-aware writer (imageio.imwrite is 2D-only)
         tmp = dest.with_name(f"{dest.name}.{secrets.token_hex(4)}.tmp")
         with _WRITE_LOCKS(dest):
             try:
-                exists = os.path.exists(dest)
-                other_image = exists and not _has_shape(dest, arr.shape)
-                other_cells = exists and not other_image and not may_replace()
+                os.stat(dest)                 # (exists() says no as well if a drive does not answer)
+                other_image = not _has_shape(dest, arr.shape)
+                other_cells = not other_image and not may_replace()
+            except FileNotFoundError:
+                other_image = other_cells = False
             except OSError as exc:
                 raise _NotReplaced(dest, f"cannot be read ({exc.strerror or exc})") from exc
             if other_image:
@@ -1615,8 +1618,9 @@ class SessionManager:
                 raise _OtherCells(dest)
             try:
                 tifffile.imwrite(str(tmp), arr, **options)
+                stamp = _Seen.stamp_of(tmp)   # (a failure after the next step would hide it)
                 (put or _os.replace)(tmp, dest)
-                return _Seen.stamp_of(dest)
+                return stamp
             except BaseException:
                 with suppress(OSError):
                     tmp.unlink()

@@ -5,6 +5,7 @@ reopening the volume resumes from that edited file. This is what makes work
 durable across page refresh / server restart / disconnect (the file is on disk).
 """
 import base64
+import errno
 import io
 import os
 import signal
@@ -675,6 +676,27 @@ def test_an_edited_mask_that_cannot_be_read_is_not_replaced(tmp_path):
     assert SESSION_MANAGER.flush_autosave(state) and _saved(edited) and _saved(edited, 6, 2)
     assert len(list(tmp_path.iterdir())) == 3
     second.mask_unsaved = False
+
+
+def test_a_drive_that_does_not_answer_is_not_a_missing_file(tmp_path, monkeypatch):
+    """Another window saved its cells while the drive was slow: they must not be replaced."""
+    state, img, _ = _setup(tmp_path)
+    edited = tmp_path / "vol_masks_edited.tif"
+    tifffile.imwrite(edited, np.ones((8, 30, 30), np.uint8), photometric="minisblack")
+    before, stat = edited.read_bytes(), os.stat
+
+    def slow(path, *args, **kwargs):
+        if str(path) == str(edited):
+            raise TimeoutError(errno.ETIMEDOUT, "Operation timed out")
+        return stat(path, *args, **kwargs)
+
+    _paint(state)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "stat", slow)
+        assert not SESSION_MANAGER.flush_autosave(state)
+    assert "cannot be read (Operation timed out)" in state.save_error
+    assert edited.read_bytes() == before
+    state.mask_unsaved = False
 
 
 def test_a_volume_given_by_a_relative_path_keeps_an_edit_that_cannot_be_saved(tmp_path, monkeypatch):
