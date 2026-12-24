@@ -1,4 +1,4 @@
-"""The Save button writes the cell labels of a 2D image to a file, in a real browser."""
+"""The Save button writes the cell labels of an image or a volume to a file, in a real browser."""
 
 from __future__ import annotations
 
@@ -10,8 +10,9 @@ import pytest
 import tifffile
 
 from ocdkit.viewer.session import SESSION_MANAGER
+from ocdkit.viewer.uploads import remove_uploads
 
-from .test_state_save import _images, _open, _reload, _stroke, _wait_until_saved
+from .test_state_save import _images, _open, _painted, _reload, _stroke, _wait_for_image, _wait_until_saved
 
 NOTICE = "[data-notice='label-file']"
 SIZE = 600
@@ -89,18 +90,76 @@ def test_a_failed_save_says_why(page, tmp_path, monkeypatch):
     page.get_by_text("Saved 1 cell to a_masks_edited.tif.").wait_for(timeout=10000)
 
 
-def test_save_of_a_volume_uses_the_labels_of_the_server(page, tmp_path):
+def _volume(folder):
     volume = np.random.default_rng(0).integers(0, 256, (8, 64, 70), np.uint8)
-    labels = np.zeros(volume.shape, np.uint8)
-    labels[2:6, 5:20, 5:20], labels[2:6, 30:50, 30:50] = 1, 2
-    tifffile.imwrite(tmp_path / "v.tif", volume)
+    tifffile.imwrite(folder / "v.tif", volume)
+    return folder / "v.tif", np.zeros(volume.shape, np.uint8)
+
+
+def test_save_of_a_volume_uses_the_labels_of_the_server(page, tmp_path):
+    volume, labels = _volume(tmp_path)
+    labels[2:6, 5:20, 5:20], labels[2:6, 50:60, 50:60] = 1, 2
     tifffile.imwrite(tmp_path / "v_masks.tif", labels)
-    page.evaluate("(path) => ViewerFileNav.openImageByPath(path)", str(tmp_path / "v.tif"))
+    page.evaluate("(path) => ViewerFileNav.openImageByPath(path)", str(volume))
     page.wait_for_function("() => window.__viewerVolumeLabels && (window.__viewerVolumeLabels() || []).length",
                            timeout=20000)
     page.locator("#saveStateButton").click()
     assert _notice(page) == "Saved 2 cells to v_masks_edited.tif."
     assert np.array_equal(tifffile.imread(tmp_path / "v_masks_edited.tif"), labels)
+
+    _stroke(page)
+    page.keyboard.press("ControlOrMeta+s")          # at once: the page does not know the new cell yet
+    page.get_by_text("Saved 3 cells to v_masks_edited.tif.").wait_for(timeout=10000)
+    assert np.unique(tifffile.imread(tmp_path / "v_masks_edited.tif")).size == 4
+
+
+def _upload(page, path):
+    """Choose a file in the open dialog, as a user does."""
+    with page.expect_file_chooser() as chooser:
+        page.evaluate("() => { ViewerFileNav.selectImageFile(); }")
+    chooser.value.set_files(path)
+    _wait_for_image(page, path.name)
+
+
+def _download(page, path):
+    """The labels that Save sends to the browser."""
+    with page.expect_download() as download:
+        page.locator("#saveStateButton").click()
+    assert download.value.suggested_filename == path.stem + "_masks_edited.tif"
+    saved = path.with_name("saved.tif")
+    download.value.save_as(saved)
+    return tifffile.imread(saved)
+
+
+def test_save_downloads_the_labels_of_an_uploaded_volume(page, tmp_path):
+    volume, labels = _volume(tmp_path)
+    _upload(page, volume)
+    page.wait_for_function("() => window.__volumeMode")
+    _stroke(page)
+    saved = _download(page, volume)
+    assert saved.shape == labels.shape and np.unique(saved).size == 2
+    assert _notice(page) == ("This image has no folder on the server. "
+                             "Downloaded 1 cell as v_masks_edited.tif.")
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["saved.tif", "v.tif"]
+
+
+def test_the_edits_on_an_upload_outlive_the_server(page, tmp_path):
+    _images(tmp_path, SIZE)
+    a, b = tmp_path / "a.png", tmp_path / "b.png"
+    _upload(page, a)
+    _stroke(page)
+    painted = _painted(page)
+    _wait_until_saved(page)
+    _upload(page, b)
+    assert _painted(page) == 0
+    _upload(page, a)
+    assert _painted(page) == painted > 0
+
+    remove_uploads()                                # what a restart of the server does
+    SESSION_MANAGER._sessions.clear()
+    assert np.count_nonzero(_download(page, a)) == painted
+    _upload(page, a)
+    assert _painted(page) == painted
 
 
 @pytest.mark.parametrize("saved, groups, cells", [

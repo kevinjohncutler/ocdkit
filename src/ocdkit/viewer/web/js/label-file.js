@@ -1,10 +1,14 @@
 /* label-file.js: the Save button writes the cell labels to a file.
  *
- * ViewerLabelFile.save({ image, url, labels, cells }) sends the labels to `url`, or
+ * ViewerLabelFile.save({ image, url, labels, again }) sends the labels to `url`, or
  * nothing for a volume, whose labels are on the server. The server puts the file beside
  * the image. Where it cannot, it sends the file back, and the browser downloads it.
- * A notice says how many cells are in which file, or why there is none. `cells` is
- * their number, if the server does not count them.
+ * A notice says how many cells are in which file, or why there is none, and then offers
+ * to try `again` (by default with the same labels).
+ *
+ * The server also writes the labels of a volume by itself. failed({ image, again }, reason)
+ * tells that this did not work, and settled() that it did: a page has one label file, so it
+ * has one notice about it.
  */
 (function initViewerLabelFile(global) {
   'use strict';
@@ -13,14 +17,14 @@
   const SHOWN_MS = 6000;
   const server = global.ViewerWorker.at('/static/js/state-worker.js');
   let hideTimer = 0;
+  let failing = false;
 
   async function save(request) {
-    const { image, url, labels, cells } = request;
+    const { url, labels } = request;
     clearTimeout(hideTimer);
     try {
       const answer = await server.call({ method: 'POST', url, labels });
-      const count = answer.cells ?? cells;
-      const what = `${count.toLocaleString('en-US')} ${count === 1 ? 'cell' : 'cells'}`;
+      const what = `${answer.cells.toLocaleString('en-US')} ${answer.cells === 1 ? 'cell' : 'cells'}`;
       if (answer.tiff) {
         download(answer);
         tell(`${answer.reason} Downloaded ${what} as ${answer.name}.`);
@@ -28,21 +32,39 @@
         tell(`Saved ${what} to ${answer.path.split(/[\\/]/).pop()}.`);
       }
     } catch (err) {
-      clearTimeout(hideTimer);
-      const reason = typeof err.detail === 'string' ? err.detail : err.message;
-      global.ViewerNotice.show(NOTICE, `The cells of ${image} are not saved to a file (${reason}).`, {
-        actions: [
-          { label: 'Try again', onClick: () => save(request) },
-          { label: 'Dismiss', onClick: () => global.ViewerNotice.hide(NOTICE) },
-        ],
-      });
+      if (err.message === 'unknown session') global.__viewerShowSessionLost();
+      failed(request, typeof err.detail === 'string' ? err.detail : err.message);
     }
+  }
+
+  function failed(request, reason) {
+    hide();
+    if (global.__viewerSessionLost()) return;   // (that notice says what to do)
+    failing = true;
+    const { image, again = () => save(request) } = request;
+    global.ViewerNotice.show(NOTICE, `The cells of ${image} are not saved to a file (${reason}).`, {
+      actions: [
+        { label: 'Try again', onClick: again },
+        { label: 'Dismiss', onClick: hide },
+      ],
+    });
+  }
+
+  function settled() {
+    if (failing) hide();
   }
 
   function tell(text) {
     clearTimeout(hideTimer);
+    failing = false;
     global.ViewerNotice.show(NOTICE, text);
-    hideTimer = setTimeout(() => global.ViewerNotice.hide(NOTICE), SHOWN_MS);
+    hideTimer = setTimeout(hide, SHOWN_MS);
+  }
+
+  function hide() {
+    clearTimeout(hideTimer);
+    failing = false;
+    global.ViewerNotice.hide(NOTICE);
   }
 
   function download({ name, tiff }) {
@@ -54,5 +76,5 @@
     setTimeout(() => URL.revokeObjectURL(link.href), 60000);   // the browser reads it later
   }
 
-  global.ViewerLabelFile = { save };
+  global.ViewerLabelFile = { save, failed, settled };
 })(window);

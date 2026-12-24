@@ -541,7 +541,7 @@ def api_save_mask(session_id: str, pending: int = 0, image: Optional[str] = None
         except Exception as exc:
             raise APIError("save_failed", detail=state.save_error) from exc
     if answer is None:
-        raise NotFound("no_mask")
+        raise NotFound("no_mask", detail="this volume has no labels yet")
     return {"ok": True, **answer}
 
 

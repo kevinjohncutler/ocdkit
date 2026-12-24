@@ -4465,20 +4465,19 @@ function cellLabels() {
 
 // The Save button: a file with the cell labels. The edits are also saved with their steps
 // to undo, as after every change.
-async function saveLabels() {
+function saveLabels() {
   if (!ViewerState.isReady()) return;   // the labels on the page are those of another image
   ViewerState.saveNow();
-  const session = encodeURIComponent(sessionId);
-  if (savedState) {
-    const image = encodeURIComponent(currentImagePath || '');
-    ViewerLabelFile.save({
-      image: currentImageName, url: `/api/save_labels/${session}?image=${image}`, labels: cellLabels(),
-    });
-  } else {   // a volume, whose labels are on the server once its last edits have arrived
-    await window.__viewerVolumeEditsSent();
-    const cells = ((window.__viewerVolumeLabels && window.__viewerVolumeLabels()) || []).length;
-    ViewerLabelFile.save({ image: currentImageName, url: `/api/save_mask/${session}`, cells });
+  if (window.__viewerVolumeSave) {      // a volume, whose labels are on the server
+    window.__viewerVolumeSave();
+    return;
   }
+  const image = encodeURIComponent(currentImagePath || '');
+  ViewerLabelFile.save({
+    image: currentImageName,
+    url: `/api/save_labels/${encodeURIComponent(sessionId)}?image=${image}`,
+    labels: cellLabels(),
+  });
 }
 
 function restoreViewerState(saved) {

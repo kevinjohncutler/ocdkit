@@ -410,7 +410,7 @@ def test_saving_without_a_mask_is_an_error(tmp_path):
 
     state = _open(_volume(tmp_path, masks=False))
     r = TestClient(create_app()).post(f"/api/save_mask/{state.session_id}")
-    assert r.status_code == 404 and r.json() == {"ok": False, "error": "no_mask"}
+    assert r.status_code == 404 and r.json()["error"] == "no_mask"
 
 
 def test_saves_of_one_file_at_the_same_time_never_mix(tmp_path):

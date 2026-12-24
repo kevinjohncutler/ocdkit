@@ -427,7 +427,7 @@
       const r = await fetch(url, init).catch(() => { throw new Error("no answer from the viewer server"); });
       if (r.ok) return r;
       const j = await r.json().catch(() => ({}));
-      throw new Error((typeof j.detail === "string" && j.detail) || j.error || "HTTP " + r.status);
+      throw Object.assign(new Error((typeof j.detail === "string" && j.detail) || j.error || "HTTP " + r.status), { status: r.status });
     }
     // POST to this session. Returns the reply, or null after telling the user what failed.
     async function post(path, query, init, failed) {
@@ -485,25 +485,30 @@
     }
     // The server writes its labels a moment after the last edit, so the reply to that one
     // cannot say whether it worked. Ask once edits have settled.
+    const SAVE_URL = "/api/save_mask/" + encodeURIComponent(cfg.sessionId) + "?" + IMAGE;
     let saveCheck = 0;
     async function checkSaved() {
       try {
-        await request("/api/save_mask/" + encodeURIComponent(cfg.sessionId) + "?pending=1", { method: "POST" });
+        await request(SAVE_URL + "&pending=1", { method: "POST" });
         showSaveError(null);
-      } catch (e) { showSaveError(e.message); }
+      } catch (e) {                                     // (404, 409: the server no longer has this stack open)
+        if (e.status !== 404 && e.status !== 409) showSaveError(e.message);
+      }
     }
+    // The Save button: everything done before it is in the file.
+    async function save() {
+      await queue;
+      clearTimeout(saveCheck);
+      window.ViewerLabelFile.save({ image: cfg.imageName, url: SAVE_URL, again: save });
+    }
+    window.__viewerVolumeSave = save;
     // Edits still on their way over a slow connection would be lost with the page.
     window.addEventListener("beforeunload", (e) => { if (editsWaiting) e.preventDefault(); });
     // The server could not write its labels to their file (a full disk, a read-only
     // folder). The notice stays up until a save works.
-    const NOT_ON_DISK = "Edits not saved to disk";
     function showSaveError(text) {
-      const notice = window.ViewerNotice;
-      if (!text) { notice.hide("volume-save"); return; }
-      notice.show("volume-save", NOT_ON_DISK + ": " + text, { actions: [{ label: "Try again", onClick: async () => {
-        const j = await post("save_mask", "", {}, NOT_ON_DISK);
-        if (j && j.ok) notice.hide("volume-save");
-      } }] });
+      if (text) window.ViewerLabelFile.failed({ image: cfg.imageName, again: save }, text);
+      else window.ViewerLabelFile.settled();
     }
     // The labels changed on the server (an edit, an undo, or a redo): bring the
     // colors, the slice, the 3D view, and the undo buttons in line.

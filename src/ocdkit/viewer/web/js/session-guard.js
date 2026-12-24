@@ -10,6 +10,7 @@
  *
  * window.__viewerCheckSession(url) re-requests a URL (e.g. a slice <img> that
  * failed to load, which fetch never saw) so a lost session is detected there too.
+ * window.__viewerShowSessionLost() is for requests made in a worker.
  */
 (function () {
   'use strict';
@@ -22,6 +23,7 @@
     window.ViewerNotice.show('session-lost',
       'The viewer server restarted, so this page lost its session. Reload to continue.',
       { actions: [{ label: 'Reload', onClick: function () { location.reload(); } }] });
+    if (window.ViewerLabelFile) window.ViewerLabelFile.settled();   // (no save can work any more)
   }
 
   function inspect(resp) {
@@ -45,4 +47,5 @@
     window.fetch(url).catch(function () {});
   };
   window.__viewerSessionLost = function () { return shown; };
+  window.__viewerShowSessionLost = showLost;
 })();

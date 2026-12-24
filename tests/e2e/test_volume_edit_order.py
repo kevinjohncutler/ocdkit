@@ -13,7 +13,7 @@ tifffile = pytest.importorskip("tifffile")
 
 from ocdkit.viewer.session import SESSION_MANAGER
 
-NOTICE = "[data-notice='volume-save']"
+NOTICE = "[data-notice='label-file']"
 SHAPE = (6, 40, 50)
 STROKE = "window.__onViewerStroke([1000, 1001, 1002], [3])"
 
@@ -183,19 +183,14 @@ def test_no_answer_replaces_the_slice_under_a_stroke(page, viewer_server, tmp_pa
 
 
 def test_a_failed_save_of_the_last_edit_is_shown(page, viewer_server, tmp_path, monkeypatch):
-    state = _open(page, viewer_server, _stack(tmp_path, "a"))
-
-    def full_disk(*args, **kwargs):
-        raise OSError(28, "No space left on device")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(SESSION_MANAGER, "_write_mask_atomic", full_disk)
+    _open(page, viewer_server, _stack(tmp_path, "a"))
+    saved = tmp_path / "a_masks_edited.tif"
+    with _writes_fail(monkeypatch):
         page.evaluate(STROKE)
-        notice = page.locator('[data-notice="volume-save"]')
-        notice.get_by_text("No space left on device").wait_for(timeout=6000)
-    notice.get_by_role("button", name="Try again").click()
-    notice.wait_for(state="detached")
-    assert np.count_nonzero(tifffile.imread(tmp_path / "a_masks_edited.tif")) == 6 * 36 + 3
+        page.locator(NOTICE).get_by_text("No space left on device").wait_for(timeout=6000)
+    page.locator(NOTICE).get_by_role("button", name="Try again").click()
+    page.get_by_text("Saved 2 cells to a_masks_edited.tif.").wait_for()
+    assert np.count_nonzero(tifffile.imread(saved)) == 6 * 36 + 3
 
 
 def test_a_segmentation_that_is_not_on_disk_is_shown(page, viewer_server, tmp_path, monkeypatch):
@@ -203,6 +198,59 @@ def test_a_segmentation_that_is_not_on_disk_is_shown(page, viewer_server, tmp_pa
     with _writes_fail(monkeypatch):
         page.evaluate("() => runSegmentation()")
         page.locator(NOTICE).get_by_text("No space left on device").wait_for(timeout=6000)
+
+
+def test_a_stack_has_one_notice_about_its_file(page, viewer_server, tmp_path, monkeypatch):
+    _open(page, viewer_server, _stack(tmp_path, "a"))
+    notices = page.locator(".viewer-notice")
+    with _writes_fail(monkeypatch):
+        page.evaluate(STROKE)
+        notices.get_by_text("No space left on device").wait_for(timeout=6000)
+        page.locator("#saveStateButton").click()
+        page.wait_for_timeout(500)
+        assert "The cells of a.tif are not saved to a file" in notices.inner_text()     # (there is one)
+    page.evaluate("undo()")                                    # the next edit saves the file
+    notices.wait_for(state="detached", timeout=6000)
+    page.locator("#saveStateButton").click()
+    page.get_by_text("Saved 1 cell to a_masks_edited.tif.").wait_for()
+
+
+def test_a_stack_in_a_folder_that_cannot_be_written_is_downloaded(page, viewer_server, tmp_path, monkeypatch):
+    _open(page, viewer_server, _stack(tmp_path, "a"))
+    with _writes_fail(monkeypatch, 13, "Permission denied"):
+        page.evaluate(STROKE)
+        page.locator(NOTICE).get_by_text("Permission denied").wait_for(timeout=6000)
+        with page.expect_download() as download:
+            page.locator(NOTICE).get_by_role("button", name="Try again").click()
+        download.value.save_as(tmp_path / "saved.tif")
+        page.wait_for_timeout(2500)                            # (the notice does not come back by itself)
+        assert "Downloaded 2 cells as a_masks_edited.tif." in page.locator(NOTICE).inner_text()
+    assert np.count_nonzero(tifffile.imread(tmp_path / "saved.tif")) == 6 * 36 + 3
+
+
+def test_only_the_reload_is_offered_once_the_session_is_lost(page, viewer_server, tmp_path, monkeypatch):
+    _open(page, viewer_server, _stack(tmp_path, "a"))
+    with _writes_fail(monkeypatch):
+        page.evaluate(STROKE)
+        page.locator(NOTICE).wait_for(timeout=6000)
+    SESSION_MANAGER._sessions.clear()                          # what a restart of the server does
+    page.locator("#saveStateButton").click()
+    page.locator("[data-notice='session-lost']").wait_for()
+    page.evaluate(STROKE)
+    page.wait_for_timeout(2500)                                # (asks whether the stroke is on disk)
+    assert page.locator(".viewer-notice").count() == 1
+
+
+def test_the_stack_of_another_tab_is_not_saved_for_this_one(page, viewer_server, tmp_path):
+    a, b = (_stack(tmp_path, name) for name in "ab")
+    _open(page, viewer_server, a)
+    _open(page.context.new_page(), viewer_server, b)
+    page.evaluate(STROKE)
+    page.wait_for_timeout(2500)                                # (asks whether the stroke is on disk)
+    assert page.locator(NOTICE).count() == 0
+    page.locator("#saveStateButton").click()
+    page.locator(NOTICE).get_by_text("another image was opened").wait_for()
+    assert not (tmp_path / "b_masks_edited.tif").exists()
 
 
 def test_a_quick_stroke_keeps_its_end(page, viewer_server, tmp_path):
