@@ -98,7 +98,8 @@ def imwrite(filename, arr, **kwargs):
     - ``.jxl`` -> imagecodecs (accepts ``effort``, and ``distance``, ``level``,
       or ``quality`` for a smaller, inexact file). Lossless by default, except
       that 8-bit RGB and RGBA pictures use ``distance=1.0``; pass
-      ``lossless=True`` to keep those exact too.
+      ``lossless=True`` to keep those exact too. Newer encoders refuse most
+      32-bit float images that hold both negative and positive values.
     - ``.bmp`` -> imagecodecs (lossless)
 
     Other extensions fall back to PNG encoding.
@@ -148,7 +149,14 @@ def imwrite(filename, arr, **kwargs):
                 kwargs['distance'] = 1.0
             else:
                 kwargs['lossless'] = True
-        encoded = imagecodecs.jpegxl_encode(arr, effort=effort, **kwargs)
+        try:
+            encoded = imagecodecs.jpegxl_encode(arr, effort=effort, **kwargs)
+        except imagecodecs.JpegxlError as exc:
+            if arr.dtype == np.float32 and arr.min() < 0 < arr.max():
+                # libjxl 0.12 and later, at any effort for some images
+                raise ValueError("This version of the JPEG XL encoder cannot store 32-bit floats of both signs "
+                                 "exactly. Save the image as .tif or .npy instead.") from exc
+            raise
     elif ext == '.bmp':
         encoded = imagecodecs.bmp_encode(arr, **kwargs)
     else:

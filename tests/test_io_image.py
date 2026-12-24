@@ -43,6 +43,8 @@ class TestRoundTrip:
     @pytest.mark.parametrize("ext, dtype, shape", LOSSLESS)
     def test_exact(self, tmp_path, ext, dtype, shape):
         arr = _noise(dtype, shape)
+        if ext == "jxl" and dtype == "float32":
+            arr = np.abs(arr)                       # both signs: see TestJpegXL.test_floats_of_both_signs
         path = str(tmp_path / f"a.{ext}")
         imwrite(path, arr)
         back = imread(path)
@@ -90,6 +92,22 @@ class TestJpegXL:
     def test_labels_are_never_changed(self, tmp_path):
         np.testing.assert_array_equal(self._write(tmp_path, _labels())[0], _labels())
         np.testing.assert_array_equal(self._write(tmp_path, _labels().astype(np.uint8))[0], _labels().astype(np.uint8))
+
+    @pytest.mark.parametrize("old_encoder", [True, False])
+    def test_floats_of_both_signs(self, tmp_path, monkeypatch, old_encoder):
+        """Exact, or an error that says what to do, but never changed values. libjxl refuses them from 0.12 on."""
+        arr = _noise("float32", GRAY)
+        if not old_encoder:
+            def refuse(*args, **options):
+                raise imagecodecs.JpegxlError("JxlEncoderProcessOutput", None)
+            monkeypatch.setattr(imagecodecs, "jpegxl_encode", refuse)
+        try:
+            back, _ = self._write(tmp_path, arr)
+        except ValueError as exc:
+            assert ".tif" in str(exc) and not list(tmp_path.iterdir())
+        else:
+            assert old_encoder
+            np.testing.assert_array_equal(back, arr)
 
     @pytest.mark.parametrize("options", [dict(distance=1.0), dict(level=90), dict(quality=90), dict(lossless=False)])
     def test_lossy_on_request(self, tmp_path, options):
