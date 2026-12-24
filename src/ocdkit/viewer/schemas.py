@@ -104,6 +104,7 @@ class SegmentPayload(SessionPayload):
     use_gpu: Optional[bool] = None
     volumeSlice: Optional[int] = None  # the slice of a volume to segment ...
     volumeAxis: Optional[int] = None   # ... along this axis: 0 = Z, 1 = Y, 2 = X
+    currentLabel: Optional[int] = None  # the cell that strokes paint now: no new cell gets this label
 
 
 # ----- plugin routes ------------------------------------------------------

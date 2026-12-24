@@ -172,11 +172,13 @@ def _build_segment_payload(
     return payload
 
 
-def _store_slice(state: "SessionState", mask: np.ndarray, slice_of: tuple) -> np.ndarray:
+def _store_slice(state: "SessionState", mask: np.ndarray, slice_of: tuple,
+                 current_label: int) -> np.ndarray:
     """Write the cells of one slice into the labels of its volume, and return them.
 
     They get labels above the highest one, so that the cells of different slices
-    stay separate.
+    stay separate. ``current_label`` is left out: the next stroke on the page paints it,
+    and would join its cell.
     """
     from .session import SESSION_MANAGER
 
@@ -188,6 +190,8 @@ def _store_slice(state: "SessionState", mask: np.ndarray, slice_of: tuple) -> np
         known = state.current_mask_volume
         if known is not None:
             labels[labels > 0] += np.uint32(known.max())
+        if current_label > (0 if known is None else known.max()):
+            labels[labels >= current_label] += np.uint32(1)
         SESSION_MANAGER.set_mask_slice(state, index, labels.tobytes(), "uint32", axis)
     return labels
 
@@ -221,12 +225,13 @@ def _segment(
         image = state.current_image
     else:
         image = load_image_uint8(as_rgb=True)
+    current_label = settings.pop("currentLabel", None) or 0
     use_gpu = settings.pop("use_gpu", None)
     params = {**plugin.defaults(), **settings}
     mask, extras, plugin_ms = ACTIVE_PLUGIN.run(
         plugin, image, params, slice_of=slice_of, use_gpu=use_gpu, rebuild=rebuild)
     if slice_of is not None:
-        mask = _store_slice(state, mask, slice_of)
+        mask = _store_slice(state, mask, slice_of, current_label)
     payload = _build_segment_payload(mask, extras, plugin=plugin)
     if slice_of is not None:
         payload.update(volumeSlice=index, volumeAxis=axis, **SESSION_MANAGER.edit_status(state))

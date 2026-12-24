@@ -185,6 +185,32 @@ def test_the_answer_says_that_the_last_cells_are_not_on_disk(page, monkeypatch):
         assert SESSION_MANAGER.flush_autosave(page.state)
 
 
+@pytest.mark.parametrize("current, expected", [
+    (None, [2, 3, 4]), (0, [2, 3, 4]), (1, [2, 3, 4]),    # none, the eraser, and a cell of the stack
+    (2, [3, 4, 5]), (3, [2, 4, 5]), (4, [2, 3, 5]), (9, [2, 3, 4]), (10**30, [2, 3, 4])])
+def test_new_cells_leave_out_the_label_that_the_page_paints(page, current, expected):
+    """A stroke made during the segmentation, or after it, is then a cell of its own."""
+    def run(image, params):
+        assert "currentLabel" not in params
+        mask = np.zeros(image.shape, np.int32)
+        mask[2:5, 2:5], mask[2:5, 8:20], mask[9:12, 2:5] = 1, 2, 3
+        return mask
+
+    page.segment(1)
+    REGISTRY.register(SegmentationPlugin(name="three", version="1", description="", widgets=[], run=run))
+    ACTIVE_PLUGIN.select("three")
+    for route in ("segment", "resegment"):
+        answer = page.segment(3, route=route, currentLabel=current)
+        shown = np.frombuffer(base64.b64decode(answer["mask"]), np.uint32).reshape(SHAPE[1:])
+        assert np.unique(page.labels[3]).tolist() == [0, *expected]
+        assert np.array_equal(shown, page.labels[3])
+        page.client.post(f"/api/undo/{page.session}")
+    if current == 2:                                      # also on a stack without labels
+        page.client.post(f"/api/undo/{page.session}")
+        page.segment(3, currentLabel=2)
+        assert np.unique(page.labels).tolist() == [0, 1, 3, 4]
+
+
 @pytest.mark.parametrize("dtype, background, first, second", [
     ("int32", -1, 1, 2), ("int16", 0, 300, -7), ("float32", np.nan, 1, 2), ("int64", 0, 1, 2**32 + 1),
     ("uint32", 0, 5, 2**32 - 3), ("uint64", 0, 1, 2**40)])
