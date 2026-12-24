@@ -224,11 +224,11 @@ uvicorn.run(create_app(), port=int(sys.argv[1]), log_level="warning")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="a child process cannot be sent Ctrl+C there")
-@pytest.mark.parametrize("presses", [1, 2])
-def test_edit_right_before_ctrl_c_is_saved(tmp_path, presses):
-    """A real server, stopped right after a stroke. While a request is still open the
-    first Ctrl+C waits for it and the second one quits at once, which must not lose
-    the stroke either."""
+@pytest.mark.parametrize("name, presses", [("SIGINT", 1), ("SIGINT", 2), ("SIGTERM", 1), ("SIGHUP", 1)])
+def test_edit_right_before_the_server_is_stopped_is_saved(tmp_path, name, presses):
+    """A real server, stopped right after a stroke: with Ctrl+C, by another program, or by
+    closing its terminal window. While a request is still open the first Ctrl+C waits for
+    it and the second one quits at once, which must not lose the stroke either."""
     img = _volume(tmp_path)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -255,7 +255,7 @@ def test_edit_right_before_ctrl_c_is_saved(tmp_path, presses):
             hanging.sendall(f"POST /api/paint_sphere/{sid} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
                             "Content-Length: 900\r\n\r\n".encode())
             time.sleep(0.5)
-        server.send_signal(signal.SIGINT)
+        server.send_signal(getattr(signal, name))
         if presses == 2:
             time.sleep(1.0)
             assert server.poll() is None                  # still waiting for that request

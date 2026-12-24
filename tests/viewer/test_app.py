@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import base64
 import io
+import signal
 
 import numpy as np
 import pytest
@@ -17,7 +18,7 @@ pytest.importorskip("imageio")
 from imageio import v2 as imageio  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 
-from ocdkit.viewer.app import _autoload_builtin_plugins, create_app  # noqa: E402
+from ocdkit.viewer.app import _autoload_builtin_plugins, _hang_up_like_terminate, create_app  # noqa: E402
 from ocdkit.viewer.plugins.registry import REGISTRY  # noqa: E402
 
 
@@ -171,3 +172,13 @@ def test_segment_session_route_with_threshold(client):
     assert body["plugin"] == "threshold"
     assert body["width"] > 0 and body["height"] > 0
     assert body["mask"]  # base64-encoded
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="there is no such signal here")
+def test_a_server_started_with_nohup_goes_on_without_its_terminal():
+    before = signal.signal(signal.SIGHUP, signal.SIG_IGN)      # what nohup does
+    try:
+        _hang_up_like_terminate()
+        assert signal.getsignal(signal.SIGHUP) is signal.SIG_IGN
+    finally:
+        signal.signal(signal.SIGHUP, before)

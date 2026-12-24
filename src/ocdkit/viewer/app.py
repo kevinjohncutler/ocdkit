@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -209,6 +210,16 @@ class _CachedStaticFiles:
 # -----------------------------------------------------------------------------
 
 
+def _hang_up_like_terminate() -> None:
+    """Closing the terminal window (SIGHUP) stops this process as SIGTERM does, so that the
+    last edits are saved. Not if it is to go on without its terminal, as under ``nohup``.
+    Windows has no such signal, and only the main thread can listen to one."""
+    hangup = getattr(signal, "SIGHUP", None)
+    if (hangup and threading.current_thread() is threading.main_thread()
+            and signal.getsignal(hangup) == signal.SIG_DFL):
+        signal.signal(hangup, lambda *_: signal.raise_signal(signal.SIGTERM))
+
+
 def create_app() -> "Any":
     """Create and configure the FastAPI application.
 
@@ -226,6 +237,7 @@ def create_app() -> "Any":
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
+        _hang_up_like_terminate()
         _autoload_plugins()  # the process that --reload starts has none yet
         active = ACTIVE_PLUGIN.current()
         if active and active.warmup is not None:
@@ -432,6 +444,7 @@ def run_server(
     Apps embedding the viewer (e.g. omnipose) should ship their own
     ``tls_config`` rather than relying on a shared global file.
     """
+    _hang_up_like_terminate()     # (also in the process that restarts the server with --reload)
     if title:
         os.environ["OCDKIT_VIEWER_TITLE"] = title
     _add_to_env_list(ALLOWED_HOSTS_ENV, [host])

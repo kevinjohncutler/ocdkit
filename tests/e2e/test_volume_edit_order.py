@@ -136,6 +136,74 @@ def test_labels_from_a_file_have_nothing_to_undo(page, viewer_server, tmp_path):
     page.wait_for_function("undoButton.disabled", timeout=5000)
 
 
+def _clear(pg, **click):
+    """Press Clear and agree. Returns what the dialog said."""
+    pg.locator("#clearMasksButton").click(**click)
+    said = pg.locator(".omni-confirm-message").inner_text(timeout=5000)
+    pg.locator(".omni-confirm-primary").click()
+    pg.evaluate("() => window.__viewerVolumeEditsSent()")
+    pg.wait_for_timeout(300)
+    return said
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2], ids="ZYX")
+def test_clear_all_masks_clears_the_whole_stack(page, viewer_server, tmp_path, axis):
+    """Also from a slice without labels, as the one in the middle of the X axis is."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate(STROKE)
+    page.evaluate("(axis) => window.__viewerVolumeEditsSent().then(() => window.__volumeMode.setAxis(axis))", axis)
+    page.wait_for_timeout(500)
+    labels = state.current_mask_volume.copy()
+    shown = np.take(labels, page.evaluate("window.__volumeMode.getSlice()"), axis).ravel() > 0
+    assert np.array_equal(page.evaluate("Array.from(maskValues, (v) => v > 0)"), shown)
+
+    assert "the whole stack" in _clear(page)
+    assert not state.current_mask_volume.any() and not any(page.evaluate("Array.from(maskValues)"))
+    assert _buttons(page) == [True, False]
+    assert SESSION_MANAGER.flush_autosave(state)
+    assert not tifffile.imread(tmp_path / "a_masks_edited.tif").any()
+
+    page.locator("#undoButton").click()
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    page.wait_for_timeout(300)
+    assert np.array_equal(state.current_mask_volume, labels)
+    assert np.array_equal(page.evaluate("Array.from(maskValues, (v) => v > 0)"), shown)
+    assert _buttons(page) == [True, True]                      # (the stroke before it is still a step)
+
+
+def test_clear_all_masks_takes_its_turn_among_the_edits(page, viewer_server, tmp_path):
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    _slow(page, "paint_sphere/")
+    first, then = np.s_[3, 20, :3], np.s_[3, 19, 40:43]
+    page.evaluate(f"{STROKE}; promptClearMasks({{ skipConfirm: true }}); {STROKE.replace('100', '99')}")
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    labels = state.current_mask_volume
+    assert np.count_nonzero(labels) == 3 and labels[then].all()
+    page.evaluate("undo(); undo()")
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    labels = state.current_mask_volume
+    assert np.count_nonzero(labels) == 6 * 36 + 3 and labels[first].all()
+
+
+def test_clear_all_masks_says_when_undo_cannot_keep_them(page, viewer_server, tmp_path, monkeypatch):
+    """Also when the dialog is skipped otherwise. Nothing is lost before the user agrees."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a"))
+    page.evaluate(STROKE)
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    labels = state.current_mask_volume.copy()
+    monkeypatch.setattr(SESSION_MANAGER, "UNDO_BYTES", 100)
+    page.locator("#clearMasksButton").click(modifiers=["ControlOrMeta"])
+    page.locator(".omni-confirm-button", has_text="Cancel").click(timeout=5000)
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    assert np.array_equal(state.current_mask_volume, labels) and len(state.undo_stack) == 1
+
+    assert "until your next edit" in _clear(page, modifiers=["ControlOrMeta"])
+    assert not state.current_mask_volume.any()
+    page.evaluate("undo()")
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    assert np.array_equal(state.current_mask_volume, labels)
+
+
 def test_opening_another_stack_waits_for_the_strokes(page, viewer_server, tmp_path):
     a, b = (_stack(tmp_path, name) for name in "ab")
     state = _open(page, viewer_server, a)
@@ -328,15 +396,17 @@ def test_no_answer_replaces_the_slice_under_a_stroke(page, viewer_server, tmp_pa
     assert np.array_equal(_shown(page) > 0, labels > 0)
 
 
-def test_a_failed_save_of_the_last_edit_is_shown(page, viewer_server, tmp_path, monkeypatch):
+@pytest.mark.parametrize("edit, cells", [(STROKE, 2), ("promptClearMasks({ skipConfirm: true })", 0)],
+                         ids=["stroke", "clear"])
+def test_a_failed_save_of_the_last_edit_is_shown(page, viewer_server, tmp_path, monkeypatch, edit, cells):
     _open(page, viewer_server, _stack(tmp_path, "a"))
     saved = tmp_path / "a_masks_edited.tif"
     with _writes_fail(monkeypatch):
-        page.evaluate(STROKE)
+        page.evaluate(edit)
         page.locator(NOTICE).get_by_text("No space left on device").wait_for(timeout=6000)
     page.locator(NOTICE).get_by_role("button", name="Try again").click()
-    page.get_by_text("Saved 2 cells to a_masks_edited.tif.").wait_for()
-    assert np.count_nonzero(tifffile.imread(saved)) == 6 * 36 + 3
+    page.get_by_text(f"Saved {cells} cells to a_masks_edited.tif.").wait_for()
+    assert np.count_nonzero(tifffile.imread(saved)) == (6 * 36 + 3 if cells else 0)
 
 
 def test_a_segmentation_that_is_not_on_disk_is_shown(page, viewer_server, tmp_path, monkeypatch):

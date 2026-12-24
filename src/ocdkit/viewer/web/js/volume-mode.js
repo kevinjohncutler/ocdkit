@@ -549,6 +549,16 @@
     window.__viewerVolumeCanRedo = () => srvCanRedo;
     window.__viewerVolumeUndo = () => sendEdit("undo", "", {}, "Undo failed");
     window.__viewerVolumeRedo = () => sendEdit("redo", "", {}, "Redo failed");
+    // Clear the labels of the whole stack, if `agreed` says so when it is told what the server
+    // would remove. That is asked in turn too: a stroke still on its way is one of them.
+    window.__viewerVolumeClear = (agreed) => enqueueEdit(async () => {
+      const failed = "Masks not cleared";
+      const found = await post("clear_mask", "?check=1&" + IMAGE, {}, failed);
+      if (!found) return null;
+      if (!found.cells) showStatus("There are no masks to clear", 1800);
+      if (!found.cells || !(await agreed(found))) return undefined;
+      return post("clear_mask", "?" + IMAGE, {}, failed);
+    });
 
     // ----- Segment: works on the slice on screen, and the server keeps its cells -----
     // (names the file too: app.js no longer knows it after an axis switch, and the label that
