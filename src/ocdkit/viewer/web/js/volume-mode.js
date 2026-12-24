@@ -248,6 +248,7 @@
 
     let slice = (typeof _vs.slice === "number") ? _vs.slice
               : (typeof cfg.currentSlice === "number") ? cfg.currentSlice : (depthOf(0) >> 1);
+    let shownSlice = slice;   // the one on screen, which edits are made on, while `slice` loads
     slider.min = "0";
     slider.max = String(Math.max(0, depthOf(curAxis) - 1));
     slider.value = String(slice);
@@ -263,7 +264,7 @@
     }
     paintLabel();
 
-    // overlay the volumetric mask for slice z (current axis) onto the 2D view:
+    // overlay the volumetric mask for the slice on screen onto the 2D view:
     // ncolor groups (display) + identity labels (instance), both for this slice
     function _bufToU32(resp, buf) {
       const dt = resp.headers.get("X-Mask-Dtype") || "uint8";
@@ -273,20 +274,28 @@
       const u = new Uint32Array(raw.length); u.set(raw); return u;
     }
     let maskSeq = 0;
-    async function updateMaskSlice(z) {
-      const seq = ++maskSeq, axis = curAxis;
+    async function updateMaskSlice() {
+      const seq = ++maskSeq, z = shownSlice, axis = curAxis, sent = edits;
       if (typeof window.__viewerSetMaskSlice !== "function") return;
-      if (!hasMask) { window.__viewerSetMaskSlice(null); return; }
-      if (labelGroups.length <= 1) await fetchNColorMap();   // palette ready → no first-render flash
       try {
-        const kind = maskKind();
-        const r = await fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
-                              "?z=" + z + "&axis=" + curAxis + "&kind=" + kind + "&t=" + Date.now());
-        if (!r.ok) return;
-        const labels = _bufToU32(r, await r.arrayBuffer());  // groups or labels
+        let labels = null, kind = maskKind();
+        if (hasMask) {
+          if (labelGroups.length <= 1) await fetchNColorMap();   // palette ready → no first-render flash
+          kind = maskKind();
+          const r = await fetch("/api/mask_slice/" + encodeURIComponent(cfg.sessionId) +
+                                "?z=" + z + "&axis=" + axis + "&kind=" + kind + "&t=" + Date.now());
+          if (!r.ok) return;
+          labels = _bufToU32(r, await r.arrayBuffer());      // groups or labels
+        }
+        await window.__viewerStrokeEnd();
         if (kind !== maskKind()) return;                     // the mode changed mid-fetch (its reload follows)
-        if (seq !== maskSeq || z !== slice || axis !== curAxis) return;   // so did the labels or the slice
-        applyNColorPalette();   // set the per-group palette BEFORE the mask render
+        if (seq !== maskSeq || z !== shownSlice || axis !== curAxis) return;   // so did the labels or the slice
+        if (edits !== sent) {                                // without the edits made since: load it after those
+          labelsOld = true;
+          await showEdited();
+          return;
+        }
+        if (labels) applyNColorPalette();   // set the per-group palette BEFORE the mask render
         window.__viewerSetMaskSlice(labels);
       } catch (e) { /* leave current mask on transient error */ }
     }
@@ -294,7 +303,7 @@
     // as groups or labels (the volume itself does not change).
     window.__viewerVolumeColorModeChanged = async function () {
       if (labelGroups.length <= 1) await fetchNColorMap();
-      await Promise.all([updateMaskSlice(slice), sync3DColors()]);
+      await Promise.all([updateMaskSlice(), sync3DColors()]);
     };
     // The 3D render colors what its label texture holds through the 2D view's
     // palette: in N-color mode the texture holds groups, in the shuffled and
@@ -326,7 +335,7 @@
     // the new image is in.
     let rehomeOnReady = false;
     window.__onViewerImageReady = function () {
-      if (!_restoring && hasMask) updateMaskSlice(slice);
+      if (!_restoring && hasMask) updateMaskSlice();
       if (rehomeOnReady) {
         rehomeOnReady = false;
         if (typeof window.__viewerOnEnter2D === "function") { try { window.__viewerOnEnter2D(); } catch (e) {} }
@@ -348,7 +357,7 @@
       slider.value = String(z);
       paintLabel();
       saveVolState();
-      const seq = ++_scrubSeq;                          // ignore stale fetches if scrubbed again
+      const seq = ++_scrubSeq, known = maskSeq;         // ignore stale fetches if scrubbed again
       const url = "/api/volume_slice/" + encodeURIComponent(cfg.sessionId) +
                   "?z=" + z + "&axis=" + curAxis + "&t=" + Date.now();
       const img = new Image();
@@ -364,6 +373,7 @@
           .then(async (r) => (r.ok ? { r, buf: await r.arrayBuffer() } : null)).catch(() => null);
       }
       const [, mask, raw] = await Promise.all([imgReady, maskReady, rawReady]);
+      await window.__viewerStrokeEnd();
       if (seq !== _scrubSeq) return;                    // a newer scrub superseded us
       if (!img.naturalWidth) {                          // failed to load: don't draw a broken image;
         if (window.__viewerCheckSession) window.__viewerCheckSession(url);   // lost session -> reload banner
@@ -371,10 +381,12 @@
       }
       if (typeof window.__viewerSetSliceImageEl === "function") window.__viewerSetSliceImageEl(img, raw);
       else if (typeof window.__viewerSetSliceImage === "function") window.__viewerSetSliceImage(url);
+      shownSlice = z;
       if (hasMask) {
-        if (kind !== maskKind()) updateMaskSlice(z);    // the mode switched mid-scrub: refetch in the new kind
-        else if (mask) { applyNColorPalette(); window.__viewerSetMaskSlice(_bufToU32(mask.r, mask.buf)); }
-        else window.__viewerSetMaskSlice(null);
+        const fits = kind === maskKind();
+        if (fits && mask) { applyNColorPalette(); window.__viewerSetMaskSlice(_bufToU32(mask.r, mask.buf)); }
+        else if (fits) window.__viewerSetMaskSlice(null);
+        if (!fits || known !== maskSeq) updateMaskSlice();   // the mode or the labels changed mid-scrub: refetch
       }
     }
     slider.addEventListener("input", () => showSlice(parseInt(slider.value, 10)));
@@ -405,7 +417,7 @@
       for (let i = 0; i < indices.length; i++) fp[indices[i]] = 1;
       const value = (after && after.length) ? (after[0] | 0) : 0;   // chosen color or label; 0 = erase
       const radius = (brushDim === 3 && window.__viewerBrushRadius) ? window.__viewerBrushRadius() : 0;
-      sendEdit("paint_sphere", "?z=" + slice + "&axis=" + curAxis + "&radius=" + radius + "&" + paintQuery(value),
+      sendEdit("paint_sphere", "?z=" + shownSlice + "&axis=" + curAxis + "&radius=" + radius + "&" + paintQuery(value),
                { headers: { "content-type": "application/octet-stream" }, body: fp.buffer }, "Stroke not saved");
     };
 
@@ -482,7 +494,7 @@
     // colors, the slice, the 3D view, and the undo buttons in line.
     async function labelsChanged() {
       await fetchNColorMap();
-      await Promise.all([updateMaskSlice(slice), refresh3DLabels()]);
+      await Promise.all([updateMaskSlice(), refresh3DLabels()]);
       if (window.__viewerUpdateHistory) window.__viewerUpdateHistory();
     }
 
@@ -510,7 +522,7 @@
       if (!cfg.isVolume || !hasMask) return false;
       const y = Math.floor(wy), x = Math.floor(wx);
       fetch("/api/label_at/" + encodeURIComponent(cfg.sessionId) +
-            "?z=" + slice + "&axis=" + curAxis + "&y=" + y + "&x=" + x)
+            "?z=" + shownSlice + "&axis=" + curAxis + "&y=" + y + "&x=" + x)
         .then((r) => r.json()).then((j) => {
           pickedLabel = j.label | 0;                       // remember the cell to merge into
           if (!window.__viewerSetCurrentColor) return;
@@ -530,7 +542,7 @@
       const q = erasing ? "&erase=1"
               : (!nColorOn() ? "&target=" + group
               : (pickedLabel ? "&target=" + pickedLabel : "&group=" + group));
-      sendEdit("fill_cell", "?z=" + slice + "&axis=" + curAxis + "&y=" + y + "&x=" + x + q, {}, "Fill not saved");
+      sendEdit("fill_cell", "?z=" + shownSlice + "&axis=" + curAxis + "&y=" + y + "&x=" + x + q, {}, "Fill not saved");
       return true;
     };
 
@@ -639,7 +651,7 @@
       await persistIfEdited();
       curAxis = a;
       const dep = depthOf(a);
-      slice = dep >> 1;
+      slice = shownSlice = dep >> 1;
       slider.max = String(Math.max(0, dep - 1));
       slider.value = String(slice);
       paintLabel();

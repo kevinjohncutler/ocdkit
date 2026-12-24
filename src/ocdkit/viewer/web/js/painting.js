@@ -4,6 +4,7 @@
 const state = {
   ctx: null,
     strokeChanges: null,
+    strokeLabel: 0,
     paintQueue: [],
     pendingAffinitySet: null,
     lastPaintPoint: null,
@@ -1281,6 +1282,7 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
   function beginStroke(point) {
     ensureCtx();
     state.strokeChanges = new Map();
+    state.strokeLabel = state.ctx.getCurrentLabel();   // (also if the tool changes on the way)
     state.paintQueue.length = 0;
     state.pendingAffinitySet = null;
     state.lastPaintPoint = null;
@@ -1688,6 +1690,7 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
 
   function finalizeStroke() {
     const ctx = ensureCtx();
+    processPaintQueue();        // (the points since the last frame)
     state.isPainting = false;
     const changes = state.strokeChanges;
     state.strokeChanges = null;
@@ -1702,12 +1705,11 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
     const count = keys.length;
     const indices = new Uint32Array(count);
     const before = new Uint32Array(count);
-    const after = new Uint32Array(count);
+    const after = new Uint32Array(count).fill(state.strokeLabel);
     for (let i = 0; i < count; i += 1) {
       const idx = keys[i];
       indices[i] = idx;
       before[i] = changes.get(idx);
-      after[i] = maskValues[idx] | 0;
     }
     if (typeof ctx.pushHistory === 'function') {
       ctx.pushHistory(indices, before, after);
@@ -1805,7 +1807,7 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
       const py = start.y + dy * t;
       collect(local, px, py);
     }
-    const paintLabel = ctx.getCurrentLabel ? ctx.getCurrentLabel() : 0;
+    const paintLabel = state.strokeLabel;
     try {
       if (ctx.hasNColor && typeof ctx.isNColorActive === 'function' && ctx.isNColorActive()) {
         global.__lastPaintRawLabel = paintLabel | 0;

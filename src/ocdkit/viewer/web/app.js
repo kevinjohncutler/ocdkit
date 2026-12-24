@@ -7281,6 +7281,12 @@ function growNColorPalette(groupCount) {
   }
 }
 
+// Resolves once no stroke is being painted: nothing replaces the labels under a stroke.
+async function strokeEnd() {
+  while (isPainting) await new Promise((later) => { setTimeout(later, 50); });
+}
+window.__viewerStrokeEnd = strokeEnd;
+
 // Turn N-color on: color the cells in maskValues, keep their labels in
 // nColorInstanceMask, and put the groups in their place. Resolves to whether
 // N-color is on.
@@ -7289,7 +7295,7 @@ async function showNColorGroups() {
   let found;
   try {
     do {
-      while (isPainting) await new Promise((later) => { setTimeout(later, 50); });
+      await strokeEnd();
       labels = new Uint32Array(maskValues);
       found = await ViewerNColor.color(labels, imgWidth, imgHeight);
       if (nColorActive) return true;  // an earlier call finished first
@@ -9151,12 +9157,12 @@ function toggleVolumeColorMode() {
 }
 
 function toggleColorMode() {
+  if (isPainting) return;   // the stroke has the labels of this mode
   if (typeof window.__viewerVolumeActive === 'function' && window.__viewerVolumeActive()
       && typeof window.__viewerVolumeColorModeChanged === 'function') {
     toggleVolumeColorMode();
     return;
   }
-  if (isPainting) return;   // the stroke has the labels of this mode
   const last = ViewerHistory.last();
   if (last && last.kind === COLOR_MODE) {
     // Straight back: the labels, or the groups, are again exactly what they were.

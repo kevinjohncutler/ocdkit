@@ -1,5 +1,6 @@
-"""Edits of a volume over a slow connection, and with a second image opened in the same
-session: each edit has to reach the stack it was made on, in the order it was made, and a failed save has to be shown."""
+"""Edits of a volume over a slow connection, and with a second image opened
+in the same session: each has to reach the stack it was made on, in the order it was made,
+nothing may replace the labels under a stroke, and a failed save has to be shown."""
 from __future__ import annotations
 
 import time
@@ -35,20 +36,43 @@ def _open(pg, server, path):
     return SESSION_MANAGER.get(sid)
 
 
-def _slow_strokes(pg):
-    """Strokes take 0.4 s to reach the server, as a large slice does over a slow line."""
-    pg.evaluate("""() => {
+def _slow(pg, path, ms=400):
+    """Requests to ``path`` take a while to reach the server, as over a slow line."""
+    pg.evaluate("""([path, ms]) => {
         const send = window.fetch;
         window.fetch = async (url, init) => {
-            if (String(url).includes('/api/paint_sphere/')) await new Promise((r) => setTimeout(r, 400));
+            if (String(url).includes('/api/' + path)) await new Promise((r) => setTimeout(r, ms));
             return send(url, init);
-        }; }""")
+        }; }""", [path, ms])
+
+
+def _segmentable(folder):
+    """A stack whose rows 4 to 9 are one bright bar on every slice."""
+    data = np.random.default_rng(0).integers(0, 50, SHAPE).astype(np.uint16)
+    data[:, 4:10] = 3000
+    tifffile.imwrite(folder / "bars.tif", data)
+    return folder / "bars.tif"
+
+
+def _rows(labels):
+    """The rows of a slice that have labels, as (first, last)."""
+    rows = np.flatnonzero(np.any(labels, axis=1))
+    return (int(rows[0]), int(rows[-1])) if rows.size else None
+
+
+def _shown(pg):
+    return np.reshape(pg.evaluate("Array.from(maskValues)"), SHAPE[1:])
+
+
+def _segmented(pg):
+    pg.wait_for_function("() => !isSegmenting && document.getElementById('segmentStatus').textContent", timeout=20000)
+    assert pg.evaluate("document.getElementById('segmentStatus').textContent") == "Segmentation complete."
 
 
 @pytest.mark.parametrize("masks", [True, False], ids=["masks", "no masks yet"])
 def test_an_undo_waits_for_the_stroke_before_it(page, viewer_server, tmp_path, masks):
     state = _open(page, viewer_server, _stack(tmp_path, "a", masks))
-    _slow_strokes(page)
+    _slow(page, "paint_sphere/")
     page.evaluate(STROKE + "; undo()")
     page.wait_for_timeout(1500)
     assert np.count_nonzero(state.current_mask_volume) == (6 * 36 if masks else 0)
@@ -59,7 +83,7 @@ def test_an_undo_waits_for_the_stroke_before_it(page, viewer_server, tmp_path, m
 def test_opening_another_stack_waits_for_the_strokes(page, viewer_server, tmp_path):
     a, b = (_stack(tmp_path, name) for name in "ab")
     state = _open(page, viewer_server, a)
-    _slow_strokes(page)
+    _slow(page, "paint_sphere/")
     with page.expect_navigation(wait_until="networkidle"):
         page.evaluate("(path) => { " + STROKE + "; ViewerFileNav.openImageByPath(path); }", str(b))
     assert state.current_path == b and np.count_nonzero(state.current_mask_volume) == 6 * 36
@@ -80,6 +104,36 @@ def test_a_stroke_does_not_go_into_the_stack_of_another_tab(page, viewer_server,
     assert np.count_nonzero(state.current_mask_volume) == 6 * 36 + 3
 
 
+@pytest.mark.parametrize("leaves", [False, True], ids=["on the image", "past the image"])
+def test_no_answer_replaces_the_slice_under_a_stroke(page, viewer_server, tmp_path, leaves):
+    """Strokes are held with the mouse while the slice is segmented: a stroke stays what it
+    was, and the cells show once it has ended, also if it touched nothing."""
+    state = _open(page, viewer_server, _segmentable(tmp_path))
+    z = page.evaluate("window.__volumeMode.getSlice()")
+    box = page.evaluate("""() => {
+        const { left, top } = canvas.getBoundingClientRect();
+        const at = (x, y) => { const p = imageToScreen({ x, y }); return [left + p.x, top + p.y]; };
+        return { past: at(25, -3), empty: at(25, 25), cell: at(25, 6) }; }""")
+    _slow(page, "segment")
+    page.evaluate("() => { setBrushDiameter(1); applyCurrentLabel(2); runSegmentation(); }")
+    page.mouse.move(*box["past" if leaves else "empty"])
+    page.mouse.down()
+    page.wait_for_timeout(1000)                                # (the answer is there after 0.4 s)
+    assert page.evaluate("isPainting")
+    assert _rows(_shown(page)) == (None if leaves else (25, 25))
+    if not leaves:
+        page.mouse.move(*box["cell"], steps=8)
+        page.keyboard.press("ArrowUp")                         # the stroke stays on its slice
+    page.mouse.up()
+    _segmented(page)
+    page.wait_for_timeout(500)
+    labels = state.current_mask_volume[z]
+    assert labels[4:10].all() and _rows(labels) == (4, 9 if leaves else 25)
+    assert [i for i in range(6) if state.current_mask_volume[i].any()] == [z]
+    page.evaluate("(z) => window.__volumeMode.showSlice(z)", z)
+    assert np.array_equal(_shown(page) > 0, labels > 0)
+
+
 def test_a_failed_save_of_the_last_edit_is_shown(page, viewer_server, tmp_path, monkeypatch):
     state = _open(page, viewer_server, _stack(tmp_path, "a"))
 
@@ -94,3 +148,22 @@ def test_a_failed_save_of_the_last_edit_is_shown(page, viewer_server, tmp_path, 
     notice.get_by_role("button", name="Try again").click()
     notice.wait_for(state="detached")
     assert np.count_nonzero(tifffile.imread(tmp_path / "a_masks_edited.tif")) == 6 * 36 + 3
+
+
+def test_a_quick_stroke_keeps_its_end(page, viewer_server, tmp_path):
+    """The mouse moves on and is released before the page draws the next frame."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
+    page.evaluate("""() => {
+        const { left, top } = canvas.getBoundingClientRect();
+        const fire = (type, x) => {
+            const at = imageToScreen({ x, y: 20 });
+            canvas.dispatchEvent(new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', bubbles: true,
+                button: 0, buttons: 1, clientX: left + at.x, clientY: top + at.y }));
+        };
+        fire('pointerdown', 10);
+        fire('pointermove', 25);
+        fire('pointermove', 40);
+        fire('pointerup', 40); }""")
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    painted = np.flatnonzero(state.current_mask_volume.any(axis=(0, 1)))
+    assert painted[0] <= 10 and painted[-1] >= 39
