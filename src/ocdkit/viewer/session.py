@@ -48,7 +48,7 @@ from .sample_image import (
     normalize,
     value_range,
 )
-from .state_store import STATE_STORE, NewFile, state_dir
+from .state_store import STATE_STORE, NewFile, make_private, state_dir
 from .uploads import is_upload, upload_id
 from ._voxel_size import voxel_size
 
@@ -745,11 +745,18 @@ class SessionManager:
         return image.with_name(image.stem + "_masks" + image.suffix)
 
     def _mask_destination(self, state: SessionState) -> Optional[Path]:
-        """The file the session's mask is saved to. None when there is nothing to save."""
+        """The file the session's mask is saved to (see also ``_lasting``). None when there
+        is nothing to save."""
         mask, source, image = state.current_mask_volume, state.mask_source_path, state.current_path
         if mask is None or (source is None and (image is None or not mask.any())):
             return None
         return self._free_mask_path(source or self._drawn_mask_path(image), image, mask.shape)
+
+    @staticmethod
+    def _lasting(state: SessionState, path: Path) -> Path:
+        """Where the mask file *path* really is. The folder of an upload goes away with the
+        server, so the labels made on it are where the edits on uploaded 2D images are."""
+        return STATE_STORE.labels_path(state.edits_key()) if is_upload(path) else path
 
     @staticmethod
     def _mask_names(image: Path) -> list[Path]:
@@ -781,11 +788,14 @@ class SessionManager:
             if self._take_back(state, (state.session_id, image)):
                 return str(self._mask_destination(state))
             source = self._auto_mask_path(image, shape)
-            if source is None:
-                return None
-            load = self._newest_mask_path(source, image, shape)   # the original stays the source of the edits
+            load = self._lasting(state, image)
+            if load == image or not self._fits(load, shape):
+                if source is None:
+                    return None
+                load = self._newest_mask_path(source, image, shape)
             try:
-                self.set_mask(state, load, source_path=source)
+                # the original stays the source of the edits
+                self.set_mask(state, load, source_path=source or self._drawn_mask_path(image))
                 return str(load)
             except Exception:
                 return None   # unreadable → leave as it is
@@ -1489,7 +1499,7 @@ class SessionManager:
             if dest is None:
                 return None
             self._put_mask(state, dest, labels)
-            return str(dest)
+            return str(self._lasting(state, dest))
 
     def save_mask(self, state: SessionState) -> Optional[dict[str, Any]]:
         """The Save button on a volume: :meth:`save_edited_mask` with the answer of
@@ -1499,8 +1509,8 @@ class SessionManager:
             if dest is None:
                 return None
             write = functools.partial(self._put_mask, state, dest, labels)
-            if is_upload(dest):              # that file goes away with the server: send it as well
-                with suppress(OSError):
+            if is_upload(dest):              # only the viewer finds that file: send it as well
+                with suppress(Exception):
                     write()
                 write = None
             answer = self._saved(dest, labels, write)
@@ -1522,13 +1532,13 @@ class SessionManager:
     def _put_mask(self, state: SessionState, dest: Path, labels: np.ndarray) -> None:
         """Write what ``_take_mask`` gave."""
         try:
-            state.mask_seen = self._write_labels(dest, labels, state.mask_seen)
+            state.mask_seen = self._write_labels(self._lasting(state, dest), labels, state.mask_seen)
         except Exception as exc:
             state.mask_unsaved, state.mask_conflict = True, isinstance(exc, _OtherCells)
             state.save_error = f"{dest.name}: {getattr(exc, 'strerror', None) or exc}"
             logger.error("could not save the edited mask %s: %s", dest, exc)
             raise
-        state.mask_source_path = state.mask_source_path or dest
+        state.mask_source_path = state.mask_source_path or self._drawn_mask_path(state.current_path)
         state.save_error, state.mask_conflict = None, False
         self._unwritten.pop((state.session_id, state.current_path), None)
 
@@ -1536,7 +1546,11 @@ class SessionManager:
         """Write the labels of a volume, unless *dest* holds others than were *seen* there."""
         if dest in self._unwritten:
             raise _OtherCells(dest)
-        stamp = self._write_mask_atomic(dest, labels, lambda: seen is not None and seen.is_in(dest))
+        options = {}
+        if STATE_STORE.holds(dest):
+            make_private(dest.parent)
+            options = {"put": STATE_STORE.put_file, **_LABEL_TIFF}
+        stamp = self._write_mask_atomic(dest, labels, lambda: seen is not None and seen.is_in(dest), **options)
         return _Seen(dest, stamp, _Seen.checksum_of(labels))
 
     @contextmanager
@@ -1550,9 +1564,9 @@ class SessionManager:
     def _leave_mask(self, state: SessionState) -> None:
         """Write the pending edit of a mask the session is about to drop. If that
         fails the labels are kept, for when the volume is opened again."""
-        with state.save_lock:
+        with state.save_lock, state.lock:
             if not self.flush_autosave(state):
-                dest = self._mask_destination(state)
+                dest = self._lasting(state, self._mask_destination(state))
                 others = state.mask_conflict or dest in self._unwritten
                 self._unwritten[(state.session_id, state.current_path) if others else dest] = _Unwritten(
                     dest, state.current_mask_volume, state.mask_source_path, state.mask_seen)
@@ -1574,9 +1588,9 @@ class SessionManager:
 
     @staticmethod
     def _write_mask_atomic(dest: Path, arr: np.ndarray, may_replace: Callable[[], bool] = lambda: True,
-                           **options: Any) -> tuple:
+                           put: Optional[Callable[[Path, Path], None]] = None, **options: Any) -> tuple:
         """Write the labels to a temp file of its own, then put that in place in
-        one step, so neither a crash nor a second writer can corrupt the saved mask.
+        one step (with *put*, if given), so neither a crash nor a second writer can corrupt the saved mask.
         *options* go to ``tifffile.imwrite``. Raises when it cannot be written, or when
         *dest* exists and must stay: if its labels have another shape, or *may_replace*
         says so. Returns the stamp of the new file."""
@@ -1595,7 +1609,7 @@ class SessionManager:
                 raise _OtherCells(dest)
             try:
                 tifffile.imwrite(str(tmp), arr, **options)
-                _os.replace(tmp, dest)
+                (put or _os.replace)(tmp, dest)
                 return _Seen.stamp_of(dest)
             except BaseException:
                 with suppress(OSError):

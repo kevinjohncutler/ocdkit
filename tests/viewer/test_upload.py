@@ -19,11 +19,13 @@ import pytest
 
 pytest.importorskip("fastapi")
 imageio = pytest.importorskip("imageio.v2")
+tifffile = pytest.importorskip("tifffile")
 
 from fastapi.testclient import TestClient  # noqa: E402
 
 from ocdkit.viewer.app import create_app  # noqa: E402
 from ocdkit.viewer.session import SESSION_COOKIE_NAME, SESSION_MANAGER  # noqa: E402
+from ocdkit.viewer.state_store import STATE_STORE  # noqa: E402
 from ocdkit.viewer.uploads import remove_uploads, save_upload  # noqa: E402
 
 from .test_cli_plugins import MODULE, SRC, running_server  # noqa: E402
@@ -105,6 +107,105 @@ def test_edits_are_found_when_the_same_file_is_sent_again(client, restart):
     assert again["savedState"] == {"key": key, "exists": True}
     client.delete(f"/api/state/{key}")
     assert _upload(client, session, 30, "other.png")["savedState"]["key"] != key
+
+
+def _upload_stack(client, session, name="stack.tif", value=0, **extra):
+    data = io.BytesIO()
+    tifffile.imwrite(data, np.full((6, 20, 30), value, np.uint8))
+    r = client.post("/api/upload_image", data={"sessionId": session, **extra}, files={"file": (name, data.getvalue())})
+    assert r.status_code == 200, r.text
+    return r.json()["config"]
+
+
+def _paint(client, session, z):
+    stroke = np.zeros((20, 30), np.uint8)
+    stroke[4:9, 4:9] = 1
+    assert client.post(f"/api/paint_sphere/{session}?z={z}", content=stroke.tobytes()).json()["ok"]
+
+
+def _labels(session):
+    return SESSION_MANAGER.get(session).current_mask_volume
+
+
+@pytest.mark.parametrize("saved_before", [False, True])
+@pytest.mark.parametrize("restart", [False, True])
+def test_labels_of_a_stack_are_found_when_it_is_sent_again(client, monkeypatch, tmp_path, restart, saved_before):
+    """As the edits on a 2D image: in the same private folder, by name and content."""
+    monkeypatch.setenv("OCDKIT_VIEWER_STATE_DIR", str(tmp_path / "state"))
+    session = _session()
+    first = _upload_stack(client, session)
+    _paint(client, session, 2)
+    if saved_before:
+        assert client.post(f"/api/save_mask/{session}").json()["name"] == "stack_masks_edited.tif"
+        _paint(client, session, 3)
+    drawn = _labels(session).copy()
+    other = _upload_stack(client, session, "other.tif")
+    assert not other["hasVolumeMask"]
+    if restart:
+        SESSION_MANAGER.flush_all()                       # (as at the end of the server)
+        _restart()
+        assert not Path(first["imagePath"]).exists()
+    assert not _upload_stack(client, session, value=1)["hasVolumeMask"]
+    assert _upload_stack(client, session)["hasVolumeMask"]
+    assert np.array_equal(_labels(session), drawn)
+    file, = (tmp_path / "state" / "edits").iterdir()
+    assert os.name == "nt" or file.parent.stat().st_mode & 0o77 == 0
+    _paint(client, session, 5)                            # and it goes on in the same file
+    assert client.post(f"/api/save_mask/{session}?pending=1").json() == {"ok": True}
+    assert np.array_equal(tifffile.imread(file), _labels(session)) and _labels(session)[5].any()
+    assert len(list(file.parent.iterdir())) == 1
+
+
+def test_labels_of_a_stack_with_a_mask_file_are_found_again(client):
+    """The mask file came with the stack, in one folder, and stays as it is."""
+    session = _session()
+
+    def send():
+        _upload_stack(client, session, "a_masks.tif", 1, batch="1")
+        _upload_stack(client, session, "a.tif", batch="1")
+
+    send()
+    assert _labels(session).all()
+    client.post(f"/api/fill_label/{session}?label=1&erase=1")
+    _paint(client, session, 4)
+    SESSION_MANAGER.flush_all()
+    _restart()
+    send()
+    assert np.flatnonzero(_labels(session).any((1, 2))).tolist() == [4]
+
+
+def test_labels_of_a_stack_share_the_space_for_saved_edits(client, monkeypatch, tmp_path):
+    monkeypatch.setenv("OCDKIT_VIEWER_STATE_DIR", str(tmp_path / "state"))
+    session = _session()
+    first = _upload(client, session, 40)["savedState"]["key"]
+    client.put(f"/api/state/{first}", params={"base": 0, "page": "one"}, content=b"x" * 5000)
+    os.utime(tmp_path / "state" / "edits" / first, (1e9, 1e9))
+    monkeypatch.setattr(STATE_STORE, "max_bytes", 5500)
+    _upload_stack(client, session, value=2)
+    _paint(client, session, 1)
+    SESSION_MANAGER.flush_all()                           # the oldest edits make room
+    assert [path.suffix for path in (tmp_path / "state" / "edits").iterdir()] == [".tif"]
+    monkeypatch.setattr(STATE_STORE, "max_bytes", 100)
+    _paint(client, session, 2)
+    answer = client.post(f"/api/save_mask/{session}?pending=1")
+    assert answer.status_code == 500
+    assert answer.json()["detail"] == "stack_masks_edited.tif: they are larger than the space for saved edits"
+    assert client.post(f"/api/save_mask/{session}").json()["cells"] == 2     # Save still downloads them
+    SESSION_MANAGER.get(session).mask_unsaved = False
+
+
+def test_two_sessions_on_one_uploaded_stack(client):
+    one, two = _session(), _session()
+    for session in (one, two):
+        _upload_stack(client, session, value=3)
+    _paint(client, one, 1)
+    _paint(client, two, 2)
+    assert client.post(f"/api/save_mask/{one}?pending=1").is_success
+    assert "stack_masks_edited.tif: already exists and holds other cells" in client.post(
+        f"/api/save_mask/{two}?pending=1").json()["detail"]
+    assert "tiff" in client.post(f"/api/save_mask/{two}").json()
+    _upload_stack(client, two, value=3)
+    assert np.array_equal(_labels(two), _labels(one))
 
 
 def test_an_open_page_goes_on_after_a_restart(client):

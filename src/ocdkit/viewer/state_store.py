@@ -3,6 +3,9 @@
 A file holds what the page sent, as it is, and a trailer with its revision. The page names
 the revision that it started from with every save, so it never replaces edits of another
 window that it has not seen.
+
+The labels of an uploaded stack, which has no folder of its own, are here as well: a TIFF
+that the server writes.
 """
 
 from __future__ import annotations
@@ -50,13 +53,13 @@ class NotStored(APIError):
 def state_dir() -> Path:
     """The folder for what the viewer keeps between two runs."""
     override = os.environ.get("OCDKIT_VIEWER_STATE_DIR")
-    return Path(override) if override else user_state("ocdkit", "viewer", create=False)
+    return Path(os.path.abspath(override)) if override else user_state("ocdkit", "viewer", create=False)
 
 
-def _make_private(folder: Path) -> None:
+def make_private(folder: Path) -> None:
     """Create *folder*, and what is missing above it, for this user only."""
     if not folder.exists():
-        _make_private(folder.parent)
+        make_private(folder.parent)
         folder.mkdir(mode=0o700, exist_ok=True)
 
 
@@ -68,7 +71,7 @@ class NewFile:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        _make_private(path.parent)
+        make_private(path.parent)
         handle, name = tempfile.mkstemp(dir=path.parent)
         self._file = os.fdopen(handle, "wb")
         self._name = Path(name)
@@ -121,6 +124,22 @@ class StateStore:
         if not re.fullmatch("[0-9a-f]{64}", key):
             raise NotFound("no such image")
         return state_dir() / "edits" / key
+
+    def labels_path(self, key: str) -> Path:
+        """The file for the labels of a stack."""
+        return self._path(key).with_suffix(".tif")
+
+    def holds(self, path: Path) -> bool:
+        return path.parent == state_dir() / "edits"
+
+    def put_file(self, new: Path, path: Path) -> None:
+        """Put the complete file *new* in the place of *path*, both in this folder."""
+        if new.stat().st_size > self.max_bytes:
+            raise EditsTooLarge()
+        with self._lock:
+            os.replace(new, path)
+            with contextlib.suppress(OSError):
+                self._trim(path)
 
     def exists(self, key: str) -> bool:
         return os.path.exists(self._path(key))

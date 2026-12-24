@@ -236,7 +236,7 @@ def create_app() -> "Any":
         try:
             yield
         finally:                       # a second Ctrl+C cancels the wait here instead of ending it
-            SESSION_MANAGER.flush_all()    # first: the masks of an upload are written beside it
+            SESSION_MANAGER.flush_all()    # first: this has to know what is an upload
             remove_uploads()
 
     app = FastAPI(title=viewer_title(), lifespan=lifespan)
