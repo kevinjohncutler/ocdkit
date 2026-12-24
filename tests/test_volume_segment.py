@@ -170,6 +170,20 @@ def test_nothing_is_written_when_another_stack_was_opened_meanwhile(page, tmp_pa
     assert page.labels is None
 
 
+def test_the_answer_says_that_the_last_cells_are_not_on_disk(page, monkeypatch):
+    """As after a stroke: the labels are written a moment after each change."""
+    def full_disk(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+
+    for route in ("segment", "resegment"):
+        assert page.segment(1, route=route)["saveError"] is None
+        with monkeypatch.context() as patch:
+            patch.setattr(SESSION_MANAGER, "_write_mask_atomic", full_disk)
+            assert not SESSION_MANAGER.flush_autosave(page.state)
+            assert "No space left on device" in page.segment(2, route=route)["saveError"]
+        assert SESSION_MANAGER.flush_autosave(page.state)
+
+
 # -- colors ----------------------------------------------------------------
 
 

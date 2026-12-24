@@ -72,10 +72,8 @@ def _native_picker(kind: str, default_location: Optional[str] = None) -> Optiona
 
 
 def _edit_reply(state: SessionState, **result) -> dict:
-    """The answer of every route that edits the mask of a volume. ``saveError`` is
-    why the edited mask could not be written to its file, or None."""
-    return {"ok": True, **result, "canUndo": SESSION_MANAGER.can_undo(state),
-            "canRedo": SESSION_MANAGER.can_redo(state), "saveError": state.save_error}
+    """The answer of every route that edits the mask of a volume."""
+    return {"ok": True, **result, **SESSION_MANAGER.edit_status(state)}
 
 
 _OTHER_IMAGE = "another image was opened in this session; reload the page"

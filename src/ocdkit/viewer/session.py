@@ -1333,6 +1333,12 @@ class SessionManager:
     def can_redo(self, state: SessionState) -> bool:
         return bool(state.redo_stack)
 
+    def edit_status(self, state: SessionState) -> dict[str, Any]:
+        """What the page has to know after each change of the mask. ``saveError`` is why
+        the edited mask could not be written to its file, or None."""
+        return {"canUndo": self.can_undo(state), "canRedo": self.can_redo(state),
+                "saveError": state.save_error}
+
     # ----- saving the edited mask to disk ----------------------------------
 
     SAVE_DEBOUNCE_SECONDS = float(_os.environ.get("OCDKIT_VIEWER_AUTOSAVE_DEBOUNCE", "1.2"))

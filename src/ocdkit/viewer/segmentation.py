@@ -227,9 +227,7 @@ def _segment(
         mask = _store_slice(state, mask, slice_of)
     payload = _build_segment_payload(mask, extras, plugin=plugin)
     if slice_of is not None:
-        payload.update(volumeSlice=index, volumeAxis=axis,
-                       canUndo=SESSION_MANAGER.can_undo(state),
-                       canRedo=SESSION_MANAGER.can_redo(state))
+        payload.update(volumeSlice=index, volumeAxis=axis, **SESSION_MANAGER.edit_status(state))
     payload["timing_ms"] = {"plugin": plugin_ms, "total": plugin_ms}
     return payload
 
