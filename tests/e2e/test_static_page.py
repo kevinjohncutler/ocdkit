@@ -186,6 +186,71 @@ def test_edits_of_another_window_are_not_replaced(context, tmp_path):
     assert "another window" in second.locator('[data-notice="unsaved-edits"]').inner_text()
 
 
+FOLDER = """(input, files) => {
+  const picked = new DataTransfer();
+  files.forEach(([name, bytes]) => picked.items.add(new File([new Uint8Array(bytes)], name)));
+  input.files = picked.files;
+  input.dispatchEvent(new Event('change'));
+}"""
+
+
+@pytest.mark.parametrize("shape", [(40, 50), (60, 80)], ids=["another size", "the same size"])
+def test_the_label_file_is_that_of_the_image_on_the_page(context, tmp_path, shape):
+    """The last file of a folder cannot be opened: the page stays on its image, and another one was read"""
+    tifffile.imwrite(tmp_path / "a.tif", (WAVES[:60, :80] * 200).astype("u2"))
+    tifffile.imwrite(tmp_path / "m.tif", (WAVES[:shape[0], :shape[1]] * 100).astype("u2"))
+    tifffile.imwrite(tmp_path / "z.tif", np.zeros((9, 20, 30), "u2"), photometric="minisblack")
+    page = start(context)
+    assert choose(page, tmp_path / "a.tif")
+    paint(page, [(0.4, 0.45), (0.6, 0.45)])
+    labels = page.evaluate(LABELS)
+    with page.expect_file_chooser() as chooser:
+        page.evaluate("() => { window.opened = null; ViewerFileNav.selectImageFolder().then((ok) => { window.opened = ok; }); }")
+    chooser.value.element.evaluate(FOLDER, [[name, list((tmp_path / name).read_bytes())] for name in ("m.tif", "z.tif")])
+    page.wait_for_function("window.opened !== null")
+    assert page.evaluate("[window.opened, currentImageName]") == [False, "a.tif"]
+    with page.expect_download() as download:
+        page.evaluate("saveLabels()")
+    assert download.value.suggested_filename == "a_masks.tif"
+    mask = tifffile.imread(download.value.path())
+    assert mask.shape == (60, 80) and mask.ravel().tolist() == labels and any(labels)
+    assert page.errors == []
+
+
+# (the next read of the edits stops, as when the system ends the connection to the database)
+ONE_READ_FAILS = """() => {
+  const { get } = IDBObjectStore.prototype;
+  IDBObjectStore.prototype.get = function (key) {
+    const request = get.call(this, key);
+    if (this.name === 'edits') {
+      IDBObjectStore.prototype.get = get;
+      this.transaction.abort();
+    }
+    return request;
+  };
+}"""
+
+
+def test_edits_that_cannot_be_read_are_not_replaced(context, tmp_path):
+    for name, factor in (("a.tif", 200), ("b.tif", 100)):
+        tifffile.imwrite(tmp_path / name, (WAVES * factor).astype("u2"))
+    page = start(context)
+    assert choose(page, tmp_path / "a.tif")
+    paint(page, [(0.4, 0.45), (0.6, 0.45)])
+    labels = page.evaluate(LABELS)
+    assert choose(page, tmp_path / "b.tif")
+    page.evaluate(ONE_READ_FAILS)
+    assert page.evaluate("ViewerFileNav.navigateDirectory(-1)")
+    ready(page)
+    paint(page, [(0.4, 0.55), (0.6, 0.55)])
+    page.wait_for_timeout(1500)                     # (longer than a save waits)
+    page.reload()
+    ready(page)
+    now = page.evaluate(LABELS)
+    assert page.evaluate("currentImageName") == "a.tif"
+    assert all(new for new, old in zip(now, labels) if old) and any(labels)
+
+
 def test_what_it_cannot_open_is_said(context, tmp_path):
     page = start(context)
     tifffile.imwrite(tmp_path / "stack.tif", np.zeros((9, 20, 30), "u2"), photometric="minisblack")
@@ -198,10 +263,11 @@ def test_what_it_cannot_open_is_said(context, tmp_path):
     assert page.errors == []
 
 
+# (fingers 11 and 12, and the pen 21)
 TOUCH = """([type, points]) => {
   const canvas = document.getElementById('canvas'), box = canvas.getBoundingClientRect();
   points.forEach(([id, x, y]) => canvas.dispatchEvent(new PointerEvent(type, {
-    pointerId: id, pointerType: 'touch', isPrimary: id === 11, bubbles: true, cancelable: true, button: type === 'pointermove' ? -1 : 0,
+    pointerId: id, pointerType: id === 21 ? 'pen' : 'touch', isPrimary: id === 11, bubbles: true, cancelable: true, button: type === 'pointermove' ? -1 : 0,
     buttons: type === 'pointerup' ? 0 : 1, clientX: box.left + x * box.width, clientY: box.top + y * box.height })));
 }"""
 
@@ -252,6 +318,71 @@ def test_a_finger_draws_only_when_it_may(context, tmp_path):
     ready(page)
     assert page.evaluate("document.getElementById('fingerDrawToggle').checked")
     assert page.errors == []
+
+
+@pytest.fixture
+def drawn(context, tmp_path):
+    """An image with one stroke, and touch(*steps) to use fingers and the pen on it"""
+    tifffile.imwrite(tmp_path / "a.tif", (WAVES * 200).astype("u2"))
+    page = start(context)
+    assert choose(page, tmp_path / "a.tif")
+    paint(page, [(0.4, 0.45), (0.6, 0.45)])
+    page.painted = lambda: sum(map(bool, page.evaluate(LABELS)))
+
+    def touch(*steps, wait=30):
+        for kind, *points in steps:
+            page.evaluate(TOUCH, [f"pointer{kind}", points])
+            page.wait_for_timeout(wait)
+
+    page.touch = touch
+    assert page.painted() > 10
+    return page
+
+
+def test_a_tap_fills(drawn):
+    drawn.evaluate("() => { selectToolMode('fill'); currentLabel = (maskValues.find(Boolean) || 0) + 1; }")
+    label, count = drawn.evaluate("currentLabel"), drawn.painted()
+    at = drawn.evaluate("""() => { const i = maskValues.findIndex(Boolean), p = imageToScreen({ x: i % imgWidth + 0.5, y: Math.floor(i / imgWidth) + 0.5 });
+      const box = document.getElementById('canvas').getBoundingClientRect(); return [p.x / box.width, p.y / box.height]; }""")
+    box = drawn.locator("#canvas").bounding_box()
+    drawn.touchscreen.tap(box["x"] + at[0] * box["width"], box["y"] + at[1] * box["height"])
+    assert drawn.errors == [] and drawn.evaluate("touchPointers.size") == 0
+    assert drawn.evaluate("(label) => maskValues.filter((l) => l === label).length", label) == count
+
+
+def test_a_pinch_takes_back_only_its_own_stroke(drawn):
+    drawn.evaluate("document.getElementById('fingerDrawToggle').checked = true")
+    labels = drawn.evaluate(LABELS)
+    paint(drawn, [(0.4, 0.55), (0.6, 0.55)])
+    drawn.evaluate("undo()")
+    # it begins to draw, and it begins beside the image, where there is nothing to draw on
+    for first in ([(0.4, 0.5), (0.44, 0.5)], [(0.4, 0.02), (0.44, 0.02)]):
+        drawn.touch(("down", (11, *first[0])), ("move", (11, *first[1])), wait=0)
+        assert drawn.evaluate("isPainting")
+        drawn.touch(("down", (12, 0.6, 0.5)), ("up", (11, *first[1]), (12, 0.6, 0.5)), wait=0)
+        assert drawn.evaluate(LABELS) == labels
+        assert drawn.evaluate("[ViewerHistory.getUndoStack().length, isPainting, touchPointers.size]") == [1, False, 0]
+    drawn.evaluate("redo()")                        # (the steps to do again are still there)
+    assert drawn.painted() > sum(map(bool, labels))
+    assert drawn.errors == []
+
+
+@pytest.mark.parametrize("wait", [0, 300], ids=["at once", "later"])
+def test_every_stroke_of_the_pen_and_a_finger_can_be_undone(drawn, wait):
+    drawn.evaluate("document.getElementById('fingerDrawToggle').checked = true")
+    before = drawn.painted()
+    # a finger rests on the image while the pen draws, and is lifted first
+    drawn.touch(("down", (11, 0.3, 0.6)))
+    drawn.touch(("down", (21, 0.4, 0.55)), ("move", (21, 0.6, 0.55)), ("up", (11, 0.3, 0.6)), ("up", (21, 0.6, 0.55)))
+    assert drawn.painted() > before + 10
+    # a finger draws when the pen comes
+    drawn.touch(("down", (11, 0.4, 0.4)), ("move", (11, 0.5, 0.4)), wait=0)
+    drawn.wait_for_timeout(wait)
+    drawn.touch(("down", (21, 0.4, 0.5)), ("move", (21, 0.6, 0.5)), ("up", (21, 0.6, 0.5)), ("up", (11, 0.5, 0.4)))
+    assert drawn.evaluate("[isPainting, touchPointers.size]") == [False, 0]
+    for _ in range(6):
+        drawn.evaluate("undo()")
+    assert drawn.painted() == 0 and drawn.errors == []
 
 
 IPHONE = ("Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) "

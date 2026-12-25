@@ -2265,7 +2265,7 @@ function liftFinger(evt) {
   const mode = getActiveToolMode();
   if (tap.draws) {
     beginBrushStroke(tap.evt, tap.world);      // (a dot, which ends right after this)
-  } else if (mode === 'fill' && !labelsHiddenBlock()) {
+  } else if (mode === 'fill') {
     floodFill(tap.world);
     scheduleStateSave();
   } else if (mode === 'picker') {
@@ -2274,13 +2274,14 @@ function liftFinger(evt) {
   }
 }
 
-// A second finger has come.
+// A second finger or the pen has come. What the first finger has just begun to paint was not
+// meant, and it is taken back before it becomes a step: undo() could take back another one.
 function leaveFinger() {
   const first = finger;
   finger = null;
   if (!first || !first.draws || !isPainting) return;
-  endStroke();
-  if (performance.now() - first.since < FINGER_PINCH_MS) undo();
+  if (performance.now() - first.since < FINGER_PINCH_MS) takeBackStroke();
+  else endStroke();
 }
 
 function handleTouchPointerDown(evt, pointer) {
@@ -4566,6 +4567,7 @@ function saveLabels() {
   const image = encodeURIComponent(currentImagePath || '');
   ViewerLabelFile.save({
     image: currentImageName,
+    size: [imgWidth, imgHeight],
     url: `/api/save_labels/${encodeURIComponent(sessionId)}?image=${image}`,
     labels: cellLabels(),
     file: labelFile,
@@ -10193,6 +10195,16 @@ function endStroke() {
   }
 }
 
+// End the stroke as if it had never been made.
+function takeBackStroke() {
+  canvas.classList.remove('painting');
+  isPainting = false;
+  const indices = paintingApi.takeBackStroke();
+  labelsWritten();
+  showChangedPixels(indices);
+  paintingApi.applyWaiting();
+}
+
 function startPointerPan(evt) {
   endStroke();
   isPanning = true;
@@ -10288,6 +10300,7 @@ canvas.addEventListener('pointerdown', (evt) => {
   cursorInsideCanvas = true;
   gestureState = null;
   pointerState.registerPointerDown(evt);
+  if (pointerState.isStylusPointer(evt)) leaveFinger();
   const pointer = getPointerPosition(evt);
   lastPoint = pointer;
   const world = screenToImage(pointer);

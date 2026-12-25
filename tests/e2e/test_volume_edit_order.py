@@ -837,3 +837,22 @@ def test_a_stroke_that_is_broken_off_is_kept(page, viewer_server, tmp_path, brea
     assert np.array_equal(_shown(page) > 0, shown > 0)
     page.evaluate("() => { undo(); return window.__viewerVolumeEditsSent(); }")
     assert not state.current_mask_volume.any()
+
+
+@pytest.mark.parametrize("tool", ["draw", "erase"])
+def test_a_pinch_leaves_the_stack_as_it_was(page, viewer_server, tmp_path, tool):
+    """The first finger begins to draw, or erases where there is nothing. That is not an edit,
+    and the edit before it stays."""
+    state = _open(page, viewer_server, _stack(tmp_path, "a", masks=False))
+    _pointers(page, ("pointerdown", 10), ("pointermove", 25), ("pointerup", 25))
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    page.wait_for_timeout(300)
+    before, shown = state.current_mask_volume.copy(), _shown(page)
+    assert before.any() and not shown[:, 35:].any()
+    page.evaluate("(tool) => { document.getElementById('fingerDrawToggle').checked = true; selectToolMode(tool); }", tool)
+    _pointers(page, ("pointerdown", 42, "touch", 2), ("pointermove", 48, "touch", 2), ("pointerdown", 30, "touch", 3),
+              ("pointerup", 48, "touch", 2), ("pointerup", 30, "touch", 3))
+    page.evaluate("() => window.__viewerVolumeEditsSent()")
+    page.wait_for_timeout(300)
+    assert np.array_equal(state.current_mask_volume, before)
+    assert np.array_equal(_shown(page), shown)

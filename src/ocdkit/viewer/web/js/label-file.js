@@ -1,8 +1,8 @@
 /* label-file.js: the Save button writes the cell labels to a file.
  *
- * ViewerLabelFile.save({ image, url, labels, file, again }) sends the labels to `url`, or
- * nothing for a volume, whose labels are on the server. The server puts the file beside
- * the image. Where it cannot, it sends the file back, and the browser downloads it.
+ * ViewerLabelFile.save({ image, url, labels, size, file, again }) sends the labels to `url`, or
+ * nothing for a volume, whose labels are on the server. `size` is [width, height] of the
+ * labels. The server puts the file beside the image. Where it cannot, it sends the file back, and the browser downloads it.
  * A notice says how many cells are in which file (in which folder, when the pointer is on
  * it), or why there is none, and then offers to try `again` (by default with the same labels).
  *
@@ -29,12 +29,12 @@
   }
 
   async function send(request) {
-    const { labels, file } = request;
+    const { image, labels, size, file } = request;
     const known = file && typeof file.version === 'string';
     const url = known ? `${request.url}&base=${encodeURIComponent(file.version)}` : request.url;
     clearTimeout(hideTimer);
     try {
-      const answer = await server.call({ method: 'POST', url, labels });
+      const answer = await server.call({ method: 'POST', url, image, labels, size });
       if (known && answer.version) file.version = answer.version;
       const what = `${answer.cells.toLocaleString('en-US')} ${answer.cells === 1 ? 'cell' : 'cells'}`;
       if (answer.tiff) {

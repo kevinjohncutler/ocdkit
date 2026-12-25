@@ -13,6 +13,7 @@
   const SHOWN = 'VIEWER_LOCAL_IMAGE', FOLDED = 'VIEWER_LOCAL_PANES';
   const KEPT_IMAGES = 30;             // copies of image files. The edits on an image are kept for good.
   const NOTICE = 'local-image';
+  const SAMPLE = 'Sample Image';
   let list = [];                      // { key, name, added, size } of the images here, oldest first
   let shown = null;                   // { key, name, width, height, isRgb, url, raw, range }
 
@@ -173,7 +174,8 @@
       hasVolumeMask: false,
       hasSidecarMask: false,
       lostImage: null,
-      savedState: { key: shown.key, exists: Boolean(await get('edits', shown.key).catch(() => null)) },
+      // (if this cannot be read, the page asks for them, and then protects them)
+      savedState: { key: shown.key, exists: Boolean(await get('edits', shown.key).catch(() => true)) },
     };
   }
 
@@ -185,7 +187,7 @@
       const light = Math.sin(8 * Math.sqrt(r2)) * Math.exp(-r2) + Math.exp(-6.5 * ((x + 0.4) ** 2 + (y - 0.3) ** 2));
       data[i] = Math.min(Math.max((light + 1) / 2, 0), 1) * 255;
     }
-    return { key: 'sample', name: 'Sample Image', ...await picture({ shape: [n, n], data }) };
+    return { key: 'sample', name: SAMPLE, ...await picture({ shape: [n, n], data }) };
   }
 
   async function add(file) {
@@ -261,9 +263,9 @@
 
   // In the place of state-worker.js. The arrays are copied at once, as for a worker, because
   // the next stroke changes them.
-  async function edits({ method, url, state, labels }) {
+  async function edits({ method, url, state, image, labels, size }) {
     const [path, query] = url.split('?');
-    if (path.startsWith('/api/save_labels/')) return labelFile(labels);
+    if (path.startsWith('/api/save_labels/')) return labelFile(image, labels, size);
     const key = path.split('/').pop(), copy = state && structuredClone(state);
     if (method === 'GET') {
       const saved = await get('edits', key);
@@ -296,11 +298,12 @@
     }
   }
 
-  function labelFile(labels) {
+  // `image` is the one on the page. `shown` can be another one, which was read since.
+  function labelFile(image, labels, [width, height]) {
     const cells = new Set(labels);
     cells.delete(0);
-    const name = shown.key === 'sample' ? 'sample' : shown.name.replace(/\.[^.]+$/, '');
-    return { cells: cells.size, name: `${name}_masks.tif`, tiff: global.ViewerImageFile.labels(labels, shown.width, shown.height) };
+    const name = image === SAMPLE ? 'sample' : image.replace(/\.[^.]+$/, '');
+    return { cells: cells.size, name: `${name}_masks.tif`, tiff: global.ViewerImageFile.labels(labels, width, height) };
   }
 
   // The N-color engine: its files import each other, here under the addresses of blobs.

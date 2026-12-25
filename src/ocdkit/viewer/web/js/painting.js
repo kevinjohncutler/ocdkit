@@ -1688,6 +1688,16 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
     return true;
   }
 
+  // The stroke was not meant: its pixels get their labels back, and it does not become a
+  // step to undo. Returns the pixels.
+  function takeBackStroke() {
+    const { maskValues } = ensureCtx();
+    const changes = state.strokeChanges || new Map();
+    cancelStroke();
+    changes.forEach((label, idx) => { maskValues[idx] = label; });
+    return Uint32Array.from(changes.keys());
+  }
+
   function finalizeStroke() {
     const ctx = ensureCtx();
     processPaintQueue();        // (the points since the last frame)
@@ -1745,6 +1755,12 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
         }
       }
     }
+    applyWaiting();
+  }
+
+  // What came during a stroke and had to wait for its end: the cells of a segmentation.
+  function applyWaiting() {
+    const ctx = ensureCtx();
     const pendingPayload = typeof ctx.getPendingSegmentationPayload === 'function'
       ? ctx.getPendingSegmentationPayload()
       : null;
@@ -2158,6 +2174,8 @@ const ENABLE_DEBUG_GRID_MASK = (() => {
     processPaintQueue,
     finalizeStroke,
     cancelStroke,
+    takeBackStroke,
+    applyWaiting,
     flushPendingAffinityUpdates,
     floodFill,
     pickColor,
