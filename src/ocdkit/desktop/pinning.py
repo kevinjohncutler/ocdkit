@@ -635,10 +635,11 @@ def _create_macos_icns(dest_path: str, icon_png_src: str) -> bool:
 
 
 def _is_standalone_bundle(bundle: str, name: str) -> bool:
-    """Whether ``bundle`` is a real application instead of the launcher script made here (which starts with ``#!``)."""
+    """Whether ``bundle`` is a real application instead of the launcher script made here (which starts with ``#!``,
+    or is empty if writing it failed)."""
     try:
         with open(os.path.join(bundle, "Contents", "MacOS", name), "rb") as f:
-            return f.read(2) != b"#!"
+            return f.read(2) not in (b"#!", b"")
     except OSError:
         return False
 

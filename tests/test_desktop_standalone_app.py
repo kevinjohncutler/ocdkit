@@ -43,3 +43,11 @@ def test_wrapper_is_made_and_used(app, tmp_path, monkeypatch):
     assert launcher.read_text().startswith("#!/bin/bash") and "/somewhere/bin/thing-gui" in launcher.read_text()
     pinning.relaunch_via_bundle(app)
     assert len(ran) == 1
+
+
+def test_wrapper_with_an_empty_launcher_is_repaired(app, tmp_path):
+    launcher = tmp_path / "Applications/Thing.app/Contents/MacOS/Thing"
+    launcher.parent.mkdir(parents=True)
+    launcher.write_bytes(b"")
+    pinning._create_macos_app_bundle(app)
+    assert "/somewhere/bin/thing-gui" in launcher.read_text()
