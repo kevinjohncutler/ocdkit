@@ -5,6 +5,8 @@ import pytest
 
 from ocdkit.desktop import pinning
 
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the launcher is a shell script")
+
 
 @pytest.fixture
 def app(tmp_path, monkeypatch):
