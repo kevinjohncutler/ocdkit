@@ -21,8 +21,9 @@ dependencies = [
     "imagecodecs",
     # opencodecs.uhdr.read_thumbnail_bytes (≥0.1.12) is the fast path
     # in resolve_uhdr_thumb_bytes; ≥0.1.10 has the _fast_log2 fix
-    # required for correct gain-map encoding via encode_native.
-    "opencodecs>=0.1.12",
+    # required for correct gain-map encoding via encode_native. Before 0.3.0,
+    # big-endian float TIFFs with a predictor were read wrongly.
+    "opencodecs>=0.3.0",
     "matplotlib",
     "fastremap>=1.17.3",  # before that, unique(return_inverse=True, return_counts=True) can fail or miscount
     "edt",

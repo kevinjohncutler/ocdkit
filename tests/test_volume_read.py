@@ -52,6 +52,21 @@ def test_tiffs_read_as_imageio_does(tmp_path, options, dtype, shape):
     assert got.dtype == want.dtype.newbyteorder("=") and got.dtype.isnative
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2, 3, 4), (4, 3, 2, 1, 0), (2, 0, 4, 1, 3)])
+def test_ome_tiffs_have_their_slices_in_the_order_of_the_metadata(tmp_path, order):
+    """``order`` says which slice each page of the file is"""
+    data = np.random.default_rng(0).integers(0, 4000, (5, 40, 48), dtype=np.uint16)
+    pages = "".join(f'<TiffData IFD="{ifd}" FirstC="0" FirstT="0" FirstZ="{z}" PlaneCount="1"/>' for ifd, z in enumerate(order))
+    ome = ('<?xml version="1.0"?><OME xmlns="http://www.openmicroscopy.org/Schemas/OME/2016-06"><Image ID="Image:0">'
+           '<Pixels ID="Pixels:0" DimensionOrder="XYZCT" Type="uint16" SizeX="48" SizeY="40" SizeZ="5" SizeC="1" SizeT="1">'
+           f'<Channel ID="Channel:0:0" SamplesPerPixel="1"/>{pages}</Pixels></Image></OME>')
+    with tifffile.TiffWriter(tmp_path / "v.ome.tif", ome=False) as file:
+        for z in order:
+            file.write(data[z], photometric="minisblack", metadata=None, description=ome if z == order[0] else None)
+    assert np.array_equal(tifffile.imread(tmp_path / "v.ome.tif"), data)
+    assert np.array_equal(_read_array(tmp_path / "v.ome.tif"), data)
+
+
 def test_tiffs_of_several_series_read_as_imageio_does(tmp_path):
     with tifffile.TiffWriter(tmp_path / "v.tif") as file:
         file.write(np.full((5, 40, 48), 7, np.uint16), photometric="minisblack")

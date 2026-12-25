@@ -82,8 +82,9 @@ def _read_array(path: Path) -> np.ndarray:
     """An image, volume, or mask file as an array in the byte order of this computer.
 
     TIFFs go through opencodecs, which decodes them several times faster. It is used
-    only when it returns the shape and type that tifffile reports for the only series.
-    NumPy files go through NumPy, other layouts and formats through imageio."""
+    only when it returns the shape and type that tifffile reports for the only series,
+    and not for OME-TIFFs, which can store their slices in any order. NumPy files go
+    through NumPy, other layouts and formats through imageio."""
     arr = None
     if Path(path).suffix.lower() == ".npy":
         arr = np.load(path, allow_pickle=False)
@@ -93,7 +94,8 @@ def _read_array(path: Path) -> np.ndarray:
             import opencodecs
             with tifffile.TiffFile(path) as file:
                 series = file.series
-                expected = (series[0].shape, series[0].dtype.newbyteorder("=")) if len(series) == 1 else None
+                plain = len(series) == 1 and not file.is_ome
+                expected = (series[0].shape, series[0].dtype.newbyteorder("=")) if plain else None
             if expected:
                 found = np.asarray(opencodecs.read(str(path)))
                 if (found.shape, found.dtype.newbyteorder("=")) == expected:
