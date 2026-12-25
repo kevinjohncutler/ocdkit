@@ -634,6 +634,15 @@ def _create_macos_icns(dest_path: str, icon_png_src: str) -> bool:
         shutil.rmtree(iconset, ignore_errors=True)
 
 
+def _is_standalone_bundle(bundle: str, name: str) -> bool:
+    """Whether ``bundle`` is a real application instead of the launcher script made here (which starts with ``#!``)."""
+    try:
+        with open(os.path.join(bundle, "Contents", "MacOS", name), "rb") as f:
+            return f.read(2) != b"#!"
+    except OSError:
+        return False
+
+
 def _create_macos_app_bundle(app: AppIdentity):
     """Create ``~/Applications/<name>.app`` for dock pinning."""
     target = _resolve_gui_exe(app.gui_entry_point)
@@ -644,6 +653,8 @@ def _create_macos_app_bundle(app: AppIdentity):
         return
 
     bundle = os.path.expanduser(f"~/Applications/{app.name}.app")
+    if _is_standalone_bundle(bundle, app.name):
+        return  # an installed standalone app of the same name: writing into it would break it
     contents = os.path.join(bundle, "Contents")
     macos_dir = os.path.join(contents, "MacOS")
     resources_dir = os.path.join(contents, "Resources")
@@ -787,7 +798,7 @@ def relaunch_via_bundle(app: AppIdentity) -> None:
         return
     bundle_path = os.path.expanduser(f"~/Applications/{app.name}.app")
     launcher = os.path.join(bundle_path, "Contents", "MacOS", app.name)
-    if not os.path.exists(launcher):
+    if not os.path.exists(launcher) or _is_standalone_bundle(bundle_path, app.name):
         return
     # Primary detection: LaunchServices sets ``__CFBundleIdentifier`` on every
     # bundle-launched process, and it survives the launcher script's
