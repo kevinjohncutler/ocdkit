@@ -1672,8 +1672,10 @@ button:not(:disabled):hover {
 /* Floating panes (ViewerUI.floatPanes): the columns lie over an image that fills the
    window, and pass the pointer through to it beside their panes. A collapsed pane is
    only its icon, at the outer edge, and stays there when the pane opens. The icons of
-   a column stand in the middle of its height. The columns keep clear of what the device puts at
-   the edges of the window (env() needs viewport-fit=cover in the page). */
+   a column stand in the middle of its height, or where they were dragged. The columns keep
+   clear of what the device puts at the edges of the window (env() needs viewport-fit=cover
+   in the page). An open pane is never higher than the window: it covers icons of its
+   column that are in its way (.pane-covered), and then its rows scroll (.pane-tall). */
 html[data-panes="float"] {
   --pane-margin: 14px;
   --pane-width: calc(var(--sidebar-width) - 40px);      /* of an open pane */
@@ -1687,6 +1689,17 @@ html[data-panes="float"] {
   /* (how high the icons of a column are together; ui-utils.js counts the panes) */
   --left-icons: calc(var(--left-panes, 1) * (var(--pane-chip) + var(--pane-gap)) - var(--pane-gap));
   --right-icons: calc(var(--right-panes, 1) * (var(--pane-chip) + var(--pane-gap)) - var(--pane-gap));
+  /* (what the device has at the ends of a column, from the edge of the window, such as the
+     time and the camera on the outer display of an iPhone Duo: an app sets these) */
+  --left-top: 0px; --left-bottom: 0px; --right-top: 0px; --right-bottom: 0px;
+  /* (where something along the bottom edge of the page begins and ends) */
+  --bar-left: var(--pane-left); --bar-right: var(--pane-right);
+  /* A column goes from here, to here (from the bottom), and its icons start here: --left-at is
+     0 for the top, 1 for the bottom (ui-utils.js sets it when the icons are dragged). */
+  --left-from: max(var(--pane-top), var(--left-top)); --right-from: max(var(--pane-top), var(--right-top));
+  --left-to: max(var(--pane-bottom) + var(--pane-floor), var(--left-bottom)); --right-to: max(var(--pane-bottom) + var(--pane-floor), var(--right-bottom));
+  --left-start: max(var(--left-from), min(100dvh - var(--left-to) - var(--left-icons), var(--pane-top) + (100dvh - var(--pane-top) - var(--pane-bottom) - var(--left-icons)) * var(--left-at, 0.5)));
+  --right-start: max(var(--right-from), min(100dvh - var(--right-to) - var(--right-icons), var(--pane-top) + (100dvh - var(--pane-top) - var(--pane-bottom) - var(--right-icons)) * var(--right-at, 0.5)));
 }
 /* (on a touch device the number stands beside its slider, which needs the room) */
 html[data-panes="float"]:has(.slider-native) { --pane-width: 300px; }
@@ -1694,17 +1707,36 @@ html[data-panes="float"] :is(#leftPanel, #sidebar) { width: auto; }      /* (the
 html[data-panes="float"] .side-panel {
   width: auto;
   gap: var(--pane-gap);
-  padding: var(--pane-top) 40px calc(var(--pane-bottom) + var(--pane-floor));      /* (40px toward the image: the glass casts a shadow, which a scrolling column would cut off) */
+  padding: var(--from) 40px var(--to);      /* (40px toward the image: the glass casts a shadow, which a scrolling column would cut off) */
+  scroll-padding: var(--pane-top) 0 var(--pane-bottom);      /* (ui-utils.js reads the two here, in pixels) */
   pointer-events: none;
   scrollbar-width: none;
 }
 html[data-panes="float"] .side-panel::-webkit-scrollbar { display: none; }
-html[data-panes="float"] .side-panel--left { left: 0; padding-left: var(--pane-left); --icons: var(--left-icons); }
-html[data-panes="float"] .side-panel--right { right: 0; padding-right: var(--pane-right); --icons: var(--right-icons); }
-/* The room above the icons, so that they are in the middle. It is there for the icons:
-   an open pane that does not fit below its icon takes it, and moves up. */
-html[data-panes="float"] .side-panel::before { position: static; flex: 0 1 calc((100% + var(--pane-floor) - var(--icons)) / 2); min-height: 0; margin-bottom: calc(-1 * var(--pane-gap)); }
+html[data-panes="float"] .side-panel--left { left: 0; --from: var(--left-from); --to: var(--left-to); --start: var(--left-start); padding-left: var(--pane-left); }
+html[data-panes="float"] .side-panel--right { right: 0; --from: var(--right-from); --to: var(--right-to); --start: var(--right-start); padding-right: var(--pane-right); }
+/* The room above the icons. It is there for the icons: an open pane that does not
+   fit below its icon takes it, and moves up. */
+html[data-panes="float"] .side-panel::before { position: static; flex: 0 1 calc(var(--start) - var(--from)); min-height: 0; margin-bottom: calc(-1 * var(--pane-gap)); }
 html[data-panes="float"] .side-panel > * { pointer-events: auto; flex: none; width: var(--pane-width); }
+html[data-panes="float"] .side-panel > .panel-section { max-height: calc(100dvh - var(--from) - var(--to)); }
+html[data-panes="float"] .side-panel > .pane-covered { display: none; }
+/* A pane whose rows scroll. The glass (::before) and the first row, with the icon, stay (a sticky offset counts from inside the padding, 12px). */
+html[data-panes="float"] .side-panel > .pane-tall { overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; padding-bottom: 0; }
+.pane-tall::after { content: ""; flex: none; }      /* (the gap above it is the padding at the end, which WebKit leaves out) */
+.pane-tall::-webkit-scrollbar { display: none; }
+.pane-tall > * { flex: none; }
+.pane-tall::before { position: sticky !important; flex: none; inset: auto !important; top: -13px !important; height: var(--pane-height); margin: -13px -13px calc(-1 * var(--pane-height) + 1px); }
+.pane-tall > .panel-header { position: sticky; top: 0; z-index: 3; }
+.pane-tall.pane-tall-head > .panel-header { position: relative; top: auto; }      /* (a long list is open in the first row: it scrolls too) */
+/* the other rows end below the first one */
+@supports (animation-timeline: view()) {
+  .pane-tall:not(.pane-tall-head) > :not(.panel-header) { animation: pane-row-leaves linear both; animation-timeline: view(block var(--pane-head, 0px) 0px); animation-range: exit-crossing 0% exit-crossing 100%; }
+  @keyframes pane-row-leaves { from { clip-path: inset(0 -20px -20px -20px); } to { clip-path: inset(100% -20px 0 -20px); } }
+}
+/* The icons are dragged (ui-utils.js): together, or one after it was held for a moment. */
+html[data-panes="float"] .side-panel > * > .pane-icon, html[data-panes="float"] .side-panel > * > .panel-header > .pane-icon { touch-action: none; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+html[data-panes="float"] .side-panel > .pane-lifted { z-index: 5; opacity: 0.85; }
 html[data-panes="float"] .side-panel > .panel-collapsed {
   width: var(--pane-chip);
   height: var(--pane-chip);

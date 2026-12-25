@@ -99,3 +99,114 @@ def test_panes_float_over_the_image(browser):
     assert page.evaluate("window.folded") == ["one", "two"]
     assert errors == []
     page.close()
+
+
+def test_panes_fit_a_low_window_and_their_icons_can_be_dragged(browser):
+    """An open pane covers icons that are in its way, then its rows scroll. A drag moves the icons, and a hold reorders them."""
+    kit = ui_kit()
+    page = browser.new_page(viewport={"width": 678, "height": 466}, has_touch=True, is_mobile=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    def load(places="undefined"):
+        page.set_content(f"""<meta name="viewport" content="width=device-width"><style>{kit["css"]}</style><div id="app"><div id="left" class="side-panel side-panel--left"></div>
+            <div id="right" class="side-panel side-panel--right"></div></div><script>{kit["js"]}</script>""")
+        page.evaluate(f"""() => {{
+          const c = ViewerControls.create({{ onChange: () => {{}} }}), rows = {{ one: 2, two: 4, three: 6, four: 20 }};
+          for (const id in rows) document.getElementById('right').appendChild(c.panel({{ id, title: id, icon: '<svg viewBox="0 0 24 24"></svg>',
+            widgets: Array.from({{ length: rows[id] }}, (_, i) => ({{ name: id + i, label: 'v' + i, kind: 'slider', min: 0, max: 1, step: 0.1, default: 0.5 }})) }}));
+          ViewerUI.floatPanes({{ places: {places}, onMove: (places) => {{ window.places = places; }} }});
+        }}""")
+        page.wait_for_timeout(100)
+    boxes = lambda: page.evaluate("""() => Object.fromEntries([...document.querySelectorAll('.side-panel > .panel-section')].filter((p) => p.getClientRects().length).map((p) => {
+      const b = p.getBoundingClientRect(); return [p.id, [b.top, b.bottom].map(Math.round)]; }))""")
+    tap = lambda pane: (page.locator(f"#{pane} .pane-icon").tap(), page.wait_for_timeout(50))
+    load()
+    icons = boxes()
+    assert icons == {"one": [112, 162], "two": [176, 226], "three": [240, 290], "four": [304, 354]}
+    # The lowest pane is much higher than the window: it fills it, and its last row can be scrolled to while its icon stays.
+    tap("four")
+    assert boxes() == {"four": [14, 452]}
+    mark = "() => document.querySelector('#four .pane-icon').getBoundingClientRect().top"
+    before = page.evaluate(mark)
+    page.evaluate("() => { document.querySelector('#four').scrollTop = 1e6; }")
+    page.wait_for_timeout(50)
+    last = page.evaluate("() => { const b = [...document.querySelectorAll('#four .control')].pop().getBoundingClientRect(); return [b.top, b.bottom]; }")
+    assert 60 < last[0] < last[1] == 452 - 13 and page.evaluate(mark) == before
+    # The rows that left end below the first row.
+    assert page.evaluate("""() => { const h = document.querySelector('#four > .panel-header').getBoundingClientRect(); return document.elementFromPoint(h.left + 120, h.bottom - 2).closest('.control:not(.panel-header .control)'); }""") is None
+    # It opens in place of the one that was open, and everything is back when it closes.
+    tap("four")
+    assert boxes() == icons
+    # Another pane covers only as many icons as it needs to, the nearest above it first.
+    page.evaluate("() => { document.querySelector('#three').style.height = '330px'; }")
+    tap("three")
+    now = boxes()
+    assert list(now) == ["three", "four"]
+    assert now["three"][1] - now["three"][0] == 330 and min(b[0] for b in now.values()) >= 14 and max(b[1] for b in now.values()) <= 452
+    # For a finger, a second pane that does not fit closes the first.
+    tap("four")
+    assert boxes() == {"four": [14, 452]}
+    tap("four")
+    page.evaluate("() => { document.querySelector('#three').style.height = ''; }")
+    assert boxes() == icons
+    # A drag moves all the icons, as far as the edge, and is not a tap.
+    touch = page.context.new_cdp_session(page)
+    def drag(pane, dy, hold=0):
+        b = page.locator(f"#{pane} .pane-icon").bounding_box()
+        x, y = b["x"] + 20, b["y"] + 20
+        touch.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        page.wait_for_timeout(hold)
+        for i in range(1, 9):
+            touch.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [{"x": x, "y": y + dy * i / 8}]})
+        middle = boxes()
+        touch.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+        page.wait_for_timeout(350)
+        return middle
+    drag("three", -60)
+    assert boxes() == {k: [b[0] - 60, b[1] - 60] for k, b in icons.items()}
+    drag("one", -300)
+    assert boxes()["one"] == [14, 64] and page.evaluate("window.places.right.at") == 0
+    drag("one", 103)
+    assert boxes() == icons      # the middle holds them
+    drag("two", 80)
+    lower = boxes()
+    # One that was held first changes places with the others.
+    drag("four", -180, hold=450)
+    order = lambda: sorted(boxes(), key=lambda k: boxes()[k][0])
+    assert order() == ["one", "four", "two", "three"]
+    assert sorted(boxes().values()) == sorted(lower.values())
+    # The next visit starts like this. A pane that is new keeps its place among the others.
+    places = page.evaluate("JSON.stringify(window.places)")
+    was = boxes()
+    load(places)
+    assert boxes() == was
+    load(places.replace('"one",', ""))
+    assert order() == ["one", "four", "two", "three"]
+    # What the device has at the ends of a column stays free.
+    page.evaluate("() => { document.documentElement.style.setProperty('--right-top', '66px'); document.documentElement.style.setProperty('--right-bottom', '78px'); }")
+    tap("four")
+    assert boxes() == {"four": [66, 388]}
+    assert errors == []
+    page.close()
+
+
+def test_native_slider_follows_its_width(browser):
+    """On an iPhone, a slider that is drawn before its pane has a size is drawn again when it has one."""
+    kit = ui_kit()
+    context = browser.new_context(viewport={"width": 466, "height": 678}, has_touch=True, is_mobile=True, user_agent=(
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148"))
+    page = context.new_page()
+    page.set_content(f"""<style>{kit["css"]}</style><div id="app"><div id="left" class="side-panel side-panel--left"></div></div><script>{kit["js"]}</script>""")
+    page.evaluate("""() => {
+      const c = ViewerControls.create({ onChange: () => {} }), left = document.getElementById('left');
+      left.style.display = 'none';
+      left.appendChild(c.panel({ id: 'one', title: 'one', icon: '<svg viewBox="0 0 24 24"></svg>', widgets: [{ name: 'v', label: 'v', kind: 'slider', min: 0, max: 1, step: 0.1, default: 0.8 }] }));
+      ViewerUI.floatPanes({ collapsed: [] });
+    }""")
+    page.wait_for_timeout(100)
+    at = """() => { const s = document.querySelector('.slider-native'), k = s.querySelector('.slider-native-knob').getBoundingClientRect(), b = s.getBoundingClientRect();
+      return (k.left + k.width / 2 - b.left) / b.width; }"""
+    page.evaluate("() => { document.getElementById('left').style.display = ''; }")
+    page.wait_for_timeout(100)
+    assert 0.7 < page.evaluate(at) < 0.85
+    context.close()

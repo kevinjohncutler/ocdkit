@@ -10,7 +10,7 @@
   'use strict';
 
   const FILES = JSON.parse(document.getElementById('viewerFiles').textContent);
-  const SHOWN = 'VIEWER_LOCAL_IMAGE', FOLDED = 'VIEWER_LOCAL_PANES';
+  const SHOWN = 'VIEWER_LOCAL_IMAGE', FOLDED = 'VIEWER_LOCAL_PANES', PLACES = 'VIEWER_LOCAL_PANE_PLACES';
   const KEPT_IMAGES = 30;             // copies of image files. The edits on an image are kept for good.
   const NOTICE = 'local-image';
   const SAMPLE = 'Sample Image';
@@ -346,15 +346,18 @@
     delete document.readyState;
     document.dispatchEvent(new Event('DOMContentLoaded'));
     global.dispatchEvent(new Event('load'));
-    let folded = null;
+    let folded = null, places = null;
     try {
       folded = JSON.parse(global.localStorage.getItem(FOLDED));
+      places = JSON.parse(global.localStorage.getItem(PLACES));
     } catch (_) {
-      /* all panes start as icons */
+      /* all panes start as icons, in the middle of the edges */
     }
     global.ViewerUI.floatPanes({
       collapsed: folded || undefined,
       onChange: (ids) => { global.localStorage.setItem(FOLDED, JSON.stringify(ids)); },
+      places: places || undefined,
+      onMove: (now) => { global.localStorage.setItem(PLACES, JSON.stringify(now)); },
     });
     // Asks the browser not to clear the edits when it runs short of space.
     if (global.navigator.storage && global.navigator.storage.persist) global.navigator.storage.persist().catch(() => {});
