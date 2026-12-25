@@ -251,6 +251,18 @@ def test_edits_that_cannot_be_read_are_not_replaced(context, tmp_path):
     assert all(new for new, old in zip(now, labels) if old) and any(labels)
 
 
+@pytest.mark.parametrize("refusal", [
+    "Object.defineProperty(window, 'indexedDB', { value: undefined })",
+    "IDBFactory.prototype.open = () => { throw new DOMException('denied', 'SecurityError'); }",
+])
+def test_a_browser_that_keeps_nothing_has_no_unread_edits(context, refusal):
+    context.add_init_script(refusal)
+    page = start(context)
+    page.wait_for_timeout(300)
+    assert page.locator("[data-notice='unreadable-edits']").count() == 0
+    assert page.errors == []
+
+
 def test_what_it_cannot_open_is_said(context, tmp_path):
     page = start(context)
     tifffile.imwrite(tmp_path / "stack.tif", np.zeros((9, 20, 30), "u2"), photometric="minisblack")

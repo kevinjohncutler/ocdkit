@@ -174,8 +174,9 @@
       hasVolumeMask: false,
       hasSidecarMask: false,
       lostImage: null,
-      // (if this cannot be read, the page asks for them, and then protects them)
-      savedState: { key: shown.key, exists: Boolean(await get('edits', shown.key).catch(() => true)) },
+      // (if this cannot be read, the page asks for them, and then protects them. A browser that
+      // refuses the database altogether has none.)
+      savedState: { key: shown.key, exists: Boolean(await get('edits', shown.key).catch((err) => Boolean(global.indexedDB) && err.name !== 'SecurityError')) },
     };
   }
 
