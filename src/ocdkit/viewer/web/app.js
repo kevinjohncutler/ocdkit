@@ -1319,6 +1319,125 @@ void main() {
 }
 `;
 
+// WebGL draws gl.LINES one pixel of the screen wide, which is hard to see on a dense screen.
+// So where the view is zoomed in, each link in view is a quad: four corners that all have both ends.
+const AFFINITY_WIDE_VERTEX_SHADER = `#version 300 es
+layout (location = 0) in vec4 a_ends;
+
+uniform mat3 u_matrix;
+uniform vec2 u_viewport;
+uniform float u_width;
+
+out float v_across;      // pixels from the middle of the line
+
+void main() {
+  vec2 a = (u_matrix * vec3(a_ends.xy, 1.0)).xy * u_viewport * 0.5;
+  vec2 b = (u_matrix * vec3(a_ends.zw, 1.0)).xy * u_viewport * 0.5;
+  vec2 along = normalize(b - a);
+  v_across = ((gl_VertexID & 1) == 0 ? -0.5 : 0.5) * (u_width + 2.0);
+  vec2 pos = ((gl_VertexID & 2) == 0 ? a : b) + vec2(-along.y, along.x) * v_across;
+  gl_Position = vec4(pos / (u_viewport * 0.5), 0.0, 1.0);
+}
+`;
+
+const AFFINITY_WIDE_FRAGMENT_SHADER = `#version 300 es
+precision highp float;
+uniform vec4 u_color;
+uniform float u_width;
+in float v_across;
+out vec4 outColor;
+
+// The part of the pixel that the line covers: all lines are as bright, wherever they lie
+// between the pixels. (The few samples of the canvas's own smoothing make a pattern.)
+void main() {
+  float across = abs(v_across), rim = u_width * 0.5;
+  outColor = vec4(u_color.rgb, u_color.a * clamp(min(rim, across + 0.5) - max(-rim, across - 0.5), 0.0, 1.0));
+}
+`;
+
+// The same width in points on every screen (at least AFFINITY_LINE_PIXELS), and thinner where the
+// links are shorter than AFFINITY_FULL_POINTS. The dark edge shows the white lines on a light
+// image too. It is weaker around thin lines, which it would make gray.
+const AFFINITY_LINE_POINTS = 0.8;
+const AFFINITY_LINE_PIXELS = 1.4;
+const AFFINITY_EDGE_POINTS = 0.35;
+const AFFINITY_EDGE_ALPHA = 0.35;
+const AFFINITY_FULL_POINTS = 30;
+let affinityEnds = new Float32Array(0);
+
+// The two ends of every link in view, from the graph itself. Each link is stored in both
+// directions, and drawn once. Returns how many there are.
+function collectVisibleLinks() {
+  const { width, height, values, stepCount } = affinityGraphInfo;
+  const view = getViewportSize();
+  const corners = [[0, 0], [view.width, 0], [0, view.height], [view.width, view.height]].map(([x, y]) => screenToImage({ x, y }));
+  const reach = 1 + affinitySteps.reduce((most, [dy, dx]) => Math.max(most, Math.abs(dy), Math.abs(dx)), 0);
+  const range = (axis, size) => [
+    Math.max(0, Math.floor(Math.min(...corners.map((c) => c[axis]))) - reach),
+    Math.min(size, Math.ceil(Math.max(...corners.map((c) => c[axis]))) + reach),
+  ];
+  const [x0, x1] = range('x', width), [y0, y1] = range('y', height);
+  const most = Math.max(0, x1 - x0) * Math.max(0, y1 - y0) * stepCount * 16;
+  if (affinityEnds.length < most) affinityEnds = new Float32Array(most);
+  let n = 0;
+  for (let s = 0; s < stepCount; s += 1) {
+    const dy = affinitySteps[s][0] | 0, dx = affinitySteps[s][1] | 0, back = affinityOppositeSteps[s];
+    if (back >= 0 && back < s) continue;
+    const plane = s * width * height, backPlane = back * width * height;
+    for (let y = Math.max(y0, -dy); y < Math.min(y1, height - dy); y += 1) {
+      for (let x = Math.max(x0, -dx); x < Math.min(x1, width - dx); x += 1) {
+        const i = y * width + x;
+        if (!values[plane + i] && !(back >= 0 && values[backPlane + i + dy * width + dx])) continue;
+        for (const end = n + 16; n < end; n += 4) {
+          affinityEnds[n] = x + 0.5;
+          affinityEnds[n + 1] = y + 0.5;
+          affinityEnds[n + 2] = x + dx + 0.5;
+          affinityEnds[n + 3] = y + dy + 0.5;
+        }
+      }
+    }
+  }
+  return n / 16;
+}
+
+// False if the view is zoomed out: there the one pixel of gl.LINES is wide enough.
+function drawWideLinks(gl, overlay, matrix, width, height) {
+  if (affinityEdgePoints() < OVERLAY_PIXEL_FADE_CUTOFF) return false;
+  if (overlay.wide === undefined) {
+    const program = createWebglProgram(gl, AFFINITY_WIDE_VERTEX_SHADER, AFFINITY_WIDE_FRAGMENT_SHADER);
+    const at = (name) => gl.getUniformLocation(program, name);
+    overlay.wide = program ? { program, buffer: gl.createBuffer(), corners: gl.createBuffer(), links: 0, matrix: at('u_matrix'), viewport: at('u_viewport'), width: at('u_width'), color: at('u_color') } : null;
+  }
+  const wide = overlay.wide;
+  if (!wide) return false;
+  const count = collectVisibleLinks();
+  const density = dpr * Math.min(1, affinityEdgePoints() / AFFINITY_FULL_POINTS);
+  const line = Math.max(AFFINITY_LINE_PIXELS, AFFINITY_LINE_POINTS * density), edge = AFFINITY_EDGE_POINTS * density;
+  const dark = [0, 0, 0, AFFINITY_EDGE_ALPHA * Math.min(1, density / 2)];
+  gl.useProgram(wide.program);
+  gl.uniformMatrix3fv(wide.matrix, false, matrix);
+  gl.uniform2f(wide.viewport, width, height);
+  gl.bindBuffer(gl.ARRAY_BUFFER, wide.buffer);
+  gl.bufferData(gl.ARRAY_BUFFER, affinityEnds.subarray(0, count * 16), gl.DYNAMIC_DRAW);
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, wide.corners);
+  if (wide.links < count) {
+    wide.links = Math.ceil(count * 1.5);
+    const corners = Uint32Array.from({ length: wide.links * 6 }, (_, i) => (i / 6 | 0) * 4 + [0, 1, 2, 2, 1, 3][i % 6]);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, corners, gl.STATIC_DRAW);
+  }
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+  gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);      // (the canvas is transparent)
+  // (all dark edges first, so that none lies on a line)
+  for (const [pixels, color] of [[line + 2 * edge, dark], [line, parseCssColorToRgba(AFFINITY_OVERLAY_COLOR)]]) {
+    gl.uniform1f(wide.width, pixels);
+    gl.uniform4fv(wide.color, color);
+    gl.drawElements(gl.TRIANGLES, count * 6, gl.UNSIGNED_INT, 0);
+  }
+  gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, null);
+  return true;
+}
+
 const AFFINITY_LINE_VERTEX_SHADER = `#version 300 es
 layout (location = 0) in vec2 a_position;
 
@@ -1640,18 +1759,20 @@ function syncAffinityToggle() {
   if (t.checked !== showAffinityGraph) t.checked = showAffinityGraph;
 }
 
+// The length of the shortest links on the screen, in points (CSS pixels).
+function affinityEdgePoints() {
+  const scale = Math.max(0.0001, Number(viewState && viewState.scale ? viewState.scale : 1.0));
+  return scale * (minAffinityStepLength > 0 ? minAffinityStepLength : 1.0);
+}
+
+// The graph fades out as its links get shorter than OVERLAY_PIXEL_FADE_CUTOFF points.
 function computeAffinityAlpha() {
   // the graph is part of the labels: hidden labels hide it too
   if (!showAffinityGraph || !maskVisible || !affinityGraphInfo || !affinityGraphInfo.values) {
     return 0;
   }
-  const scale = Math.max(0.0001, Number(viewState && viewState.scale ? viewState.scale : 1.0));
-  const minStep = minAffinityStepLength > 0 ? minAffinityStepLength : 1.0;
-  const minEdgePx = Math.max(0, scale * minStep);
-  const dprSafe = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-  const cutoff = OVERLAY_PIXEL_FADE_CUTOFF * dprSafe;
-  const t = cutoff <= 0 ? 1 : Math.max(0, Math.min(1, minEdgePx / cutoff));
-  return Math.max(0, Math.min(1, t * t * (3 - 2 * t)));
+  const t = Math.min(1, affinityEdgePoints() / OVERLAY_PIXEL_FADE_CUTOFF);
+  return t * t * (3 - 2 * t);
 }
 
 function rebuildAffinityGeometry(gl) {
@@ -1959,15 +2080,7 @@ function drawAffinityGraphShared(matrix) {
   overlayGl.lineWidth(1);
   overlayGl.useProgram(lineProgram);
   overlayGl.uniformMatrix3fv(lineUniforms.matrix, false, matrix);
-  const s = Math.max(0.0001, Number(viewState && viewState.scale ? viewState.scale : 1.0));
-  const minStep = minAffinityStepLength > 0 ? minAffinityStepLength : 1.0;
-  const minEdgePx = Math.max(0, s * minStep);
-  const dprSafe = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-  const cutoff = OVERLAY_PIXEL_FADE_CUTOFF * dprSafe;
-  const t = cutoff <= 0 ? 1 : Math.max(0, Math.min(1, minEdgePx / cutoff));
-  const alphaScale = t * t * (3 - 2 * t);
-  const clampedAlpha = Math.max(0, Math.min(1, alphaScale));
-  const scaledAlpha = clampedAlpha;
+  const clampedAlpha = computeAffinityAlpha();
   webglOverlay.lineAlpha = clampedAlpha;
   webglOverlay.displayAlpha = clampedAlpha;
   if (BATCH_LIVE_OVERLAY_UPDATES) {
@@ -2000,7 +2113,7 @@ function drawAffinityGraphShared(matrix) {
   const verticesToDraw = Math.max(0, edgesToDraw) * 2;
   let hasContent = false;
   if (showLines && verticesToDraw > 0) {
-    overlayGl.drawArrays(overlayGl.LINES, 0, verticesToDraw);
+    if (!drawWideLinks(overlayGl, webglOverlay, matrix, targetWidth, targetHeight)) overlayGl.drawArrays(overlayGl.LINES, 0, verticesToDraw);
     hasContent = true;
   }
   overlayGl.disableVertexAttribArray(lineAttribs.position);
@@ -6377,21 +6490,13 @@ function drawAffinityGraphWebgl() {
   const matrix = computeWebglMatrix(matrixCache, glCanvas.width, glCanvas.height);
   gl.uniformMatrix3fv(lineUniforms.matrix, false, matrix);
   // Compute a global alpha based on the projected pixel size of the shortest affinity edge
-  const s = Math.max(0.0001, Number(viewState && viewState.scale ? viewState.scale : 1.0));
-  const minStep = minAffinityStepLength > 0 ? minAffinityStepLength : 1.0;
-  const minEdgePx = Math.max(0, s * minStep);
-  const dprSafe = Number.isFinite(dpr) && dpr > 0 ? dpr : 1;
-  const cutoff = OVERLAY_PIXEL_FADE_CUTOFF * dprSafe;
-  const t = cutoff <= 0 ? 1 : Math.max(0, Math.min(1, minEdgePx / cutoff));
-  const alphaScale = t * t * (3 - 2 * t);
-  const clampedAlpha = Math.max(0, Math.min(1, alphaScale));
-  const scaledAlpha = clampedAlpha;
+  const clampedAlpha = computeAffinityAlpha();
   webglOverlay.lineAlpha = clampedAlpha;
   webglOverlay.displayAlpha = clampedAlpha;
   if (DEBUG_AFFINITY && typeof window !== 'undefined') {
     const prev = Number.isFinite(window.__debugAlpha) ? window.__debugAlpha : NaN;
     if (!Number.isFinite(prev) || Math.abs(prev - clampedAlpha) > 0.01) {
-      console.log('[affinity] alphaScale', clampedAlpha.toFixed(4), 'zoom', s.toFixed(3), 'minEdgePx', minEdgePx.toFixed(3));
+      console.log('[affinity] alphaScale', clampedAlpha.toFixed(4), 'edge', affinityEdgePoints().toFixed(3));
       window.__debugAlpha = clampedAlpha;
     }
   }
@@ -6426,7 +6531,7 @@ function drawAffinityGraphWebgl() {
     gl.enableVertexAttribArray(lineAttribs.color);
     gl.vertexAttribPointer(lineAttribs.color, 4, gl.UNSIGNED_BYTE, true, 0, 0);
     hasContent = true;
-    gl.drawArrays(gl.LINES, 0, verticesToDraw);
+    if (!drawWideLinks(gl, webglOverlay, matrix, glCanvas.width, glCanvas.height)) gl.drawArrays(gl.LINES, 0, verticesToDraw);
   }
   gl.disableVertexAttribArray(lineAttribs.position);
   gl.disableVertexAttribArray(lineAttribs.color);
@@ -6722,9 +6827,9 @@ function rebuildLocalAffinityGraph() {
 
 // The line sets hold every connected pixel pair, which is slow to build for a large
 // frame, so they are built only when the graph is shown and can be seen (it fades
-// out as the view zooms out; below this opacity it changes no pixel by more than a
-// few levels of 255), and while stepping through a stack only once it stops.
-const MIN_AFFINITY_ALPHA = 0.01;
+// out as the view zooms out; below this opacity it changes no pixel by more than ten
+// levels of 255), and while stepping through a stack only once it stops.
+const MIN_AFFINITY_ALPHA = 0.04;
 let affinityLinesTimer = 0;
 function affinityLinesWanted() {
   return !affinityLinesTimer && computeAffinityAlpha() >= MIN_AFFINITY_ALPHA;

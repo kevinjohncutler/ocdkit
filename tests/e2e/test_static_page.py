@@ -436,3 +436,42 @@ def test_panes_on_an_iphone(webkit, html):
     assert knobs and all(abs(value - place) < 0.15 for value, place in knobs)
     assert page.errors == []
     context.close()
+
+
+@pytest.mark.parametrize("density", (1, 3))
+def test_the_affinity_graph_can_be_seen_on_every_screen(browser, html, tmp_path, density):
+    """Its lines are as wide and as opaque on a dense screen, and stand out from a white image."""
+    iio.imwrite(tmp_path / "white.png", np.full((40, 40), 255, np.uint8))
+    context = browser.new_context(viewport={"width": 430, "height": 860}, has_touch=True, device_scale_factor=density)
+    context.route(re.compile("^http"), lambda route: route.fulfill(body=html, content_type="text/html; charset=utf-8"))
+    try:
+        page = start(context)
+        choose(page, tmp_path / "white.png")
+        page.evaluate("""() => {
+          setSegMode('affinity', { silent: true });
+          const labels = new Uint32Array(imgWidth * imgHeight).fill(1);
+          applySegmentationMask({ mask: ViewerState.base64FromUint8(new Uint8Array(labels.buffer)) });
+          rebuildLocalAffinityGraph();
+        }""")
+
+        def profile(shown, zoom):      # from the middle of a pixel to the middle of the next but one, a quarter of a pixel below
+            page.evaluate("""([shown, zoom]) => {
+              showAffinityGraph = shown;
+              viewState.scale = zoom;
+              setOffsetForImagePoint({ x: 20, y: 20.75 }, { x: 215, y: 430 });
+              draw();
+            }""", [shown, zoom])
+            page.wait_for_timeout(200)
+            clip = {"x": 215 - zoom, "y": 430, "width": 2 * zoom, "height": 1}
+            return iio.imread(page.screenshot(clip=clip))[0, :, :3].astype(int).sum(1)
+
+        change = profile(True, 40) - profile(False, 40)
+        lines = np.flatnonzero(change > 0.6 * change.max())
+        longest = max(len(run) for run in np.split(lines, np.flatnonzero(np.diff(lines) > 1) + 1))
+        assert change.max() > 30 and longest >= 0.6 * density
+        assert change.min() < (-30 if density > 1 else 0)      # the dark edge, weaker around a thin line
+        faint = profile(True, 12) - profile(False, 12)
+        assert abs(faint).max() > 0.5 * abs(change).max()
+        assert page.errors == []
+    finally:
+        context.close()
