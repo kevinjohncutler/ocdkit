@@ -34,6 +34,7 @@ def test_there_is_one_table():
     package = Path(assets.__file__).parents[1]
     start_of_viridis = "440154"
     found = [p for p in package.rglob("*") if p.suffix in (".js", ".py", ".html")
+             and not p.name.startswith("._")      # left by macOS on network drives
              and start_of_viridis in p.read_text(encoding="utf-8").lower()]
     assert found == [assets.HDR_COLORMAP_JS]
 
