@@ -52,6 +52,7 @@ A threshold plugin is built in. To add your own segmentation tool, follow the
 | `ocdkit.utils` | `resolve_device`, `empty_cache`, `torch_GPU`, `torch_CPU` |
 | `ocdkit.io` | `imread`, `imwrite`, `getname`, `check_dir` |
 | `ocdkit.measure` | `crop_bbox`, `bbox_to_slice`, `make_square`, `diameters`, `average_precision` |
+| `ocdkit.segmentation` | `compute_masks`, `follow_flows`, `masks_to_flows`, `affinity_to_masks` (flow and distance fields to labels and back, in any dimension, on the processor or a GPU) |
 | `ocdkit.noise` | `simplex_noise`, `simplex_noise_batched`, `simplex_tables` (OpenSimplex on any torch device, faster on CUDA when Triton is installed) |
 | `ocdkit.plot` | `figure`, `image_grid`, `split_list`, `colorize`, `rgb_flow`, `vector_contours`, `apply_ncolor`, `color_swatches`, `recolor_label`, `add_label_background` |
 

@@ -38,6 +38,8 @@ dependencies = [
     "aicspylibczi; python_version < '3.14' and platform_machine != 'aarch64' and platform_machine != 'ARM64'",
     "czifile>=2026.3.12; python_version >= '3.14' or (python_version >= '3.12' and (platform_machine == 'aarch64' or platform_machine == 'ARM64'))",
     "ncolor>=1.5.1",
+    # ocdkit.segmentation: DBSCAN on a grid, exact in any dimension; wheels for Linux, macOS, and Windows
+    "ndbscan>=1.0.2",
     "cmap",
     "tqdm",
     "platformdirs",
