@@ -39,7 +39,7 @@ import numpy as np
 from imageio import v2 as imageio
 
 from .exceptions import BadRequest, MaskFileChanged
-from .masks import color_new_cells
+from .masks import color_labels, color_new_cells
 from .sample_image import (
     _ensure_spatial_last,
     get_instance_color_table,
@@ -1206,8 +1206,7 @@ class SessionManager:
         elif state.label_count:
             # first time: a full ncolor pass seeds the stable map
             try:
-                import ncolor
-                groups = np.asarray(ncolor.label(mv)).reshape(-1)[first].tolist()
+                groups = color_labels(mv).reshape(-1)[first].tolist()
             except Exception:
                 groups = [((lab - 1) % 7) + 1 for lab in labels]
             known = {lab: g or 1 for lab, g in zip(labels, groups) if lab}

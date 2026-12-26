@@ -306,8 +306,8 @@ def build_outline_defs(seg_full, scale, *, seg_overlay_mode='outline', uid='',
     import numpy as np
     from .contour import cells_to_polygons
     if seg_overlay_mode == 'filled':
-        import ncolor
-        ncolored = ncolor.label(seg_full, expand=True).astype(np.int32)
+        from ..viewer.masks import color_labels
+        ncolored = color_labels(seg_full, expand=True).astype(np.int32)
         n_max = max(1, int(ncolored.max()))
         cmap_mpl = _magma_cmap()
         t_lo, t_hi = 0.20, 0.90
@@ -342,8 +342,8 @@ def build_mask_ncolor_url(seg_full, raster_format):
     on any failure."""
     import numpy as np
     try:
-        import ncolor as _ncolor
-        _ncl = _ncolor.label(seg_full, expand=True).astype(np.int32)
+        from ..viewer.masks import color_labels
+        _ncl = color_labels(seg_full, expand=True).astype(np.int32)
         _nmax = max(1, int(_ncl.max()))
         _cm = _magma_cmap()
         _lut = np.zeros((_nmax + 1, 3), dtype=np.float32)   # 0 = bg (black)

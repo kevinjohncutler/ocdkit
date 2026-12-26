@@ -56,6 +56,18 @@ def _check(state):
         assert np.count_nonzero(mask[state.label_box[label]] == label) == n
 
 
+@pytest.mark.parametrize("seed", range(4))
+def test_a_label_in_pieces_has_one_color_unlike_all_it_touches(seed):
+    blocks = np.random.default_rng(seed).integers(1, 12, (3, 6, 6))
+    mask = np.kron(blocks, np.ones((3, 5, 5), np.uint8)).astype(np.uint8)
+    state = _state(mask)
+    group = M.ensure_ncolor(state)
+    _check(state)
+    for axis in range(3):
+        a, b = (np.moveaxis(x, axis, 0) for x in (mask, group))
+        assert not np.any((a[1:] != a[:-1]) & (b[1:] == b[:-1]))
+
+
 def _random_edit(state, rng):
     """One random stroke, fill, or slice; returns the label it answered, if any."""
     shape = state.current_volume.shape

@@ -1,11 +1,12 @@
 """Label formatting via the ``ncolor`` package, shared by every plugin, and colors
-for new cells of a volume.
+for the cells of a volume.
 
 The page colors 2D masks itself (``web/js/ncolor.js``).
 """
 
 from __future__ import annotations
 
+import inspect
 from itertools import count
 from typing import Iterable, Mapping
 
@@ -25,6 +26,17 @@ def format_labels(mask: np.ndarray, *, clean: bool = False, min_area: int = 1) -
     return ncolor.format_labels(
         mask, clean=clean, min_area=min_area, despur=False, verbose=False
     )
+
+
+def color_labels(labels: np.ndarray, **options) -> np.ndarray:
+    """``ncolor.label`` with one color per label, also for a label in several pieces.
+
+    ncolor before 2.5 always does that and has no ``split`` option.
+    """
+    import ncolor
+    if "split" in inspect.signature(ncolor.label).parameters:
+        options["split"] = False
+    return np.asarray(ncolor.label(labels, **options))
 
 
 def color_new_cells(labels: np.ndarray, new: Iterable[int],
