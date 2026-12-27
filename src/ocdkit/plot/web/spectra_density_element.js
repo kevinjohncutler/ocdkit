@@ -1,4 +1,4 @@
-/* spectra_density_element.js — <hipr-spectra-density> custom element.
+/* spectra_density_element.js — <ocdkit-spectra-density> custom element.
  *
  * A Shadow-DOM wrapper around SpectraGL (spectra_density_gl.js). The point of
  * the element is host-CSS immunity: the density + hover-overlay canvases live
@@ -19,14 +19,14 @@
  *   .setNorm(mode)       'self' | 'bitdepth' | 'global' → swap ylines + redraw
  *   .activeLineLabel     last hovered cell label (or null)
  * Events:
- *   'hipr-spectra-hover' {detail:{line, label}}  on hover-line change
+ *   'ocdkit-spectra-hover' {detail:{line, label}}  on hover-line change
  *
  * Requires SpectraGL on the global (window.SpectraGL) or as element.spectraGL.
  */
 (function () {
   'use strict';
   if (typeof customElements === 'undefined') return;
-  if (customElements.get('hipr-spectra-density')) return;
+  if (customElements.get('ocdkit-spectra-density')) return;
 
   function b64bytes(s) {
     var bin = atob(s), u = new Uint8Array(bin.length);
@@ -34,7 +34,7 @@
     return u;
   }
 
-  class HiprSpectraDensity extends HTMLElement {
+  class OcdkitSpectraDensity extends HTMLElement {
     connectedCallback() {
       if (this._mounted) { this.draw(); return; }
       this._mounted = true;
@@ -107,7 +107,7 @@
         if (line >= 0 && cfg.cellLabels) label = cfg.cellLabels[line];
         if (line !== self._lastLine) {
           self._lastLine = line; self.activeLineLabel = label;
-          self.dispatchEvent(new CustomEvent('hipr-spectra-hover',
+          self.dispatchEvent(new CustomEvent('ocdkit-spectra-hover',
             { detail: { line: line, label: label }, bubbles: true, composed: true }));
         }
       });
@@ -118,6 +118,6 @@
     }
   }
 
-  customElements.define('hipr-spectra-density', HiprSpectraDensity);
-  if (typeof window !== 'undefined') window.HiprSpectraDensity = HiprSpectraDensity;
+  customElements.define('ocdkit-spectra-density', OcdkitSpectraDensity);
+  if (typeof window !== 'undefined') window.OcdkitSpectraDensity = OcdkitSpectraDensity;
 })();

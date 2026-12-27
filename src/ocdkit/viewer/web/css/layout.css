@@ -118,7 +118,7 @@ html.accent-live {
 :root {
   /* Tell the WebView this page supports both light and dark modes so CSS
      system colors (Canvas, CanvasText, Highlight) resolve to the OS-native
-     window chrome variant — same approach as hipr-count's launcher. */
+     window chrome variant. */
   color-scheme: light dark;
 }
 

@@ -1,4 +1,4 @@
-/* tile_grid_element.js — <hipr-tile-grid> custom element.
+/* tile_grid_element.js — <ocdkit-tile-grid> custom element.
  *
  * A Shadow-DOM CSS-grid of image/canvas tiles. Replaces the SVG-nested-tile
  * layout (each tile a <svg class="ocd-linked-cell" overflow="hidden"> with an
@@ -23,9 +23,9 @@
 (function () {
   'use strict';
   if (typeof customElements === 'undefined') return;
-  if (customElements.get('hipr-tile-grid')) return;
+  if (customElements.get('ocdkit-tile-grid')) return;
 
-  class HiprTileGrid extends HTMLElement {
+  class OcdkitTileGrid extends HTMLElement {
     connectedCallback() {
       if (this._mounted) return;
       this._mounted = true;
@@ -90,6 +90,6 @@
     }
   }
 
-  customElements.define('hipr-tile-grid', HiprTileGrid);
-  if (typeof window !== 'undefined') window.HiprTileGrid = HiprTileGrid;
+  customElements.define('ocdkit-tile-grid', OcdkitTileGrid);
+  if (typeof window !== 'undefined') window.OcdkitTileGrid = OcdkitTileGrid;
 })();

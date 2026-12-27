@@ -305,7 +305,7 @@ After first launch:
 
 ### The Problem
 
-When you run a pywebview app via a pip-installed entry point (e.g., `hiprcount-gui`), macOS shows "Python" in the dock. You can set the dock icon at runtime via `NSApplication.setApplicationIconImage_()` (and pywebview does look reasonable while running), but:
+When you run a pywebview app via a pip-installed entry point (e.g., `myapp-gui`), macOS shows "Python" in the dock. You can set the dock icon at runtime via `NSApplication.setApplicationIconImage_()` (and pywebview does look reasonable while running), but:
 
 - Right-clicking shows "Python", not your app name
 - **Keep in Dock** pins Python, not your app
@@ -318,7 +318,7 @@ macOS resolves dock identity from a `.app` bundle on disk. Without one, the proc
 Create a lightweight `.app` bundle in `~/Applications/` — the macOS equivalent of a Linux `.desktop` file. The bundle contains:
 
 1. **`Info.plist`** — metadata with `CFBundleIdentifier`, `CFBundleName`, and icon reference
-2. **A shell script launcher** — `exec`s the pip-installed `hiprcount-gui` entry point
+2. **A shell script launcher** — `exec`s the pip-installed `myapp-gui` entry point
 3. **An `.icns` icon** — converted from your PNG using macOS built-in tools
 
 No Xcode, no code signing, no notarization needed for a local `~/Applications/` bundle.
@@ -527,7 +527,7 @@ User right-clicks dock icon → Options → Keep in Dock
   → User quits the app — icon stays in the dock
   → User clicks pinned dock icon
   → macOS launches YourApp.app/Contents/MacOS/YourApp (shell script)
-  → Shell script exec's hiprcount-gui (pip entry point)
+  → Shell script exec's myapp-gui (pip entry point)
   → Python + pywebview starts → window appears with custom dock icon
 ```
 
@@ -544,11 +544,11 @@ User right-clicks dock icon → Options → Keep in Dock
 ### Files Created on the User's Machine
 
 ```text
-~/Applications/HiPR-Count.app/
+~/Applications/MyApp.app/
   Contents/
     Info.plist           # bundle metadata with CFBundleIdentifier
     MacOS/
-      HiPR-Count         # shell script that exec's hiprcount-gui
+      MyApp              # shell script that exec's myapp-gui
     Resources/
       icon.icns           # converted from PNG via sips + iconutil
 ```
@@ -686,4 +686,4 @@ User launches myapp
   myapp.desktop     # installed on first launch, idempotent on subsequent launches
 ```
 
-No generated wrapper binary is needed on Linux — the `.desktop` file points directly at `hiprcount-gui` (or equivalent), and GLib handles the rest.
+No generated wrapper binary is needed on Linux — the `.desktop` file points directly at `myapp-gui` (or equivalent), and GLib handles the rest.
