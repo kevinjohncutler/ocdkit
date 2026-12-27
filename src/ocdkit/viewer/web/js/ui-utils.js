@@ -213,9 +213,11 @@
     var panel = icon.closest('.panel-section');
     if (!panel) { return; }
     var open = panel.classList.contains('panel-collapsed');
-    setPanelCollapsed(panel, !open);
-    if (!floating || !panel.closest('.side-panel')) { return; }
-    if (open) { settlePanes(panel); } else { fitPanes(panel.parentElement); }
+    if (!floating || !panel.closest('.side-panel')) { setPanelCollapsed(panel, !open); return; }
+    movePanes(function () {
+      setPanelCollapsed(panel, !open);
+      if (open) { settlePanes(panel); } else { fitPanes(panel.parentElement); }
+    });
     if (floating.onChange) {
       floating.onChange(columnPanes().filter(function (p) { return p.classList.contains('panel-collapsed'); }).map(function (p) { return p.id; }));
     }
@@ -257,16 +259,18 @@
     var width = window.innerWidth;
     window.addEventListener('resize', function () {
       if (window.innerWidth !== width) { width = window.innerWidth; settlePanes(null); }
-      eachColumn(fitPanes);
+      eachColumn(function (column) { fitPanes(column); stand(column); });
     });
   }
   // How many icons each column has, for the room above them. Panes come and go with the
   // image and the plugin, and a hidden pane has no size.
   function countPanes() {
     var count = function () {
+      document.querySelectorAll('.side-panel .pane-icon').forEach(centerIcon);
       eachColumn(function (column) {
         document.documentElement.style.setProperty('--' + sideOf(column) + '-panes', shownPanes(column).length);
         fitPanes(column);
+        glide(column);
       });
     };
     var sizes = new ResizeObserver(count);
@@ -317,6 +321,143 @@
       left.splice(left.indexOf(p), 1);
     });
   }
+  // How panes move. The layout is at once what it will be; only the picture of it follows, as
+  // with the menu of a glass button in iOS: the surface of a pane (its ::before) grows out of
+  // the icon on a spring, with the rows in it, and shrinks back into it. Icons in its way
+  // leave, and the others glide.
+  function spring(response, damping, seconds) {
+    var w = 2 * Math.PI / response, d = w * Math.sqrt(1 - damping * damping), at = [];
+    for (var i = 0; i <= 40; i++) {
+      var t = seconds * i / 40;
+      at.push(i === 40 ? 1 : +(1 - Math.exp(-damping * w * t) * (Math.cos(d * t) + damping * w / d * Math.sin(d * t))).toFixed(4));
+    }
+    var easing = 'linear(' + at.join(', ') + ')';
+    if (!window.CSS || !CSS.supports('transition-timing-function', easing)) { easing = 'cubic-bezier(0.2, 0.9, 0.3, 1)'; }
+    return { duration: seconds * 1000, easing: easing };
+  }
+  var OPENS = spring(0.36, 0.8, 0.5), CLOSES = spring(0.28, 0.99, 0.36);
+  var moves = new Map(), stood = new Map();      // pane: { runs: animations, undo: function }; pane: its place in the window
+  function still() { return !document.body.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+  function animatePane(pane, undo, list) {
+    stopPane(pane);
+    var move = { undo: undo, runs: list.map(function (a) { return a[0].animate(a[1], a[2]); }) };
+    moves.set(pane, move);
+    Promise.all(move.runs.map(function (r) { return r.finished; })).then(function () { if (moves.get(pane) === move) { stopPane(pane); } }, function () {});
+  }
+  function stopPane(pane) {
+    var move = moves.get(pane);
+    if (!move) { return; }
+    moves.delete(pane);
+    move.runs.forEach(function (r) { r.cancel(); });
+    if (move.undo) { move.undo(); }
+  }
+  // where a pane is in its column, whatever moves at the moment
+  function placeOf(pane) { return pane.offsetTop - pane.parentElement.scrollTop; }
+  function stand(column) { shownPanes(column).forEach(function (p) { stood.set(p, placeOf(p)); }); }
+  // Panes that found themselves elsewhere (the one above has other rows now) go there.
+  function glide(column) {
+    shownPanes(column).forEach(function (p) {
+      var from = stood.get(p), to = placeOf(p);
+      if (p.classList.contains('pane-covered')) { stood.delete(p); return; }
+      stood.set(p, to);
+      if (from === undefined || Math.abs(from - to) < 0.5 || moves.has(p) || p.classList.contains('pane-lifted') || still()) { return; }
+      animatePane(p, null, [[p, { transform: ['translateY(' + (from - to) + 'px)', 'none'] }, CLOSES]]);
+    });
+  }
+  // the surface of a pane as it is drawn now, also in the middle of a move
+  function surfaceOf(pane) {
+    var b = pane.getBoundingClientRect(), s = getComputedStyle(pane, '::before');
+    if (s.position !== 'absolute') { return { top: b.top, left: b.left, right: b.right, bottom: b.bottom }; }
+    var v = function (n) { return (parseFloat(s[n]) || 0) + 1; };
+    return { top: b.top + v('top'), left: b.left + v('left'), right: b.right - v('right'), bottom: b.bottom - v('bottom') };
+  }
+  function rowsOf(pane) {
+    var header = pane.querySelector(':scope > .panel-header');
+    return Array.from(pane.children).concat(header ? Array.from(header.children) : []).filter(function (r) {
+      return r !== header && !r.classList.contains('pane-icon') && r.getClientRects().length;
+    });
+  }
+  // Runs what opens or closes panes, and shows the way from before to after.
+  function movePanes(run) {
+    if (still()) { run(); eachColumn(stand); return; }
+    var before = new Map();
+    columnPanes().forEach(function (p) {
+      if (!p.getClientRects().length || p.classList.contains('pane-covered')) { return; }
+      var icon = p.querySelector('.pane-icon'), at = surfaceOf(p), open = isOpen(p);
+      before.set(p, { at: at, open: open, icon: icon && icon.getBoundingClientRect().top, rows: open ? rowsOf(p).map(function (r) { return [r, r.getBoundingClientRect()]; }) : [] });
+    });
+    Array.from(moves.keys()).forEach(stopPane);
+    run();
+    columnPanes().forEach(function (p) {
+      var was = before.get(p), column = p.parentElement, covered = p.classList.contains('pane-covered');
+      if (!covered && !p.getClientRects().length) { return; }
+      if (covered) {
+        if (!was || was.open) { return; }
+        var c = column.getBoundingClientRect();
+        p.classList.add('pane-leaving');
+        p.style.left = was.at.left - c.left + column.scrollLeft + 'px';
+        p.style.top = was.at.top - c.top + column.scrollTop + 'px';
+        animatePane(p, function () { p.classList.remove('pane-leaving'); p.style.left = p.style.top = ''; },
+          [[p, { opacity: [1, 0], transform: ['none', 'scale(0.6)'] }, { duration: 150, easing: 'ease-out', fill: 'forwards' }]]);
+        return;
+      }
+      if (!was) {
+        animatePane(p, null, [[p, { opacity: [0, 1], transform: ['scale(0.6)', 'none'] }, { duration: 220, delay: 90, easing: 'ease-out', fill: 'backwards' }]]);
+        return;
+      }
+      var b = p.getBoundingClientRect(), open = isOpen(p), dy = was.at.top - b.top;
+      if (open === was.open) {
+        if (Math.abs(dy) > 0.5) { animatePane(p, null, [[p, { transform: ['translateY(' + dy + 'px)', 'none'] }, open ? OPENS : CLOSES]]); }
+        return;
+      }
+      var right = sideOf(column) === 'right', way = open ? OPENS : CLOSES, icon = p.querySelector('.pane-icon'), list = [];
+      list.push([p, [
+        { top: was.at.top - b.top - 1 + 'px', left: was.at.left - b.left - 1 + 'px', right: b.right - was.at.right - 1 + 'px', bottom: b.bottom - was.at.bottom - 1 + 'px' },
+        { top: '-1px', left: '-1px', right: '-1px', bottom: '-1px' }], Object.assign({ pseudoElement: '::before' }, way)]);
+      // (under the system glass the shadow belongs to the pane, which is already as large as it will be)
+      if (getComputedStyle(p).boxShadow !== 'none') { list.push([p, [{ boxShadow: '0 0 0 transparent' }, { boxShadow: '0 0 0 transparent', offset: 0.6 }, {}], { duration: way.duration }]); }
+      if (icon && Math.abs(was.icon - icon.getBoundingClientRect().top) > 0.5) {
+        list.push([icon, { transform: ['translateY(' + (was.icon - icon.getBoundingClientRect().top) + 'px)', 'none'] }, way]);
+      }
+      // the rows fill the surface all the way: they are as much smaller as it is narrower, from its outer upper corner
+      var big = open ? b : was.at, small = open ? was.at : b, scale = Math.min(1, (small.right - small.left) / (big.right - big.left));
+      var shrunk = 'translateY(' + (small.top - big.top) + 'px) scale(' + scale + ')';
+      var origin = function (r) { return (right ? big.right - r.left : big.left - r.left) + 'px ' + (big.top - r.top) + 'px'; };
+      if (open) {
+        p.classList.add('pane-opening');
+        rowsOf(p).map(function (r) { return [r, r.getBoundingClientRect()]; }).forEach(function (r) {
+          list.push([r[0], { transform: [shrunk, 'none'], transformOrigin: [origin(r[1]), origin(r[1])] }, way]);
+          list.push([r[0], [{ opacity: 0 }, { opacity: 0, offset: 0.1 }, { offset: 0.45 }, {}], { duration: way.duration }]);
+        });
+        animatePane(p, function () { p.classList.remove('pane-opening'); }, list);
+        return;
+      }
+      // the rows stay for a moment where they were, out of the layout
+      p.classList.add('pane-closing');
+      var kept = was.rows.map(function (r) {
+        var row = r[0], a = r[1], set = { position: 'absolute', margin: '0', 'box-sizing': 'border-box', 'max-width': 'none', left: a.left - b.left - 1 + 'px', top: a.top - b.top - 1 + 'px', width: a.width + 'px', height: a.height + 'px', 'pointer-events': 'none' }, had = {};
+        if (a.bottom > was.at.bottom + 1 || a.top < was.at.top - 1) { set.visibility = 'hidden'; }      // (it was scrolled out)
+        Object.keys(set).forEach(function (n) { had[n] = row.style.getPropertyValue(n); row.style.setProperty(n, set[n]); });
+        list.push([row, { transform: ['none', shrunk], transformOrigin: [origin(a), origin(a)] }, Object.assign({ fill: 'forwards' }, way)]);
+        list.push([row, { opacity: [getComputedStyle(row).opacity, 0] }, { duration: 130, easing: 'ease-out', fill: 'forwards' }]);
+        return [row, had];
+      });
+      animatePane(p, function () {
+        p.classList.remove('pane-closing');
+        kept.forEach(function (k) { Object.keys(k[1]).forEach(function (n) { k[0].style.setProperty(n, k[1][n]); }); });
+      }, list);
+    });
+    eachColumn(stand);
+  }
+  // The drawing of an icon in the middle of its box, whatever empty space it was drawn with.
+  function centerIcon(icon) {
+    var svg = icon.querySelector('svg'), size = svg && svg.viewBox.baseVal;
+    if (!size || !size.width || icon.dataset.centered || !svg.getClientRects().length) { return; }
+    var b = svg.getBBox();
+    if (!b.width && !b.height) { return; }
+    icon.dataset.centered = '1';
+    svg.setAttribute('viewBox', [b.x + (b.width - size.width) / 2, b.y + (b.height - size.height) / 2, size.width, size.height].join(' '));
+  }
   // Puts the icons where they were dragged. A pane that is not in the saved order keeps
   // its place among the others.
   function placePanes() {
@@ -335,7 +476,7 @@
     var column = pane.parentElement, side = sideOf(column), root = document.documentElement, panes = shownPanes(column);
     var style = getComputedStyle(column), gap = parseFloat(style.rowGap) || 0;
     var size = function (name) { return parseFloat(getComputedStyle(root).getPropertyValue(name)) || 0; };
-    var chip = size('--pane-icon-size') + 2 * size('--pane-icon-inset') + 2, icons = panes.length * (chip + gap) - gap;
+    var chip = size('--pane-icon-size') + 2 * size('--pane-icon-inset'), icons = panes.length * (chip + gap) - gap;
     var from = parseFloat(style.paddingTop), to = column.clientHeight - parseFloat(style.paddingBottom) - icons;      // the first icon can be from here to there
     var top = parseFloat(style.scrollPaddingTop), span = column.clientHeight - top - parseFloat(style.scrollPaddingBottom) - icons;
     var start = from + (parseFloat(getComputedStyle(column, '::before').flexBasis) || parseFloat(getComputedStyle(column, '::before').height) || 0);
@@ -368,6 +509,7 @@
         panes = others;
         remember({ order: panes.map(function (p) { return p.id; }) });
         placePanes();
+        glide(column);
       }
       pane.style.transform = 'translateY(' + (want - pane.offsetTop) + 'px) scale(1.12)';
     };
@@ -381,6 +523,7 @@
       ['pointermove', 'pointerup', 'pointercancel'].forEach(function (n, i) { document.removeEventListener(n, i ? end : move); });
       pane.classList.remove('pane-lifted');
       pane.style.transform = '';
+      stand(column);
       if (!moving && !lifted) { return; }
       // (the click that follows is not a tap on the icon)
       var stop = function (c) { c.stopPropagation(); c.preventDefault(); };
@@ -412,6 +555,7 @@
   }
   function wirePaneIcons(root) {
     (root || document).querySelectorAll('.pane-icon').forEach(function (icon) {
+      centerIcon(icon);
       if (icon.dataset.paneWired) { return; }
       icon.dataset.paneWired = '1';
       var panel = icon.closest('.panel-section');
@@ -422,6 +566,10 @@
     });
   }
   if (typeof document !== 'undefined') {
+    // Whether the last pointer was a finger or a pen, which do not hover (controls.css).
+    ['pointerover', 'pointerdown'].forEach(function (name) {
+      document.addEventListener(name, function (e) { document.documentElement.toggleAttribute('data-touch', e.pointerType !== 'mouse'); }, true);
+    });
     document.addEventListener('click', function (e) {
       var icon = e.target.closest && e.target.closest('.pane-icon');
       if (icon) { togglePaneFromIcon(icon); }

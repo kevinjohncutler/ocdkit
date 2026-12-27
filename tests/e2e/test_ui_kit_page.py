@@ -29,7 +29,7 @@ def test_the_label_pane_works_in_any_page(browser):
 def test_panes_float_over_the_image(browser):
     """floatPanes(): a pane folds to its icon, opens over the image, and passes the pointer through beside itself."""
     kit = ui_kit()
-    page = browser.new_page(viewport={"width": 1000, "height": 700}, has_touch=True)
+    page = browser.new_page(viewport={"width": 1000, "height": 700}, has_touch=True, reduced_motion="reduce")
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.set_content(f"""<style>{kit["css"]}</style><div id="app"><div id="image" style="position:absolute;inset:0"></div>
@@ -104,7 +104,7 @@ def test_panes_float_over_the_image(browser):
 def test_panes_fit_a_low_window_and_their_icons_can_be_dragged(browser):
     """An open pane covers icons that are in its way, then its rows scroll. A drag moves the icons, and a hold reorders them."""
     kit = ui_kit()
-    page = browser.new_page(viewport={"width": 678, "height": 466}, has_touch=True, is_mobile=True)
+    page = browser.new_page(viewport={"width": 678, "height": 466}, has_touch=True, is_mobile=True, reduced_motion="reduce")
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
     def load(places="undefined"):
@@ -187,6 +187,77 @@ def test_panes_fit_a_low_window_and_their_icons_can_be_dragged(browser):
     tap("four")
     assert boxes() == {"four": [66, 388]}
     assert errors == []
+    page.close()
+
+
+def test_a_pane_grows_out_of_its_icon(browser):
+    """The surface goes from the icon to the pane and back, whatever is tapped on the way. Then nothing of the motion is left."""
+    kit = ui_kit()
+    page = browser.new_page(viewport={"width": 678, "height": 466}, has_touch=True, is_mobile=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_content(f"""<meta name="viewport" content="width=device-width"><style>{kit["css"]}</style><div id="app"><div id="left" class="side-panel side-panel--left"></div>
+        <div id="right" class="side-panel side-panel--right"></div></div><script>{kit["js"]}</script>""")
+    page.evaluate("""() => {
+      const c = ViewerControls.create({ onChange: () => {} }), rows = { one: 2, two: 9, three: 20 };
+      const icon = '<svg viewBox="0 0 24 24"><path d="M2 3H12V9H2Z"/></svg>';      // (drawn in a corner of its box)
+      for (const id in rows) document.getElementById('right').appendChild(c.panel({ id, title: id, icon,
+        widgets: Array.from({ length: rows[id] }, (_, i) => ({ name: id + i, label: 'v' + i, kind: 'slider', min: 0, max: 1, step: 0.1, default: 0.5 })) }));
+      ViewerUI.floatPanes({});
+      // the surface of a pane, from its ::before, and what a page looks like at rest
+      window.surface = (id) => { const p = document.getElementById(id), b = p.getBoundingClientRect(), s = getComputedStyle(p, '::before'), v = (n) => parseFloat(s[n]) + 1;
+        return [b.left + v('left'), b.top + v('top'), b.right - v('right'), b.bottom - v('bottom')].map(Math.round); };
+      window.rest = () => [...document.querySelectorAll('.side-panel, .side-panel *')].map((e) => { const b = e.getBoundingClientRect();
+        return [e.className.baseVal ?? e.className, (e.getAttribute('style') || '').replace(/--pane-[a-z]+: [^;]*;/g, '').trim(), b.left, b.top, b.width, b.height].join(' '); });
+      window.icon = (id) => document.querySelector(`#${id} .pane-icon`);
+      window.quiet = () => Promise.all(document.getAnimations().map((a) => a.finished.catch(() => 0))).then(() => new Promise((done) => setTimeout(done, 50)));
+    }""")
+    page.wait_for_timeout(100)
+    # The drawing is in the middle of the square.
+    middles = page.evaluate("""() => [...document.querySelectorAll('.side-panel > .panel-section')].map((p) => { const a = p.getBoundingClientRect(), b = p.querySelector('path').getBoundingClientRect();
+      return [b.left + b.right - a.left - a.right, b.top + b.bottom - a.top - a.bottom]; })""")
+    assert all(abs(x) < 0.2 and abs(y) < 0.2 for x, y in middles), middles
+    closed, icon = page.evaluate("[rest(), surface('two')]")
+    start, end = page.evaluate("""async () => { icon('two').click(); const runs = document.getAnimations(); runs.forEach((a) => { a.pause(); a.currentTime = 0; });
+      const start = surface('two'); runs.forEach((a) => a.play()); await quiet(); return [start, surface('two')]; }""")
+    assert start == icon and end[2] == icon[2] and end[0] < icon[0] - 150 and end[3] - end[1] > 200
+    opened = page.evaluate("rest()")
+    start = page.evaluate("""async () => { icon('two').click(); const runs = document.getAnimations(); runs.forEach((a) => { a.pause(); a.currentTime = 0; });
+      const column = document.getElementById('right').getBoundingClientRect().left;
+      const all = [surface('two'), [...document.querySelectorAll('#two .control')].filter((e) => e.getClientRects().length).length, column < surface('two')[0]]; runs.forEach((a) => a.play()); await quiet(); return all; }""")
+    assert start == [end, 9, True]      # (the rows go with it, and the column does not cut them off)
+    assert page.evaluate("rest()") == closed
+    # Taps in the middle of a move, also on another pane and on one that is higher than the window.
+    page.evaluate("""async () => { for (const id of ['two', 'two', 'three', 'three', 'one', 'two', 'two', 'three', 'three', 'two']) { icon(id).click(); await new Promise((done) => setTimeout(done, 70)); } await quiet(); }""")
+    page.evaluate("async () => { for (const id of ['one', 'three']) if (!document.getElementById(id).classList.contains('panel-collapsed')) { icon(id).click(); await quiet(); } }")
+    if page.evaluate("document.getElementById('two').classList.contains('panel-collapsed')"):
+        page.evaluate("async () => { icon('two').click(); await quiet(); }")
+    assert page.evaluate("rest()") == opened
+    page.evaluate("async () => { icon('two').click(); await quiet(); }")
+    assert page.evaluate("rest()") == closed
+    assert errors == []
+    page.close()
+
+
+def test_a_tap_leaves_no_mark(browser):
+    """Nothing lies over a control that was tapped, and it does not stay hovered. A mouse still hovers."""
+    kit = ui_kit()
+    page = browser.new_page(viewport={"width": 466, "height": 678}, has_touch=True)
+    page.set_content(f"""<style>{kit["css"]}</style><div id="app"><div id="sidebar" class="side-panel"></div></div><script>{kit["js"]}</script>""")
+    page.evaluate("() => { const pane = ViewerLabelPane.create({}); document.getElementById('sidebar').appendChild(pane.node); pane.setLabels([1, 2, 3], 4); }")
+    look = """(n) => { const e = document.querySelectorAll('#labelStylePanel .mask-style-toggle .kernel-option')[n], s = getComputedStyle(e);
+      return [e.dataset.active, s.backgroundColor, getComputedStyle(e, '::before').backgroundColor, s.webkitTapHighlightColor]; }"""
+    option = page.locator("#labelStylePanel .mask-style-toggle .kernel-option")
+    clear = "rgba(0, 0, 0, 0)"
+    untouched = page.evaluate(look, 0)
+    assert untouched[0] == "true"
+    option.nth(1).tap()
+    page.wait_for_timeout(400)
+    assert page.evaluate(look, 1) == ["true", clear, untouched[2], clear]
+    option.nth(2).hover()
+    page.wait_for_timeout(400)
+    hovered = page.evaluate(look, 2)
+    assert hovered[1] == clear and hovered[2] not in (clear, untouched[2])
     page.close()
 
 

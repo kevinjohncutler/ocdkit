@@ -413,7 +413,7 @@ def webkit(playwright_instance):
 
 def test_panes_on_an_iphone(webkit, html):
     """The panes start as icons. An open one is whole, and its sliders show their values."""
-    context = webkit.new_context(viewport={"width": 381, "height": 670}, has_touch=True, is_mobile=True, user_agent=IPHONE)
+    context = webkit.new_context(viewport={"width": 381, "height": 670}, has_touch=True, is_mobile=True, user_agent=IPHONE, reduced_motion="reduce")
     context.route(re.compile("^http"), lambda route: route.fulfill(body=html, content_type="text/html"))
     page = start(context)
     assert page.locator(".side-panel > .panel-section:visible:not(.panel-collapsed)").count() == 0
