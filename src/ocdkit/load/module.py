@@ -19,6 +19,18 @@ import pkgutil
 import sys
 
 
+def _is_its_function(mod, name: str) -> bool:
+    """Whether module *mod* has a function or class with its own name, and it is not one of another package.
+
+    ``foo.py`` with ``def foo()`` counts. ``njit.py`` with ``from numba import njit`` does not.
+    """
+    same = getattr(mod, name, None)
+    if same is None or isinstance(same, ModuleType) or not callable(same):
+        return False
+    home = getattr(same, "__module__", None)
+    return not isinstance(home, str) or home.split(".")[0] == mod.__name__.split(".")[0]
+
+
 def _scan_export_map(pkg) -> dict:
     """Map ``public_name -> submodule_name`` for a package, by **AST-parsing**
     each submodule file (no import).
@@ -141,11 +153,8 @@ def enable_submodules(
             # callable. Otherwise the submodule shadows the function and
             # ``from pkg import foo`` returns the module — almost never
             # what the consumer intended.
-            same_named = getattr(mod, sub, None)
-            if (same_named is not None
-                    and not isinstance(same_named, ModuleType)
-                    and callable(same_named)):
-                setattr(pkg, sub, same_named)
+            if _is_its_function(mod, sub):
+                setattr(pkg, sub, getattr(mod, sub))
             else:
                 setattr(pkg, sub, mod)
             # Prefer the submodule's ``__all__`` when defined — gives
@@ -186,14 +195,9 @@ def enable_submodules(
             # Same-name disambiguation (lazy mode): if the submodule
             # defines a public callable with the same name as itself,
             # prefer the callable. See the ``expose=True`` branch above.
-            same_named = getattr(mod, name, None)
-            if (same_named is not None
-                    and not isinstance(same_named, ModuleType)
-                    and callable(same_named)):
-                setattr(pkg, name, same_named)
-                return same_named
-            setattr(pkg, name, mod)
-            return mod
+            found = getattr(mod, name) if _is_its_function(mod, name) else mod
+            setattr(pkg, name, found)
+            return found
 
         # Fast path: import ONLY the submodule the AST map says defines this
         # name. This is what makes lazy mode actually lazy — without it the scan
