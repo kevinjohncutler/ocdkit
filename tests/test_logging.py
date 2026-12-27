@@ -39,6 +39,8 @@ def root(monkeypatch):
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("COLORTERM", "truecolor")
     monkeypatch.setenv("COLUMNS", "200")        # wide enough that no line wraps
+    for cached in (Style.parse, Style._add):    # a style keeps the codes of the console that used it first
+        cached.cache_clear()
     yield root
     root.handlers[:] = handlers
     root.setLevel(level)
