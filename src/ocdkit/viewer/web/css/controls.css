@@ -1741,6 +1741,11 @@ html[data-panes="float"] .side-panel > .panel-section::before { content: ""; pos
 /* (a column is as wide as its widest pane, and cuts off what is beside it) */
 html[data-panes="float"] .side-panel:has(> .pane-closing) { min-width: calc(var(--pane-width) + 80px); }
 html[data-panes="float"] .side-panel > .pane-covered.pane-leaving { display: flex; position: absolute; z-index: -1; pointer-events: none; }
+/* An app draws the icons, and the way from one to its pane (ui-utils.js, tellHost). */
+html[data-panes-host] .side-panel > .panel-collapsed { opacity: 0; }
+html[data-panes-host] .side-panel > .pane-held { opacity: 0.002; }      /* (WebKit does not draw all of a pane at 0, and the app shows its rows) */
+html[data-panes-host] .side-panel > .panel-section { transition: box-shadow 0.25s; }
+html[data-panes-host] .side-panel > .panel-section:is(.panel-collapsed, .pane-held) { box-shadow: none; }
 /* A pane whose rows scroll. The glass (::before) and the first row, with the icon, stay (a sticky offset counts from inside the padding, 12px). */
 html[data-panes="float"] .side-panel > .pane-tall { overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; padding-bottom: 0; }
 .pane-tall::after { content: ""; flex: none; }      /* (the gap above it is the padding at the end, which WebKit leaves out) */

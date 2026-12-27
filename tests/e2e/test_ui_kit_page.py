@@ -281,3 +281,44 @@ def test_native_slider_follows_its_width(browser):
     page.wait_for_timeout(100)
     assert 0.7 < page.evaluate(at) < 0.85
     context.close()
+
+
+def test_an_app_can_draw_the_icons_and_the_motion(browser):
+    """An app with a message handler "panes" hears where every pane is, and an open pane waits for it. The rest is the kit's as ever."""
+    kit = ui_kit()
+    page = browser.new_page(viewport={"width": 678, "height": 466}, has_touch=True, is_mobile=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_content(f"""<meta name="viewport" content="width=device-width"><script>window.told = [];
+        Object.defineProperty(window, 'webkit', {{ value: {{ messageHandlers: {{ panes: {{ postMessage: (m) => told.push(m) }} }} }} }});</script>
+        <style>{kit["css"]}</style><div id="app"><div id="left" class="side-panel side-panel--left"></div></div><script>{kit["js"]}</script>""")
+    page.evaluate("""() => {
+      const c = ViewerControls.create({ onChange: () => {} });
+      for (const id of ['one', 'two']) document.getElementById('left').appendChild(c.panel({ id, title: id, icon: '<svg viewBox="0 0 24 24"><path d="M2 3H12V9H2Z"/></svg>',
+        widgets: [0, 1, 2].map((i) => ({ name: id + i, label: 'v' + i, kind: 'slider', min: 0, max: 1, step: 0.1, default: 0.5 })) }));
+      ViewerUI.floatPanes({});
+      window.last = (id) => told[told.length - 1].panes.find((p) => p.id === id);
+      window.look = (id) => { const p = document.getElementById(id), b = p.getBoundingClientRect(); return [[b.left, b.top, b.width, b.height], +getComputedStyle(p).opacity]; };
+    }""")
+    page.wait_for_function("told.length && last('two').icon.startsWith('data:image/png')")
+    box, opacity = page.evaluate("look('two')")
+    folded = page.evaluate("last('two')")
+    assert folded["box"] == box and opacity == 0 and folded["shown"] and not folded["open"] and folded["side"] == "left"
+    # It opens: the app hears of it, nothing moves here, and the page's own pane comes when the app says so.
+    page.evaluate("document.querySelector('#two .pane-icon').click()")
+    page.wait_for_function("last('two').open")
+    box, opacity = page.evaluate("look('two')")
+    assert page.evaluate("last('two').box") == box and box[2] > 200 and opacity < 0.01 and page.evaluate("document.getAnimations().length") == 0
+    page.evaluate("ViewerUI.paneShown('two')")
+    assert page.evaluate("look('two')")[1] == 1
+    # The app hears that it closes before the page draws it closed: it still can take a picture of it.
+    assert page.evaluate("""() => new Promise((done) => { const n = told.length; document.querySelector('#two .pane-icon').click();
+      requestAnimationFrame(() => done(told.length > n && !last('two').open)); })""")
+    assert page.evaluate("[look('two')[0], look('two')[1]]") == [folded["box"], 0]
+    # What the page puts over an icon hides the button of the app.
+    page.evaluate("""() => { const d = document.body.appendChild(document.createElement('div')); d.id = 'over'; d.style.cssText = 'position:fixed;inset:0;z-index:99999'; d.click(); }""")
+    page.wait_for_function("!last('one').shown")
+    page.evaluate("() => { document.getElementById('over').remove(); document.body.click(); }")
+    page.wait_for_function("last('one').shown")
+    assert errors == []
+    page.close()

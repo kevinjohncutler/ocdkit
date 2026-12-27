@@ -256,6 +256,11 @@
     countPanes();
     settlePanes(null);
     document.addEventListener('pointerdown', dragIcons);
+    if (host) {
+      document.documentElement.dataset.panesHost = '';
+      ['click', 'keyup', 'pointerup', 'transitionend', 'scroll'].forEach(function (n) { document.addEventListener(n, function () { requestAnimationFrame(tellHost); }, true); });
+      new MutationObserver(tellHost).observe(document.documentElement, { attributes: true });      // (the theme)
+    }
     var width = window.innerWidth;
     window.addEventListener('resize', function () {
       if (window.innerWidth !== width) { width = window.innerWidth; settlePanes(null); }
@@ -283,6 +288,7 @@
   // still too low, its rows scroll. Several open panes that do not fit: the column scrolls
   // under a mouse wheel; for a finger, the one opened last stays.
   function fitPanes(column) {
+    tellHost();
     var panes = shownPanes(column), style = getComputedStyle(column), gap = parseFloat(style.rowGap) || 0;
     var room = column.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom);
     panes.forEach(function (p) { p.classList.remove('pane-covered'); });
@@ -337,7 +343,7 @@
   }
   var OPENS = spring(0.36, 0.8, 0.5), CLOSES = spring(0.28, 0.99, 0.36);
   var moves = new Map(), stood = new Map();      // pane: { runs: animations, undo: function }; pane: its place in the window
-  function still() { return !document.body.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
+  function still() { return host || !document.body.animate || window.matchMedia('(prefers-reduced-motion: reduce)').matches; }
   function animatePane(pane, undo, list) {
     stopPane(pane);
     var move = { undo: undo, runs: list.map(function (a) { return a[0].animate(a[1], a[2]); }) };
@@ -353,9 +359,10 @@
   }
   // where a pane is in its column, whatever moves at the moment
   function placeOf(pane) { return pane.offsetTop - pane.parentElement.scrollTop; }
-  function stand(column) { shownPanes(column).forEach(function (p) { stood.set(p, placeOf(p)); }); }
+  function stand(column) { tellHost(); shownPanes(column).forEach(function (p) { stood.set(p, placeOf(p)); }); }
   // Panes that found themselves elsewhere (the one above has other rows now) go there.
   function glide(column) {
+    tellHost();
     shownPanes(column).forEach(function (p) {
       var from = stood.get(p), to = placeOf(p);
       if (p.classList.contains('pane-covered')) { stood.delete(p); return; }
@@ -377,8 +384,79 @@
       return r !== header && !r.classList.contains('pane-icon') && r.getClientRects().length;
     });
   }
+  // An app around the page can draw the icons and the way between an icon and its pane itself, with
+  // the glass buttons of its system. It has a message handler named "panes" (WebKit), which gets
+  // { dark, panes: [{ id, side, label, open, shown, lifted, box: [x, y, width, height], radius, icon }] }
+  // whenever any of it changes, in time to look at a pane that is about to close. Folded panes are
+  // then invisible here, and still where they belong. One that opens is held back (.pane-held)
+  // until the app calls ViewerUI.paneShown(id).
+  var host = typeof window !== 'undefined' && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.panes;
+  var telling = false, told = '', drawings = new Map(), held = new Map();
+  function tellHost() {
+    if (!host || !floating || telling) { return; }
+    telling = true;
+    Promise.resolve().then(function () {
+      telling = false;
+      var dark = false, panes = [];
+      columnPanes().forEach(function (p, i) {
+        var icon = p.querySelector('.pane-icon'), b = p.getBoundingClientRect(), open = isOpen(p);
+        if (!p.id) { p.id = 'pane-' + i; }
+        if (!icon) { return; }
+        var style = getComputedStyle(p), rgb = (getComputedStyle(icon).color.match(/[\d.]+/g) || [0]).map(Number);
+        dark = rgb[0] > (rgb[0] <= 1 && /srgb/.test(getComputedStyle(icon).color) ? 0.5 : 127);
+        // (a menu or a dialog of the page may lie over an icon)
+        var top = b.width && document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+        panes.push({ id: p.id, side: sideOf(p.parentElement), label: (icon.getAttribute('aria-label') || icon.title || '').split(':')[0], open: open,
+          shown: b.width > 0 && !p.classList.contains('pane-covered') && (open || !top || p.contains(top) || p.classList.contains('pane-lifted')),
+          lifted: p.classList.contains('pane-lifted'), box: [b.left, b.top, b.width, b.height], radius: parseFloat(style.borderTopLeftRadius) || 0, icon: drawingOf(p.id, icon) });
+      });
+      var all = JSON.stringify({ dark: dark, panes: panes });
+      if (all !== told) { told = all; host.postMessage(JSON.parse(all)); }
+    });
+  }
+  // The drawing of an icon as a picture (only its shape counts), three pixels to the point.
+  function drawingOf(id, icon) {
+    var svg = icon.querySelector('svg'), size = svg && svg.getBoundingClientRect(), have = drawings.get(id);
+    if (!svg || !size.width || (have && have.of === svg.outerHTML)) { return have ? have.url : ''; }
+    var made = { of: svg.outerHTML, url: have ? have.url : '' }, copy = svg.cloneNode(true), from = [svg].concat(Array.from(svg.querySelectorAll('*')));
+    drawings.set(id, made);
+    [copy].concat(Array.from(copy.querySelectorAll('*'))).forEach(function (n, i) {
+      var s = getComputedStyle(from[i]);
+      ['stroke', 'fill', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-dasharray', 'opacity', 'fill-opacity', 'stroke-opacity'].forEach(function (k) { n.style.setProperty(k, s.getPropertyValue(k)); });
+    });
+    copy.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+    copy.setAttribute('width', size.width * 3); copy.setAttribute('height', size.height * 3);
+    copy.style.width = copy.style.height = '';
+    var image = new Image();
+    image.onload = function () {
+      var canvas = document.createElement('canvas');
+      canvas.width = Math.round(size.width * 3); canvas.height = Math.round(size.height * 3);
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      made.url = canvas.toDataURL('image/png');
+      tellHost();
+    };
+    image.src = 'data:image/svg+xml,' + encodeURIComponent(new XMLSerializer().serializeToString(copy));
+    return made.url;
+  }
+  function paneShown(id) {
+    var pane = document.getElementById(id);
+    clearTimeout(held.get(id));
+    if (pane) { pane.classList.remove('pane-held'); }
+  }
   // Runs what opens or closes panes, and shows the way from before to after.
   function movePanes(run) {
+    if (host) {
+      var were = columnPanes().filter(isOpen);
+      run();
+      columnPanes().forEach(function (p) {
+        if (!isOpen(p)) { paneShown(p.id); return; }
+        if (were.indexOf(p) >= 0) { return; }
+        p.classList.add('pane-held');
+        held.set(p.id, setTimeout(function () { paneShown(p.id); }, 2500));      // (whatever the app does)
+      });
+      eachColumn(stand);
+      return;
+    }
     if (still()) { run(); eachColumn(stand); return; }
     var before = new Map();
     columnPanes().forEach(function (p) {
@@ -487,6 +565,7 @@
       grabbed = Math.min(chip, Math.max(0, e.clientY - pane.getBoundingClientRect().top));
       pane.classList.add('pane-lifted');
       pane.style.transform = 'scale(1.12)';
+      tellHost();
     }, 350);
     var move = function (now) {
       if (now.pointerId !== e.pointerId) { return; }
@@ -499,6 +578,7 @@
         if (Math.abs(at - 0.5) * span < 10) { at = 0.5; }      // the middle holds them
         remember({ at: Math.round(at * 1000) / 1000 });
         root.style.setProperty('--' + side + '-at', floating.places[side].at);
+        tellHost();
         return;
       }
       var above = column.getBoundingClientRect().top - column.scrollTop, want = now.clientY - grabbed - above;
@@ -512,6 +592,7 @@
         glide(column);
       }
       pane.style.transform = 'translateY(' + (want - pane.offsetTop) + 'px) scale(1.12)';
+      tellHost();
     };
     var remember = function (part) {
       floating.places = Object.assign({}, floating.places);
@@ -2298,6 +2379,7 @@
     flashButton: flashButton,
     setPanelCollapsed: setPanelCollapsed,
     floatPanes: floatPanes,
+    paneShown: paneShown,
     wirePaneIcons: wirePaneIcons,
     showConfirmDialog: showConfirmDialog,
     showPromptDialog: showPromptDialog,
