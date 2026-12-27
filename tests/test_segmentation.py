@@ -1,4 +1,7 @@
 """ocdkit.segmentation: labels -> flow and distance -> labels, in 2D and 3D."""
+import subprocess
+import sys
+
 import numpy as np
 import pytest
 import torch
@@ -53,3 +56,11 @@ def test_gpu_gives_the_same_cells(dim, affinity_seg):
     flow, dist = fields(balls(dim))
     cpu, gpu = (seg.compute_masks(flow, dist, dim=dim, affinity_seg=affinity_seg, use_gpu=g)[0] for g in (False, True))
     assert cpu.max() == gpu.max() and ((cpu > 0) == (gpu > 0)).mean() > .999
+
+
+def test_import_leaves_the_log_output_alone():
+    code = """import logging; before = logging.getLogger().handlers[:], logging.getLogger().level
+from ocdkit.segmentation import masks, flows, affinity
+assert (logging.getLogger().handlers, logging.getLogger().level) == before, logging.getLogger().handlers"""
+    run = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=300)
+    assert run.returncode == 0, run.stderr[-2000:]
