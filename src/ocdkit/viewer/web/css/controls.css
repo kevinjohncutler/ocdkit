@@ -1727,6 +1727,8 @@ html[data-panes="float"] .side-panel--right { right: 0; --from: var(--right-from
    fit below its icon takes it, and moves up. */
 html[data-panes="float"] .side-panel::before { position: static; flex: 0 1 calc(var(--start) - var(--from)); min-height: 0; margin-bottom: calc(-1 * var(--pane-gap)); }
 html[data-panes="float"] .side-panel > * { pointer-events: auto; flex: none; width: var(--pane-width); }
+/* (icons are as strong as in the buttons beside them, and as on the folded pane) */
+html[data-panes="float"] .side-panel .control-heading--icon { opacity: 1; }
 html[data-panes="float"] .side-panel > .panel-section { max-height: calc(100dvh - var(--from) - var(--to)); }
 html[data-panes="float"] .side-panel > .pane-covered { display: none; }
 /* The surface of a pane is a layer of its own in every browser, as the system glass is, so that it can
@@ -1744,8 +1746,11 @@ html[data-panes="float"] .side-panel > .pane-covered.pane-leaving { display: fle
 /* An app draws the icons, and the way from one to its pane (ui-utils.js, tellHost). */
 html[data-panes-host] .side-panel > .panel-collapsed { opacity: 0; }
 html[data-panes-host] .side-panel > .pane-held { opacity: 0.002; }      /* (WebKit does not draw all of a pane at 0, and the app shows its rows) */
-html[data-panes-host] .side-panel > .panel-section { transition: box-shadow 0.25s; }
-html[data-panes-host] .side-panel > .panel-section:is(.panel-collapsed, .pane-held) { box-shadow: none; }
+/* The shadow comes last. It is a layer of its own: when a transition of the pane's own shadow ends, WebKit moves the rows by a pixel for two pictures. */
+html[data-panes-host] .side-panel > .panel-section:not(.pane-tall) { box-shadow: none; }
+html[data-panes-host] .side-panel > .panel-section:not(.pane-tall)::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; box-shadow: var(--glass-shadow); pointer-events: none; z-index: -2; will-change: opacity; transition: opacity 0.25s; }
+html[data-panes-host] .side-panel > .panel-section:is(.panel-collapsed, .pane-held):not(.pane-tall)::after { opacity: 0; transition: none; }
+html[data-panes-host] .side-panel > .pane-tall.pane-held { box-shadow: none; }
 /* A pane whose rows scroll. The glass (::before) and the first row, with the icon, stay (a sticky offset counts from inside the padding, 12px). */
 html[data-panes="float"] .side-panel > .pane-tall { overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; padding-bottom: 0; }
 .pane-tall::after { content: ""; flex: none; }      /* (the gap above it is the padding at the end, which WebKit leaves out) */

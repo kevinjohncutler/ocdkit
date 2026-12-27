@@ -444,7 +444,9 @@
     if (pane) { pane.classList.remove('pane-held'); }
   }
   // Runs what opens or closes panes, and shows the way from before to after.
-  function movePanes(run) {
+  function movePanes(change) {
+    // (the rows of a pane that opens can be measured now, before anybody sees them)
+    var run = function () { change(); normalizeLabelWidths(); };
     if (host) {
       var were = columnPanes().filter(isOpen);
       run();
@@ -1495,7 +1497,8 @@
     var inks = titles.map(function (t) { return t.classList.contains('pane-icon') ? 0 : textWidth(t); });
     var widestTitle = Math.max.apply(null, [0].concat(inks));
     widest = Math.max(widest, widestTitle);
-    if (!(widest > 0)) { all.forEach(function (h) { h.style.minWidth = ''; }); return; }
+    // (floating panes are all folded at first, and nothing has a size: a unit is what the icons need)
+    if (!(widest > 0) && !floating) { all.forEach(function (h) { h.style.minWidth = ''; }); return; }
     var root = document.documentElement;
     var base = parseFloat(getComputedStyle(root).getPropertyValue('--grid-unit')) || 35;
     var unit = Math.round(Math.max(base, widestTitle + UNIT_GAP, widest) * 100) / 100;

@@ -434,6 +434,17 @@ def test_panes_on_an_iphone(webkit, html):
       const i = s.querySelector('input'), k = s.querySelector('.slider-native-knob').getBoundingClientRect(), b = s.getBoundingClientRect();
       return [(i.value - i.min) / (i.max - i.min), (k.left + k.width / 2 - b.left) / b.width]; })""")
     assert knobs and all(abs(value - place) < 0.15 for value, place in knobs)
+    # The row icons are one column, the bars begin on one line, and all icons are as strong as the buttons. It is so when
+    # the pane opens for the first time, although it had no size when the page measured its rows, and it stays so.
+    rows = """() => { const p = document.getElementById('labelStylePanel'), mid = (e) => { const b = e.getBoundingClientRect(); return b.left + b.width / 2; };
+      const icons = [...p.querySelectorAll('.control-heading--icon:not(.pane-icon)')].filter((e) => e.offsetParent);
+      return { icons: icons.map((e) => mid(e.querySelector('svg:not([hidden])'))), strength: icons.map((e) => +getComputedStyle(e).opacity),
+        bars: ['#maskStyleToggle', '.slider-native', '.dropdown', '#labelColorMode'].map((s) => p.querySelector(s).getBoundingClientRect().left) }; }"""
+    first = page.evaluate(rows)
+    assert len(first["icons"]) == 5 and max(first["icons"]) - min(first["icons"]) < 1 and max(first["bars"]) - min(first["bars"]) < 1.5, first
+    assert set(first["strength"]) == {1}
+    page.evaluate("() => { document.body.appendChild(document.createElement('div')); return new Promise((done) => setTimeout(done, 100)); }")      # (the page measures again)
+    assert page.evaluate(rows) == first
     assert page.errors == []
     context.close()
 
