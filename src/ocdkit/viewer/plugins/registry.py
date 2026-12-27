@@ -14,6 +14,7 @@ Example ``pyproject.toml``::
 
 from __future__ import annotations
 
+import logging
 import threading
 from importlib import metadata
 from typing import Iterator
@@ -78,18 +79,14 @@ class PluginRegistry:
                 try:
                     obj = ep.load()
                 except Exception as exc:  # pragma: no cover - logged for visibility
-                    import sys
-                    print(
-                        f"[ocdkit.viewer] failed to load plugin entry point {ep.name!r}: {exc}",
-                        file=sys.stderr,
+                    logging.getLogger("ocdkit.viewer").warning(
+                        f"failed to load plugin entry point {ep.name!r}: {exc}",
                     )
                     continue
                 if not isinstance(obj, SegmentationPlugin):
-                    import sys
-                    print(
-                        f"[ocdkit.viewer] entry point {ep.name!r} resolved to "
+                    logging.getLogger("ocdkit.viewer").warning(
+                        f"entry point {ep.name!r} resolved to "
                         f"{type(obj).__name__}, expected SegmentationPlugin",
-                        file=sys.stderr,
                     )
                     continue
                 if obj.name not in self._plugins:

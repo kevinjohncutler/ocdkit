@@ -52,9 +52,9 @@ def test_serve_listens_on_this_computer_unless_asked(started, argv, host):
 
 
 @pytest.mark.parametrize("host, who", [
-    ("127.0.0.1", "Only this computer"), ("localhost", "Only this computer"),
-    ("::1", "Only this computer"), ("0.0.0.0", "Anyone on your network"),
-    ("192.168.1.20", "Anyone on your network"),
+    ("127.0.0.1", "only this computer"), ("localhost", "only this computer"),
+    ("::1", "only this computer"), ("0.0.0.0", "anyone on your network"),
+    ("192.168.1.20", "anyone on your network"),
 ])
 def test_server_says_who_can_reach_it(monkeypatch, capsys, host, who):
     import uvicorn

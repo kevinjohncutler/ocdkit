@@ -240,7 +240,7 @@ def _iterate(T: torch.Tensor,
     r = central_inds
 
     if verbose:
-        print('n_iter is', n_iter)
+        core_logger.debug('n_iter %s', n_iter)
 
     if omni:
         T0 = T.clone()
@@ -272,7 +272,7 @@ def _iterate(T: torch.Tensor,
         T = torch.log(1. + T)
 
     if verbose:
-        print(f'_iterate ran {t + 1} iterations')
+        core_logger.debug('stopped after %d iterations', t + 1)
 
     return T
 
@@ -412,7 +412,7 @@ def _iterate_grid(T: torch.Tensor,
 
     if verbose:
         final_err = (T - T_prev).square().mean().item() if t > 0 else 0.0
-        print(f'_iterate_grid: {t + 1} iters, last-step MSE={final_err:.2e}')
+        core_logger.debug('stopped after %d iterations, last change %.2e', t + 1, final_err)
     return T
 
 

@@ -10,7 +10,7 @@ from rich.logging import RichHandler
 from rich.style import Style
 
 import ocdkit.logging.handler as handler_module
-from ocdkit.logging import get_logger, set_color
+from ocdkit.logging import get_logger, progress, set_color
 
 
 class _Keep(logging.Handler):
@@ -36,6 +36,7 @@ def root(monkeypatch):
     monkeypatch.delenv("OCDKIT_LOG_LEVEL", raising=False)
     monkeypatch.delenv("LOG_LEVEL", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
+    monkeypatch.setenv("FORCE_COLOR", "1")      # the output of a test is not a terminal
     monkeypatch.setenv("TERM", "xterm-256color")
     monkeypatch.setenv("COLORTERM", "truecolor")
     monkeypatch.setenv("COLUMNS", "200")        # wide enough that no line wraps
@@ -52,7 +53,7 @@ def root(monkeypatch):
 def test_brackets_reach_the_console(root, capsys, message):
     log = get_logger("demo", color="#ff0000")
     log.info(message)
-    log.info("%s", message)
+    logging.getLogger("demo.core").info("%s", message)
     plain = re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out)
     assert plain.count(message) == 2
 
@@ -114,12 +115,12 @@ def test_color_follows_the_longest_matching_name(root, capsys):
     # On Windows, Rich asks the console of the process what it can show, not the
     # environment: without a console, as in a build job, it has the 16 basic colors.
     system = COLOR_SYSTEMS[handler_module._rich_handler.console.color_system]
-    red, green, default = (Style(color=color).render("text", color_system=system)
-                           for color in ("#ff0000", "#00ff00", "#cccccc"))
-    assert len({red, green, default, "text"}) == 4
-    for name, shown in (("app", red), ("app.core", red), ("app.io", green),
-                        ("app.io.tiff", green), ("app.io:read", green), ("application", default)):
-        assert shown in codes(name), name
+    red, green = "#ff0000", "#00ff00"
+    for name, tag, color in (("app", "app", red), ("app.core", "core", red), ("app.io", "io", green),
+                             ("app.io.tiff", "io", green), ("app.io:read", "io", green),
+                             ("application", "application", handler_module._color_for("application"))):
+        assert Style(color=color).render(f"{tag:<12}  ", color_system=system) in codes(name), name
+    assert handler_module._color_for("application") not in (red, green)
 
 
 def test_bad_arguments_do_not_raise_in_the_caller(root, capsys):
@@ -144,6 +145,83 @@ def test_characters_the_console_cannot_encode(root, monkeypatch, encoding, messa
     log.info("next")
     sys.stdout.flush()
     lines = re.sub(r"\x1b\[[0-9;]*m", "", raw.getvalue().decode(encoding))
-    assert f"INFO     {shown}" in lines
+    assert f"demo          {shown}" in lines
     assert f"ValueError: {shown}" in lines
     assert "next" in lines
+
+
+def _plain(capsys):
+    return re.sub(r"\x1b\[[0-9;]*m", "", capsys.readouterr().out).splitlines()
+
+
+def test_one_aligned_line_for_each_message(root, capsys):
+    get_logger("package.models.train").info("loaded")
+    get_logger("package.io").warning("no labels")
+    lines = _plain(capsys)
+    assert [line[8:] for line in lines] == ["  models        loaded", "  io            warning  no labels"]
+    assert all(re.match(r"\d\d:\d\d:\d\d", line) for line in lines)
+
+
+def test_more_lines_of_a_message_are_indented(root, capsys):
+    get_logger("demo").info("first\nsecond")
+    first, second = _plain(capsys)
+    assert second == " " * first.index("first") + "second"
+
+
+def test_a_long_line_is_not_broken(root, capsys, monkeypatch):
+    monkeypatch.setenv("COLUMNS", "40")
+    path = "/data/" + "folder/" * 30 + "masks.tif"
+    get_logger("demo").info("saved %s", path)
+    line, = _plain(capsys)
+    assert line.endswith(path)
+
+
+def test_repeats_are_counted(root, capsys):
+    log = get_logger("demo")
+    for _ in range(4):
+        log.info("same")
+    log.info("other")
+    assert [line.split("  ", 1)[-1].strip() for line in _plain(capsys)] == ["demo          same", "3 more times", "demo          other"]
+
+
+def test_a_repeat_after_a_while_is_printed(root, capsys, monkeypatch):
+    monkeypatch.setattr(handler_module, "_REPEAT_S", 0)
+    log = get_logger("demo")
+    log.info("still waiting")
+    log.info("still waiting")
+    assert len(_plain(capsys)) == 2
+
+
+def test_no_color_codes_outside_a_terminal(root, capsys, monkeypatch):
+    monkeypatch.delenv("FORCE_COLOR")
+    log = get_logger("demo", color="#ff0000")
+    log.warning("5 cells")
+    try:
+        raise ValueError("bad")
+    except ValueError:
+        log.exception("failed")
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "ValueError: bad" in out
+
+
+class _Terminal(io.StringIO):
+    encoding = "utf-8"
+
+    def isatty(self):
+        return True
+
+
+def test_progress_shows_one_bar_at_a_time():
+    outer, inner = _Terminal(), _Terminal()
+    for _ in progress(range(2), "images", file=outer, mininterval=0):
+        assert list(progress(range(3), "tiles", file=inner, mininterval=0)) == [0, 1, 2]
+    assert "images" in outer.getvalue() and "2/2" in outer.getvalue()
+    assert inner.getvalue() == ""
+    list(progress(range(3), "tiles", file=inner, mininterval=0))        # not inside another one
+    assert "tiles" in inner.getvalue()
+
+
+def test_progress_is_silent_in_a_file():
+    out = io.StringIO()
+    assert list(progress(range(3), "images", file=out)) == [0, 1, 2]
+    assert out.getvalue() == ""

@@ -345,6 +345,7 @@ def test_uploads_last_as_long_as_the_server(tmp_path, monkeypatch, reload):
     plugin.write_text(MODULE, encoding="utf-8")
     os.utime(plugin, (1e9, 1e9))         # the reloader compares times in whole seconds
     monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.setenv("OCDKIT_LOG_LEVEL", "DEBUG")        # shows the starts of the server
     form = (b'--x\r\nContent-Disposition: form-data; name="sessionId"\r\n\r\nnew\r\n'
             b'--x\r\nContent-Disposition: form-data; name="file"; filename="a.png"\r\n\r\n'
             + _png(90) + b"\r\n--x--\r\n")

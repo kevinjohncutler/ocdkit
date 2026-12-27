@@ -42,6 +42,20 @@ from .uploads import remove_uploads, upload_dir
 
 logger = logging.getLogger("ocdkit.viewer")
 
+
+def _say(message: str, level: int = logging.INFO) -> None:
+    """Tell the person who started the viewer. Sets up the shared log look, which importing this module does not."""
+    from ..logging import get_logger
+    get_logger("ocdkit.viewer").log(level, message)
+
+
+def _uvicorn_logs() -> dict[str, Any]:
+    """uvicorn's own messages in the same look, and only its problems, unless OCDKIT_LOG_LEVEL is DEBUG."""
+    from ..logging import get_logger, silence
+    silence("watchfiles")
+    debug = get_logger("ocdkit.viewer").isEnabledFor(logging.DEBUG)
+    return dict(log_config=None, log_level="info" if debug else "warning")
+
 # Body-size limit on POST endpoints (bytes). Overridable via env var.
 MAX_BODY_BYTES = int(os.environ.get("OCDKIT_VIEWER_MAX_BODY_BYTES", str(64 * 1024 * 1024)))
 
@@ -220,6 +234,13 @@ def _hang_up_like_terminate() -> None:
         signal.signal(hangup, lambda *_: signal.raise_signal(signal.SIGTERM))
 
 
+def _reloaded_app() -> "Any":
+    """The app in the process that --reload starts again and again, which sets up its own log output."""
+    from ..logging import get_logger
+    get_logger("ocdkit.viewer")
+    return create_app()
+
+
 def create_app() -> "Any":
     """Create and configure the FastAPI application.
 
@@ -334,7 +355,7 @@ def start_trust_setup_sidecar(host: str, port: int) -> None:
         try:
             server.run()
         except Exception as exc:
-            print(f"[viewer] trust sidecar stopped: {exc}", flush=True)
+            _say(f"trust sidecar stopped: {exc}", logging.WARNING)
 
     threading.Thread(target=_serve, daemon=True, name="ocdkit-trust-setup").start()
 
@@ -416,7 +437,7 @@ def start_https_demuxer(
                 server.close()
                 loop.run_until_complete(server.wait_closed())
         except Exception as exc:
-            print(f"[viewer] demuxer stopped: {exc}", flush=True)
+            _say(f"demuxer stopped: {exc}", logging.WARNING)
         finally:
             loop.close()
 
@@ -451,13 +472,13 @@ def run_server(
     _autoload_plugins(plugins)
 
     if https_dev and (ssl_cert or ssl_key):
-        print("[viewer] ignoring --https-dev because custom SSL provided", flush=True)
+        _say("ignoring --https-dev because custom SSL provided", logging.WARNING)
     if https_dev and not (ssl_cert and ssl_key):
         try:
             ssl_cert, ssl_key = _ensure_dev_certificate()
-            print(f"[viewer] using dev TLS cert at {ssl_cert}", flush=True)
+            _say(f"using dev TLS cert at {ssl_cert}")
         except Exception as exc:
-            print(f"[viewer] dev cert provision failed: {exc}", flush=True)
+            _say(f"dev cert provision failed: {exc}", logging.WARNING)
             ssl_cert = ssl_key = None
 
     if https_auto and not (ssl_cert and ssl_key):
@@ -470,10 +491,10 @@ def run_server(
             ssl_cert, ssl_key = _tls.ensure_cert(hostnames, **kwargs)
             cert_path_obj = Path(ssl_cert)
             cert_name = cert_path_obj.stem  # e.g. "my-host"
-            print(f"[viewer] auto-provisioned TLS cert for "
-                  f"{hostnames or cert_name}: {ssl_cert}", flush=True)
+            _say(f"auto-provisioned TLS cert for "
+                  f"{hostnames or cert_name}: {ssl_cert}")
         except _tls.TLSConfigError as exc:
-            print(f"[viewer] --https-auto failed: {exc}", flush=True)
+            _say(f"--https-auto failed: {exc}", logging.ERROR)
             raise SystemExit(1)
 
         # Tell the install banner what origins to probe so it can hide itself
@@ -486,15 +507,12 @@ def run_server(
                 [f"https://{n}:{port}" for n in sans]
             )
         except Exception as exc:
-            print(f"[viewer] could not set trust probe origins: {exc}", flush=True)
+            _say(f"could not set trust probe origins: {exc}", logging.WARNING)
 
     try:
         import uvicorn
     except ImportError:
-        print(
-            "fastapi + uvicorn required. Install with: pip install 'ocdkit[viewer]'",
-            file=sys.stderr,
-        )
+        _say("fastapi + uvicorn required. Install with: pip install 'ocdkit[viewer]'", logging.ERROR)
         raise SystemExit(1)
 
     # When source lives on a NAS / SMB / NFS share, kernel inotify events
@@ -509,14 +527,14 @@ def run_server(
     # the raw stored value which is None at startup before discovery has set
     # anything, leading to misleading "(none)" log on a fully-functional setup.
     _active = ACTIVE_PLUGIN.current()
-    print(f"[viewer] active plugin: {_active.name if _active else '(none)'}", flush=True)
-    print(f"[viewer] registered: {REGISTRY.names() or '(none)'}", flush=True)
+    _say(f"active plugin: {_active.name if _active else '(none)'}", logging.DEBUG)
+    _say(f"registered: {REGISTRY.names() or '(none)'}", logging.DEBUG)
     if host.startswith("127.") or host in ("localhost", "::1"):
-        print("[viewer] Only this computer can open the viewer, which has no login. "
-              "Use --host 0.0.0.0 to open it from other devices.", flush=True)
+        _say("only this computer can open the viewer, which has no login. "
+              "Use --host 0.0.0.0 to open it from other devices.")
     else:
-        print("[viewer] Anyone on your network can open the viewer, and the images on this "
-              "computer with it: it has no login.", flush=True)
+        _say("anyone on your network can open the viewer, and the images on this "
+              "computer with it: it has no login.")
 
     # When TLS is on, listen on a single public port that demuxes HTTPS vs HTTP:
     #   https:// hits the viewer; http:// hits the trust install page.
@@ -535,19 +553,18 @@ def run_server(
             https_backend_port=https_internal,
             http_backend_port=http_internal,
         )
-        print(f"[viewer] serving at https://{host}:{port} (and http:// for trust install)",
-              flush=True)
+        _say(f"serving at https://{host}:{port} (and http:// for trust install)")
         uvicorn_kwargs: dict[str, Any] = dict(
             host="127.0.0.1",
             port=https_internal,
             ssl_certfile=ssl_cert,
             ssl_keyfile=ssl_key,
-            log_level="info",
+            **_uvicorn_logs(),
         )
         if reload:
             reload_dirs = _collect_reload_dirs()
             uvicorn.run(
-                "ocdkit.viewer.app:create_app",
+                "ocdkit.viewer.app:_reloaded_app",
                 factory=True,
                 reload=True,
                 reload_dirs=reload_dirs,
@@ -557,17 +574,17 @@ def run_server(
             uvicorn.run(create_app(), **uvicorn_kwargs)
         return
 
-    print(f"[viewer] serving at http://{host}:{port}", flush=True)
+    _say(f"serving at http://{host}:{port}")
     if reload:
         reload_dirs = _collect_reload_dirs()
         uvicorn.run(
-            "ocdkit.viewer.app:create_app",
+            "ocdkit.viewer.app:_reloaded_app",
             factory=True,
             host=host,
             port=port,
             reload=True,
             reload_dirs=reload_dirs,
-            log_level="info",
+            **_uvicorn_logs(),
         )
         return
 
@@ -575,7 +592,7 @@ def run_server(
         create_app(),
         host=host,
         port=port,
-        log_level="info",
+        **_uvicorn_logs(),
     )
 
 
@@ -712,10 +729,11 @@ def run_desktop(
         if reload:
             args = [
                 sys.executable, "-m", "uvicorn",
-                "ocdkit.viewer.app:create_app",
+                "ocdkit.viewer.app:_reloaded_app",
                 "--factory",
                 "--host", serve_host,
                 "--port", str(serve_port),
+                "--log-level", "warning",
                 "--reload",
                 "--reload-dir", str(Path(__file__).resolve().parent),
             ]
@@ -733,7 +751,7 @@ def run_desktop(
                 port=serve_port,
                 ssl_certfile=ssl_cert,
                 ssl_keyfile=ssl_key,
-                log_level="info",
+                **_uvicorn_logs(),
             )
             server = uvicorn.Server(config)
             srv["server"] = server
@@ -763,11 +781,11 @@ def run_desktop(
                     server_proc.kill()
                     server_proc.wait(timeout=2)
             except Exception as exc:
-                print(f"[viewer] server_proc shutdown error: {exc}", file=sys.stderr)
+                _say(f"server_proc shutdown error: {exc}", logging.WARNING)
         if server_thread is not None:
             server_thread.join(timeout=5)
             if server_thread.is_alive():
-                print("[viewer] uvicorn thread did not exit cleanly", file=sys.stderr)
+                _say("uvicorn thread did not exit cleanly", logging.WARNING)
         remove_uploads()
 
     # ?ui=desktop tells the index renderer to swap body to translucent so the
@@ -790,7 +808,7 @@ def run_desktop(
     automation_needed = bool(snapshot_target or eval_js)
     if automation_needed:
         _start_server()
-        print(f"[viewer] desktop UI loading {window_url}", flush=True)
+        _say(f"desktop UI loading {window_url}", logging.DEBUG)
 
     loaded_event = threading.Event()
 
@@ -831,7 +849,7 @@ def run_desktop(
 
     def _automation_worker():
         if not loaded_event.wait(timeout=max(snapshot_timeout, 10.0)):
-            print("[viewer] automation timeout waiting for window load", flush=True)
+            _say("automation timeout waiting for window load", logging.WARNING)
             try:
                 webview.destroy_window()
             except Exception:
@@ -842,7 +860,7 @@ def run_desktop(
                 result = window.evaluate_js(eval_js)
                 print(f"[viewer] eval-js result: {result!r}", flush=True)
             except Exception as exc:
-                print(f"[viewer] eval-js error: {exc}", file=sys.stderr)
+                _say(f"eval-js error: {exc}", logging.WARNING)
         if snapshot_target:
             if snapshot_target.parent and not snapshot_target.parent.exists():
                 snapshot_target.parent.mkdir(parents=True, exist_ok=True)
@@ -855,9 +873,9 @@ def run_desktop(
                 if isinstance(capture, str) and capture.startswith("data:"):
                     _, _, b64 = capture.partition(",")
                     snapshot_target.write_bytes(base64.b64decode(b64))
-                    print(f"[viewer] snapshot saved to {snapshot_target}", flush=True)
+                    _say(f"snapshot saved to {snapshot_target}")
             except Exception as exc:
-                print(f"[viewer] snapshot error: {exc}", file=sys.stderr)
+                _say(f"snapshot error: {exc}", logging.WARNING)
         # Force exit (issue #10): webview.start() doesn't reliably return after
         # destroy_window() on macOS; flush + os._exit ensures the subprocess
         # terminates so callers (CI, tests) don't hang.
@@ -884,15 +902,11 @@ def run_desktop(
             time.sleep(1.0)
             server_proc, server_thread = srv["proc"], srv["thread"]
             if server_proc is not None and server_proc.poll() is not None:
-                print(
-                    f"[viewer] uvicorn subprocess exited with code "
-                    f"{server_proc.returncode}; closing desktop window",
-                    file=sys.stderr,
-                )
+                _say(f"uvicorn subprocess exited with code "
+                    f"{server_proc.returncode}; closing desktop window", logging.WARNING)
                 break
             if server_thread is not None and not server_thread.is_alive():
-                print("[viewer] uvicorn thread died; closing desktop window",
-                      file=sys.stderr)
+                _say("uvicorn thread died; closing desktop window", logging.WARNING)
                 break
         try:
             webview.destroy_window()
@@ -907,13 +921,13 @@ def run_desktop(
         try:
             _start_server()
         except Exception as exc:
-            print(f"[viewer] server failed to start: {exc}", file=sys.stderr, flush=True)
+            _say(f"server failed to start: {exc}", logging.ERROR)
             try:
                 webview.destroy_window()
             except Exception:
                 pass
             return
-        print(f"[viewer] desktop UI loading {window_url}", flush=True)
+        _say(f"desktop UI loading {window_url}", logging.DEBUG)
         window.load_url(window_url)
 
     if not automation_needed:
@@ -977,21 +991,18 @@ def _autoload_plugins(extra: list[str] | None = None) -> None:
     for spec in _env_list(PLUGINS_ENV):
         module_path, _, attr = spec.partition(":")
         if not attr:
-            print(f"[viewer] --plugin {spec!r} must be 'module:attr'", file=sys.stderr)
+            _say(f"--plugin {spec!r} must be 'module:attr'", logging.WARNING)
             continue
         try:
             import importlib
             mod = importlib.import_module(module_path)
             obj = getattr(mod, attr)
         except Exception as exc:
-            print(f"[viewer] failed to load --plugin {spec!r}: {exc}", file=sys.stderr)
+            _say(f"failed to load --plugin {spec!r}: {exc}", logging.WARNING)
             continue
         if not isinstance(obj, SegmentationPlugin):
-            print(
-                f"[viewer] --plugin {spec!r} resolved to {type(obj).__name__}, "
-                "expected SegmentationPlugin",
-                file=sys.stderr,
-            )
+            _say(f"--plugin {spec!r} resolved to {type(obj).__name__}, "
+                "expected SegmentationPlugin", logging.WARNING)
             continue
         if obj.name in REGISTRY:
             REGISTRY.unregister(obj.name)

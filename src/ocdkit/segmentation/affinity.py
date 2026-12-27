@@ -465,7 +465,6 @@ def affinity_to_masks(affinity_graph,neigh_inds,iscell, coords,
     if cardinal and not exclude_interior:
         step_inds = kernel_setup(dim)[1][1] # get the cardinal indices 
     else:
-        print('yo')
         # step_inds = np.concatenate(kernel_setup(dim)[1])
         step_inds = np.arange(nstep)
         
@@ -493,7 +492,7 @@ def affinity_to_masks(affinity_graph,neigh_inds,iscell, coords,
 
     if verbose:
         executionTime = (time.time() - startTime)
-        core_logger.info('affinity_to_masks(cardinal={}) execution time: {:.3g} sec'.format(cardinal,executionTime))
+        core_logger.info(f'labels from the affinity graph in {executionTime:.3g} s')
         
     if return_edges:
         return labels, edge_list, coords, px_inds
@@ -692,7 +691,7 @@ def _despur(connect, neigh_inds, indexes, steps, non_self,
         after = connect.copy()
         delta = np.any(before != after)
         if count >= iter_cutoff - 1:
-            print('run over iterations', count)
+            core_logger.debug('stopped after %d iterations', count)
     return connect
 
 

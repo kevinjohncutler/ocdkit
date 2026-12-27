@@ -141,7 +141,6 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
 
     if verbose:
         startTime0 = time.time()
-        core_logger.info(f'mask_threshold is {mask_threshold}')
 
     if iscell is None:
         if coords is not None:
@@ -149,8 +148,6 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             iscell[tuple(coords)] = 1
         else:
             if omni or override:
-                if verbose:
-                    core_logger.info('Using hysteresis threshold.')
                 if use_gpu and device is not None:
                     # Torch-native hysteresis — stays on GPU, expects (N,C,*spatial)
                     dist_t = torch.as_tensor(dist, dtype=torch.float32).to(device)
@@ -219,7 +216,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             given_graph = affinity_graph is not None
             if not given_graph:
                 if verbose:
-                    core_logger.info('computing affinity graph (torch-native)')
+                    core_logger.debug('computing the affinity graph')
                 # _get_affinity_torch is batched: (B, D, *spatial) -> (S, B, *DIMS).
                 # The inference path is single-image, so add a B=1 axis here; the
                 # batch axis is dropped again below.
@@ -248,8 +245,6 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                 affinity_graph_gpu = affinity_graph[:, 0]       # one image: drop the batch axis
 
             despur = dim == 2 and despur
-            if verbose and not despur:
-                core_logger.info('despur disabled')
 
             # Above 2D, label the affinity graph directly. boundary_to_masks labels the interior left
             # after removing boundary pixels and grows it back by sqrt(2), which assumes a one-pixel
@@ -308,7 +303,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
                 bounds = affinity_to_boundary_gpu(affinity_graph_gpu,
                                                   torch.from_numpy(iscell_pad).to(_device)).cpu().numpy()
                 if verbose:
-                    core_logger.info('doing affinity seg without cluster.')
+                    core_logger.debug('labels from the affinity graph, without clustering')
                 labels, bounds, _ = boundary_to_masks(bounds, iscell_pad)
                 # Download sparse affinity for augmented_affinity output (deferred until after boundary)
                 affinity_graph = affinity_graph_gpu.cpu().numpy()[(Ellipsis,) + tuple(coords)]
@@ -373,7 +368,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             else:
                 tr = []
                 if verbose:
-                    core_logger.info('p given')
+                    core_logger.debug('using the given pixel positions')
                 # background pixels keep their own coordinates (= p[:, ~iscell_pad] = np.nonzero(~iscell_pad)),
                 # written per axis from a broadcast arange instead of materializing every background index
                 _bg = ~iscell_pad
@@ -412,13 +407,13 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
         resize_pad = np.array([r + 2 * pad for r in resize]) if resize is not None else labels.shape
         if tuple(resize_pad) != labels.shape:
             if verbose:
-                core_logger.info(f'resizing output with resize = {resize_pad}')
+                core_logger.debug(f'resizing the masks to {resize_pad}')
             ratio = np.array(resize_pad) / np.array(labels.shape)
             masks = zoom(masks, ratio, order=0).astype(np.int32)
             iscell_pad = masks > 0
 
             if verbose and affinity_seg:
-                core_logger.info('affinity_seg not compatible with rescaling, disabling')
+                core_logger.warning('affinity_seg does not work with rescaling and is off')
             affinity_seg = False
 
         if not affinity_seg:
@@ -459,7 +454,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
             augmented_affinity = np.vstack((neighbors_unpad, affinity_graph_unpad[np.newaxis]))
 
             if calc_trace:
-                print('warning calc trace not cropped')
+                core_logger.warning('calc_trace: the paths are not cropped')
 
         else:
             augmented_affinity = []
@@ -467,7 +462,7 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
         ret = [masks_unpad, p, tr, bounds_unpad, augmented_affinity]
 
     else:
-        core_logger.info('No cell pixels found.')
+        core_logger.info('no cell pixels found')
         # `iscell` is a torch tensor on the GPU hysteresis path. Callers index
         # and cast the returned labels as numpy (mask.astype(...)), so an
         # empty result must not leak a tensor out of this function.
@@ -480,12 +475,8 @@ def compute_masks(dP, dist, affinity_graph=None, bd=None, p=None, coords=None, i
 
     if verbose:
         executionTime0 = (time.time() - startTime0)
-        core_logger.info('compute_masks() execution time: {:.3g} sec'.format(executionTime0))
-        if labels is not None:
-            core_logger.info('\texecution time per pixel: {:.6g} sec/px'.format(executionTime0 / np.prod(labels.shape)))
-            core_logger.info('\texecution time per cell pixel: {:.6g} sec/px'.format(np.nan if not np.count_nonzero(labels) else executionTime0 / np.count_nonzero(labels)))
-        else:
-            core_logger.info('\tno objects found')
+        n = 0 if labels is None else int(ret[0].max())
+        core_logger.info(f"{n} cell{'' if n == 1 else 's'} in {executionTime0:.3g} s")
 
     return (*ret,)
 
@@ -590,33 +581,19 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
     if eps is None:
         eps = 2 ** 0.5
     if verbose:
-        core_logger.info('Mean diameter is %f' % d)
+        core_logger.info(f'mean diameter {d:.1f} px, ' + ('clustering' if cluster or d <= diam_threshold else 'no clustering'))
 
     if d <= diam_threshold:
         cluster = True
-        if verbose and not cluster:
-            core_logger.info('Turning on subpixel clustering for label continuity.')
 
     shape = p.shape[1:]
     px = np.flatnonzero(mask) if inds is None else np.ravel_multi_index(tuple(inds), shape)
     newinds = [np.ravel(c)[px] for c in p]                       # final position of every foreground pixel
     mask = np.zeros(shape, np.uint32)
 
-    if verbose:
-        core_logger.info('cluster: {}'.format(cluster))
-
     if cluster:
         newinds = np.stack(newinds, axis=1)
-        if verbose:
-            startTime = time.time()
-            core_logger.info('Doing DBSCAN clustering with eps={}, min_samples={}'.format(eps, min_samples))
-
         labels, _ = new_DBSCAN(newinds, eps=eps, min_samples=min_samples)
-
-        if verbose:
-            executionTime = (time.time() - startTime)
-            core_logger.info('Execution time in seconds: ' + str(executionTime))
-            core_logger.info('{} unique labels found'.format(len(np.unique(labels)) - 1))
 
         snap = 1
         if snap:
@@ -633,10 +610,7 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
                 l = [nl[i] if nd[i] < dist_thresh else -1 for i, nl, nd in zip(nearest_idx, nearest_labels, nearest_dists)]
                 labels[o_inds] = l
                 if verbose:
-                    core_logger.info(f'Outlier cleanup with dist threshold {dist_thresh:.2f}:')
-                    distances = [nd[i] for i, nd in zip(nearest_idx, nearest_dists)]
-                    core_logger.info(f'\tmin and max distance to nearest cluster: {np.min(distances):.2f},{np.max(distances):.2f}')
-                    core_logger.info('\tSnapped {} of {} outliers to nearest cluster'.format(np.sum(np.array(l) != -1), len(o_inds)))
+                    core_logger.info(f'{np.sum(np.array(l) != -1)} of {len(o_inds)} stray pixels joined to a cell')
 
         mask.ravel()[px] = labels + 1
 
@@ -647,8 +621,6 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
         skelmask = np.zeros(shape, dtype=bool)
         skelmask.ravel()[new_px] = True
 
-        if verbose:
-            core_logger.info('nclasses: {}, mask.ndim: {}'.format(nclasses, mask.ndim))
         if nclasses == mask.ndim + 2:
             skelmask[_edge_frame(shape, 5) & (bd > -1)] = False   # boundary pixels within 5 of an image edge
 
@@ -664,8 +636,6 @@ def get_masks(p, bd, dist, mask, inds, nclasses=2, cluster=False,
         labels = _label_sparse(skelmask, cnct) if few else measure.label(skelmask, connectivity=cnct)
         mask.ravel()[px] = labels.ravel()[new_px]
 
-    if verbose:
-        core_logger.info('Done finding masks.')
     return mask, labels
 
 
@@ -682,7 +652,7 @@ def follow_flows(dP, dist, inds, niter=None, interp=True, use_gpu=True,
     (None unless calc_trace is set).
     """
     if verbose:
-        core_logger.info(f'niter: {niter}, interp: {interp}, suppress: {suppress}, calc_trace: {calc_trace}')
+        core_logger.info(f'{niter or 200} steps, interp {interp}, suppress {suppress}')
 
     if niter is None:
         niter = 200
@@ -705,7 +675,7 @@ def follow_flows(dP, dist, inds, niter=None, interp=True, use_gpu=True,
     final_points = initial_points.clone()
 
     if inds.ndim < 2 or inds.shape[0] < dim:
-        core_logger.warning('WARNING: no mask pixels found')
+        core_logger.warning('no mask pixels found')
         tr = None
     else:
         final_p, tr = steps_batch(initial_points[cell_px],
@@ -722,8 +692,6 @@ def follow_flows(dP, dist, inds, niter=None, interp=True, use_gpu=True,
         final_points[cell_px] = final_p.reshape(1, dim, -1)      # not squeeze: there may be a single pixel
 
     p = final_points[0].cpu().numpy()
-    if verbose:
-        core_logger.info('done follow_flows')
     return p, inds, tr
 
 
@@ -747,7 +715,7 @@ def _meshgrid(shape):
 def flow_error(maski, dP_net, coords=None, affinity_graph=None, use_gpu=True, device=None, omni=True):
     """Error in flows from predicted masks vs flows predicted by network run on image."""
     if dP_net.shape[1:] != maski.shape:
-        core_logger.info('ERROR: net flow is not same size as predicted masks')
+        core_logger.error('the flow of the network and the masks differ in size')
         return
 
     fastremap.renumber(maski, in_place=True)

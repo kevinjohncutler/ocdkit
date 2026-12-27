@@ -198,7 +198,7 @@ def masks_to_flows(masks, affinity_graph=None, dists=None, coords=None, links=No
     """
     masks = native_byte_order(masks)     # labels read from an ImageJ file can carry its byte order
     if links is not None and dists is not None: # pragma: no cover
-        core_logger.warning("Your dists are probably wrong...")
+        core_logger.warning("the distances do not fit these masks")
         
     if coords is None:
         coords = np.nonzero(masks) 
@@ -215,7 +215,7 @@ def masks_to_flows(masks, affinity_graph=None, dists=None, coords=None, links=No
         affinity_graph = masks_to_affinity(masks, coords, steps, inds, 
                                            idx, fact, sign, dim, links=links)
         if case[1]: # pragma: no cover
-            core_logger.warning("Passed affinity does not match mask coordinates. Recomputing.")
+            core_logger.warning("the given affinity graph does not fit the masks and is computed again")
 
     boundaries = affinity_to_boundary(masks,affinity_graph,coords)
     
@@ -247,7 +247,7 @@ def masks_to_flows(masks, affinity_graph=None, dists=None, coords=None, links=No
 
     if masks.ndim==3 and dim==2:
         # this branch preserves original 3D approach 
-        print('Sorry, this branch has not yet been updated - do not use omnipiose for this')
+        core_logger.warning('this option is not up to date, do not use it')
         Lz, Ly, Lx = masks.shape
         mu = np.zeros((3, Lz, Ly, Lx), np.float32)
         for z in range(Lz):

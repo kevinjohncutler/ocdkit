@@ -24,6 +24,7 @@ title bar and the page does not draw the pill.
 
 from __future__ import annotations
 
+import logging
 import sys
 import threading
 from typing import Any, Callable, Optional
@@ -95,7 +96,7 @@ def install(window) -> bool:
     try:
         return _install(window)
     except Exception as exc:  # keep the standard title bar
-        print(f"[viewer] native title bar not installed: {exc}", file=sys.stderr)
+        logging.getLogger("ocdkit.viewer").warning("native title bar not installed: %s", exc)
         return False
 
 
