@@ -1706,8 +1706,8 @@ html[data-panes="float"] {
      0 for the top, 1 for the bottom (ui-utils.js sets it when the icons are dragged). */
   --left-from: max(var(--pane-top), var(--left-top)); --right-from: max(var(--pane-top), var(--right-top));
   --left-to: max(var(--pane-bottom) + var(--pane-floor), var(--left-bottom)); --right-to: max(var(--pane-bottom) + var(--pane-floor), var(--right-bottom));
-  --left-start: max(var(--left-from), min(100dvh - var(--left-to) - var(--left-icons), var(--pane-top) + (100dvh - var(--pane-top) - var(--pane-bottom) - var(--left-icons)) * var(--left-at, 0.5)));
-  --right-start: max(var(--right-from), min(100dvh - var(--right-to) - var(--right-icons), var(--pane-top) + (100dvh - var(--pane-top) - var(--pane-bottom) - var(--right-icons)) * var(--right-at, 0.5)));
+  --left-start: max(var(--left-from), min(var(--view-height, 100dvh) - var(--left-to) - var(--left-icons), var(--pane-top) + (var(--view-height, 100dvh) - var(--pane-top) - var(--pane-bottom) - var(--left-icons)) * var(--left-at, 0.5)));
+  --right-start: max(var(--right-from), min(var(--view-height, 100dvh) - var(--right-to) - var(--right-icons), var(--pane-top) + (var(--view-height, 100dvh) - var(--pane-top) - var(--pane-bottom) - var(--right-icons)) * var(--right-at, 0.5)));
 }
 /* (on a touch device the number stands beside its slider, which needs the room) */
 html[data-panes="float"]:has(.slider-native) { --pane-width: 300px; }
@@ -1729,7 +1729,7 @@ html[data-panes="float"] .side-panel::before { position: static; flex: 0 1 calc(
 html[data-panes="float"] .side-panel > * { pointer-events: auto; flex: none; width: var(--pane-width); }
 /* (icons are as strong as in the buttons beside them, and as on the folded pane) */
 html[data-panes="float"] .side-panel .control-heading--icon { opacity: 1; }
-html[data-panes="float"] .side-panel > .panel-section { max-height: calc(100dvh - var(--from) - var(--to)); }
+html[data-panes="float"] .side-panel > .panel-section { max-height: calc(var(--view-height, 100dvh) - var(--from) - var(--to)); }
 html[data-panes="float"] .side-panel > .pane-covered { display: none; }
 /* The surface of a pane is a layer of its own in every browser, as the system glass is, so that it can
    grow out of the icon and shrink back into it (ui-utils.js, movePanes). The rows of a pane that closes

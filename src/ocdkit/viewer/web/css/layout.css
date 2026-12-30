@@ -153,11 +153,18 @@ html[data-ui="desktop"] body {
   background: transparent;
 }
 
+/* The height of the page. 100dvh is what is visible, but a browser with a bar at the bottom can end it above the bar and
+   also count the bar in env(safe-area-inset-bottom), which the panes keep clear of: then they would sit too high by the
+   height of the bar. So the page goes on under such a bar. A home indicator alone (34 px) is no bar. */
+:root {
+  --view-height: calc(100dvh + clamp(0px, (env(safe-area-inset-bottom, 0px) - 40px) * 1000, min(env(safe-area-inset-bottom, 0px), 100lvh - 100dvh)));
+}
+
 #app {
   position: relative;
   width: 100vw;
   height: 100vh;
-  height: 100dvh;      /* what is visible: 100vh reaches under the bars of a phone's browser */
+  height: var(--view-height);
   overflow: hidden;
 }
 
