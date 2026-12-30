@@ -157,6 +157,7 @@ html[data-ui="desktop"] body {
   position: relative;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;      /* what is visible: 100vh reaches under the bars of a phone's browser */
   overflow: hidden;
 }
 
