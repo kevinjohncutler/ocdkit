@@ -322,3 +322,44 @@ def test_an_app_can_draw_the_icons_and_the_motion(browser):
     page.wait_for_function("last('one').shown")
     assert errors == []
     page.close()
+
+
+def test_all_panes_in_one_column_of_a_high_window(browser):
+    """floatPanes({ oneSide }): in a window higher than wide the panes of the right column are at the left, and go back when it is turned."""
+    kit = ui_kit()
+    page = browser.new_page(viewport={"width": 466, "height": 678}, has_touch=True, is_mobile=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.set_content(f"""<meta name="viewport" content="width=device-width"><style>{kit["css"]}</style><div id="app">
+        <div id="bar" class="panel-section glass-bar"></div>
+        <div id="left" class="side-panel side-panel--left"></div><div id="right" class="side-panel side-panel--right"></div></div><script>{kit["js"]}</script>""")
+    page.evaluate("""() => {
+      const c = ViewerControls.create({ onChange: () => {} });
+      window.add = (id, side) => document.getElementById(side).appendChild(c.panel({ id, title: id, icon: '<svg viewBox="0 0 24 24"><path d="M2 3H12V9H2Z"/></svg>',
+        widgets: [{ name: id + 'v', label: 'v', kind: 'slider', min: 0, max: 1, step: 0.1, default: 0.5 }] }));
+      add('one', 'left'); add('two', 'right'); add('three', 'right');
+      ViewerUI.floatPanes({ oneSide: '(max-aspect-ratio: 1/1)', places: { left: { at: 0 }, one: { order: ['three', 'one', 'two'] } } });
+      window.where = () => ['left', 'right'].map((side) => [...document.querySelectorAll('#' + side + ' > .panel-section')]
+        .sort((a, b) => a.getBoundingClientRect().top - b.getBoundingClientRect().top).map((p) => p.id));
+    }""")
+    page.wait_for_function("getComputedStyle(document.documentElement).getPropertyValue('--left-panes') == 3")
+    assert page.evaluate("where()") == [["three", "one", "two"], []]
+    boxes = page.evaluate("[...document.querySelectorAll('.side-panel > .panel-section')].map((p) => { const b = p.getBoundingClientRect(); return [b.left, b.top, b.bottom]; })")
+    assert {b[0] for b in boxes} == {14}
+    assert abs(min(b[1] for b in boxes) + max(b[2] for b in boxes) - 678) < 1      # (in the middle: the place of the left column alone does not count here)
+    page.locator("#two .pane-icon").tap()
+    page.wait_for_function("!document.getElementById('two').classList.contains('panel-collapsed')")
+    page.set_viewport_size({"width": 900, "height": 466})
+    page.wait_for_function("where()[1].length === 2")
+    assert page.evaluate("where()") == [["one"], ["two", "three"]]
+    assert not page.evaluate("document.getElementById('two').classList.contains('panel-collapsed')")      # (it stays open)
+    assert page.evaluate("document.getElementById('one').getBoundingClientRect().top") == 14
+    page.set_viewport_size({"width": 466, "height": 678})
+    page.wait_for_function("where()[1].length === 0")
+    assert page.evaluate("where()")[0] == ["three", "one", "two"]
+    page.evaluate("add('four', 'right')")      # a pane that comes later joins the others
+    page.wait_for_function("where()[0].length === 4 && where()[1].length === 0")
+    # A bar over the image is as high as an icon.
+    assert page.evaluate("document.getElementById('bar').getBoundingClientRect().height") == boxes[0][2] - boxes[0][1]
+    assert errors == []
+    page.close()

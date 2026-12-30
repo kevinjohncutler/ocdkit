@@ -233,7 +233,9 @@
   // them); onChange gets them when a pane is opened or closed. onMove gets where the
   // icons are after a drag, to be passed as places the next time:
   // { left: { at: 0 (top) to 1 (bottom), order: [ids] }, right: {...} }.
-  var floating = null, lastOpened = null;
+  // oneSide: a media query, such as '(max-aspect-ratio: 1/1)'. While it holds, all panes are
+  // in the left column, those of the right one below the others (places.one says where).
+  var floating = null, lastOpened = null, oneSide = null, fromRight = new Set();
   function columnPanes() { return Array.from(document.querySelectorAll('.side-panel > .panel-section')); }
   function sideOf(column) { return column.classList.contains('side-panel--right') ? 'right' : 'left'; }
   function eachColumn(run) { document.querySelectorAll('.side-panel').forEach(run); }
@@ -244,8 +246,27 @@
       return p.classList.contains('panel-section') && (p.classList.contains('pane-covered') || p.getClientRects().length);
     }).sort(function (a, b) { return (a.style.order || 0) - (b.style.order || 0); });
   }
+  // Where the places of a column are kept.
+  function placeOfColumn(column) { return oneSide && oneSide.matches ? 'one' : sideOf(column); }
+  function gatherPanes() {
+    var left = document.querySelector('.side-panel--left'), right = document.querySelector('.side-panel--right');
+    if (!oneSide || !left || !right) { return; }
+    var moved = columnPanes().filter(function (p) {
+      if (oneSide.matches && p.parentElement === right) { fromRight.add(p); return true; }
+      return !oneSide.matches && p.parentElement === left && fromRight.has(p);
+    });
+    if (!moved.length) { return; }
+    Array.from(moves.keys()).forEach(stopPane);
+    stood.clear();
+    moved.forEach(function (p) { (oneSide.matches ? left : right).appendChild(p); });
+  }
   function floatPanes(options) {
     floating = options || {};
+    oneSide = floating.oneSide ? window.matchMedia(floating.oneSide) : null;
+    gatherPanes();
+    if (oneSide) {
+      oneSide.addEventListener('change', function () { gatherPanes(); placePanes(); settlePanes(null); eachColumn(stand); });
+    }
     document.documentElement.dataset.panes = 'float';
     var start = floating.collapsed;
     columnPanes().forEach(function (pane) {
@@ -279,14 +300,14 @@
       });
     };
     var sizes = new ResizeObserver(count);
-    var watch = function () { document.querySelectorAll('.side-panel > .panel-section, .side-panel > .panel-section > .panel-header').forEach(function (p) { sizes.observe(p); }); placePanes(); count(); };
+    var watch = function () { gatherPanes(); document.querySelectorAll('.side-panel > .panel-section, .side-panel > .panel-section > .panel-header').forEach(function (p) { sizes.observe(p); }); placePanes(); count(); };
     eachColumn(function (column) { new MutationObserver(watch).observe(column, { childList: true }); });
     watch();
   }
   // Every open pane can be reached as a whole. One that needs the room of the icons of its
   // column covers them, the nearest above it first, then those below it. If the window is
   // still too low, its rows scroll. Several open panes that do not fit: the column scrolls
-  // under a mouse wheel; for a finger, the one opened last stays.
+  // under a mouse wheel; for a finger, or with all panes in one column, the one opened last stays.
   function fitPanes(column) {
     tellHost();
     var panes = shownPanes(column), style = getComputedStyle(column), gap = parseFloat(style.rowGap) || 0;
@@ -313,7 +334,7 @@
       });
     };
     measure();
-    if (open.length > 1 && total(panes) > room && window.matchMedia('(pointer: coarse)').matches) {
+    if (open.length > 1 && total(panes) > room && ((oneSide && oneSide.matches) || window.matchMedia('(pointer: coarse)').matches)) {
       var stays = open.indexOf(lastOpened) >= 0 ? lastOpened : open[0];
       open.forEach(function (p) { if (p !== stays) { setPanelCollapsed(p, true); } });
       measure();
@@ -542,8 +563,9 @@
   // its place among the others.
   function placePanes() {
     eachColumn(function (column) {
-      var side = sideOf(column), place = (floating.places || {})[side] || {}, all = Array.from(column.children);
-      if (typeof place.at === 'number') { document.documentElement.style.setProperty('--' + side + '-at', place.at); }
+      var side = sideOf(column), place = (floating.places || {})[placeOfColumn(column)] || {}, all = Array.from(column.children);
+      if (typeof place.at === 'number') { document.documentElement.style.setProperty('--' + side + '-at', place.at); } else { document.documentElement.style.removeProperty('--' + side + '-at'); }
+      all.forEach(function (p) { p.style.order = ''; });
       var order = (place.order || []).map(function (id) { return all.find(function (p) { return id && p.id === id; }); }).filter(Boolean);
       if (!order.length) { return; }
       var next = 0;
@@ -553,7 +575,7 @@
   function dragIcons(e) {
     var icon = e.target.closest && e.target.closest('.pane-icon'), pane = icon && icon.closest('.side-panel > .panel-section');
     if (!pane || e.button > 0 || !e.isPrimary) { return; }
-    var column = pane.parentElement, side = sideOf(column), root = document.documentElement, panes = shownPanes(column);
+    var column = pane.parentElement, side = sideOf(column), kept = placeOfColumn(column), root = document.documentElement, panes = shownPanes(column);
     var style = getComputedStyle(column), gap = parseFloat(style.rowGap) || 0;
     var size = function (name) { return parseFloat(getComputedStyle(root).getPropertyValue(name)) || 0; };
     var chip = size('--pane-icon-size') + 2 * size('--pane-icon-inset'), icons = panes.length * (chip + gap) - gap;
@@ -579,7 +601,7 @@
         var y = Math.max(from, Math.min(to, start + dy)), at = span > 0 ? Math.max(0, Math.min(1, (y - top) / span)) : 0.5;
         if (Math.abs(at - 0.5) * span < 10) { at = 0.5; }      // the middle holds them
         remember({ at: Math.round(at * 1000) / 1000 });
-        root.style.setProperty('--' + side + '-at', floating.places[side].at);
+        root.style.setProperty('--' + side + '-at', floating.places[kept].at);
         tellHost();
         return;
       }
@@ -598,7 +620,7 @@
     };
     var remember = function (part) {
       floating.places = Object.assign({}, floating.places);
-      floating.places[side] = Object.assign({}, floating.places[side], part);
+      floating.places[kept] = Object.assign({}, floating.places[kept], part);
     };
     var end = function (now) {
       if (now.pointerId !== e.pointerId) { return; }
