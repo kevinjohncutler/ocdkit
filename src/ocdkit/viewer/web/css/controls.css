@@ -26,6 +26,11 @@
 
 
 
+/* A tap shows what it does by the control itself. iOS would also lay a gray shape over the
+   control for a moment, which stays behind when the pane moves. And it leaves the control
+   hovered until the next tap: hover styles are for a mouse only (data-touch, ui-utils.js). */
+html { -webkit-tap-highlight-color: transparent; }
+
 .control-heading,
 .tool-panel-heading,
 .label-panel-title {
@@ -249,7 +254,7 @@
 }
 .spin-controls { display: flex; align-items: center; gap: 6px; }
 .spin-controls[hidden] { display: none; }
-.control-heading.spin-axis-button:hover { background: var(--control-surface, rgba(128, 128, 128, 0.2)); }
+.control-heading.spin-axis-button:hover:not(:where(html[data-touch] *)) { background: var(--control-surface, rgba(128, 128, 128, 0.2)); }
 
 /* Value pills: a dual slider whose thumbs are pills showing (and editing) their
    values (ui-utils.js registerSlider). The low pill sits left of its value and the
@@ -341,7 +346,7 @@
   background: transparent;
   transition: background var(--accent-transition-duration, 0.15s) ease;
 }
-.icon-toggle:hover::before { background: var(--accent-hover); }
+.icon-toggle:hover:not(:where(html[data-touch] *))::before { background: var(--accent-hover); }
 .icon-toggle:has(input:checked)::before { background: var(--accent-color); }
 .icon-toggle:has(input:checked) { color: var(--accent-ink, #161616); }
 .icon-toggle:has(input:focus-visible) { outline: 2px solid var(--accent-color); outline-offset: 1px; }
@@ -447,7 +452,7 @@
 }
 
 .dropdown[data-open='true'] .dropdown-toggle,
-.dropdown-toggle:hover {
+.dropdown-toggle:hover:not(:where(html[data-touch] *)) {
   /* Keep transparent so accent/gradient ::before stays visible */
   background: transparent;
   color: var(--accent-ink, #161616) !important;
@@ -564,7 +569,7 @@
   z-index: 1;
 }
 
-.dropdown-option:hover {
+.dropdown-option:hover:not(:where(html[data-touch] *)) {
   background: color-mix(in srgb, var(--accent-color) 20%, transparent);
 }
 
@@ -574,7 +579,7 @@
   font-weight: 400;
 }
 
-.dropdown-option[data-selected='true']:hover {
+.dropdown-option[data-selected='true']:hover:not(:where(html[data-touch] *)) {
   color: var(--accent-ink, #161616) !important;
 }
 
@@ -865,7 +870,7 @@ button:disabled {
   cursor: default;
 }
 
-button:not(:disabled):hover {
+button:not(:disabled):hover:not(:where(html[data-touch] *)) {
   background: var(--accent-hover);
   }
 
@@ -982,7 +987,7 @@ button:not(:disabled):hover {
   transform: none;
 }
 
-.label-stepper button:hover {
+.label-stepper button:hover:not(:where(html[data-touch] *)) {
   background: var(--accent-color);
   color: var(--accent-ink, #161616);
   transform: none;
@@ -1006,7 +1011,7 @@ button:not(:disabled):hover {
   color: var(--accent-ink, #161616);
 }
 
-.accent-button:hover,
+.accent-button:hover:not(:where(html[data-touch] *)),
 .accent-button:active,
 .accent-button:focus,
 .accent-button:focus-visible {
@@ -1075,7 +1080,7 @@ button:not(:disabled):hover {
 }
 
 
-.tool-toggle .tool-stop:hover,
+.tool-toggle .tool-stop:hover:not(:where(html[data-touch] *)),
 .tool-toggle .tool-stop:active {
   transform: none;
 }
@@ -1159,7 +1164,7 @@ button:not(:disabled):hover {
   -webkit-backdrop-filter: none;
 }
 
-.label-stepper-buttons button:hover,
+.label-stepper-buttons button:hover:not(:where(html[data-touch] *)),
 .label-stepper-buttons button:active {
   background: var(--accent-color);
   color: var(--accent-ink, #161616);
@@ -1215,9 +1220,11 @@ button:not(:disabled):hover {
   background: var(--accent-color);
 }
 
-.segmented-toggle .kernel-option:hover::before {
+.segmented-toggle .kernel-option:hover:not(:where(html[data-touch] *))::before {
   background: var(--accent-hover);
 }
+/* (the option's own box is larger than its fill, and would show as a ring around it) */
+.segmented-toggle .kernel-option:hover:not(:where(html[data-touch] *)) { background: transparent; }
 
 .segmented-toggle .kernel-option[data-active='true'] {
   color: var(--accent-ink, #161616);
@@ -1361,7 +1368,7 @@ button:not(:disabled):hover {
   white-space: nowrap;
 }
 
-.dropdown-expand:hover {
+.dropdown-expand:hover:not(:where(html[data-touch] *)) {
   background: color-mix(in srgb, var(--accent-color) 18%, transparent);
 }
 
@@ -1387,21 +1394,21 @@ button:not(:disabled):hover {
   color: var(--panel-text-color) !important;
 }
 
-.dropdown-menu .dropdown-option:hover:not([data-selected='true']) {
+.dropdown-menu .dropdown-option:hover:not(:where(html[data-touch] *)):not([data-selected='true']) {
   color: var(--panel-text-color) !important;
 }
 
 .dropdown-menu .dropdown-option[data-selected='true'],
-.dropdown-menu .dropdown-option[data-selected='true']:hover {
+.dropdown-menu .dropdown-option[data-selected='true']:hover:not(:where(html[data-touch] *)) {
   color: var(--accent-ink, #161616) !important;
 }
 
 
-#segmentationPanel .dropdown-option:hover {
+#segmentationPanel .dropdown-option:hover:not(:where(html[data-touch] *)) {
   color: var(--panel-text-color) !important;
 }
 #segmentationPanel .dropdown-option[data-selected='true'],
-#segmentationPanel .dropdown-option[data-selected='true']:hover {
+#segmentationPanel .dropdown-option[data-selected='true']:hover:not(:where(html[data-touch] *)) {
   color: var(--accent-ink, #161616) !important;
 }
 
@@ -1640,8 +1647,9 @@ button:not(:disabled):hover {
 .panel-header { --panel-label-column: calc(var(--unit, 35px) - 10px); }
 /* the pane icon fills the pane's top-left corner: --pane-icon-size, set
    --pane-icon-inset from the pane's outer edge (into its 12 px padding and 1 px
-   border); negative margins keep the header row from growing */
-:root { --pane-icon-size: 36px; --pane-icon-inset: 6px; }
+   border); negative margins keep the header row from growing. Its middle is that of
+   the first row, and of the square that a collapsed floating pane is */
+:root { --pane-icon-size: 36px; --pane-icon-inset: 7px; }
 .pane-icon {
   --pane-icon-pull: calc(var(--pane-icon-inset) - 13px);
   display: flex; align-items: flex-start; justify-content: flex-start;
@@ -1657,7 +1665,7 @@ button:not(:disabled):hover {
 /* a pane with no header row (Undo / Redo / Save): the icon sits in the corner
    and the pane's controls start at grid unit 2, one row tall */
 .panel-section:has(> .pane-icon--solo) { position: relative; }
-.panel-section > .pane-icon--solo { position: absolute; left: var(--pane-icon-inset); top: var(--pane-icon-inset); margin: 0; z-index: 2; }   /* (above a first row's empty unit 1, so it takes the click) */
+.panel-section > .pane-icon--solo { position: absolute; left: calc(var(--pane-icon-inset) - 1px); top: calc(var(--pane-icon-inset) - 1px); margin: 0; z-index: 2; }   /* (above a first row's empty unit 1, so it takes the click) */
 .panel-section:has(> .pane-icon--solo) > .history-panel { margin-left: var(--unit, 35px); }
 /* (the buttons are compact here: no side padding, and the icons keep their size
    instead of being squeezed by it) */
@@ -1666,9 +1674,9 @@ button:not(:disabled):hover {
 /* the pane icon collapses its pane: the header row stays, the rest hides */
 .pane-icon { cursor: pointer; }
 /* (important: some rows set their display in the element) */
-.panel-section.panel-collapsed > :not(.panel-header):not(.pane-icon--solo) { display: none !important; }
-/* every collapsed pane is one row: the pane icon, its inset above and below, and the border */
-.panel-section.panel-collapsed { min-height: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset) + 2px); }
+.panel-section.panel-collapsed:not(.pane-closing) > :not(.panel-header):not(.pane-icon--solo) { display: none !important; }
+/* every collapsed pane is one row: the pane icon, and its inset above and below */
+.panel-section.panel-collapsed { min-height: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset)); }
 /* Floating panes (ViewerUI.floatPanes): the columns lie over an image that fills the
    window, and pass the pointer through to it beside their panes. A collapsed pane is
    only its icon, at the outer edge, and stays there when the pane opens. The icons of
@@ -1679,7 +1687,7 @@ button:not(:disabled):hover {
 html[data-panes="float"] {
   --pane-margin: 14px;
   --pane-width: calc(var(--sidebar-width) - 40px);      /* of an open pane */
-  --pane-chip: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset) + 2px);
+  --pane-chip: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset));
   --pane-left: calc(env(safe-area-inset-left, 0px) + var(--pane-margin));      /* (where the panes begin) */
   --pane-right: calc(env(safe-area-inset-right, 0px) + var(--pane-margin));
   --pane-top: calc(env(safe-area-inset-top, 0px) + var(--pane-margin));
@@ -1698,8 +1706,8 @@ html[data-panes="float"] {
      0 for the top, 1 for the bottom (ui-utils.js sets it when the icons are dragged). */
   --left-from: max(var(--pane-top), var(--left-top)); --right-from: max(var(--pane-top), var(--right-top));
   --left-to: max(var(--pane-bottom) + var(--pane-floor), var(--left-bottom)); --right-to: max(var(--pane-bottom) + var(--pane-floor), var(--right-bottom));
-  --left-start: max(var(--left-from), min(100dvh - var(--left-to) - var(--left-icons), var(--pane-top) + (100dvh - var(--pane-top) - var(--pane-bottom) - var(--left-icons)) * var(--left-at, 0.5)));
-  --right-start: max(var(--right-from), min(100dvh - var(--right-to) - var(--right-icons), var(--pane-top) + (100dvh - var(--pane-top) - var(--pane-bottom) - var(--right-icons)) * var(--right-at, 0.5)));
+  --left-start: max(var(--left-from), min(var(--view-height, 100dvh) - var(--left-to) - var(--left-icons), var(--pane-top) + (var(--view-height, 100dvh) - var(--pane-top) - var(--pane-bottom) - var(--left-icons)) * var(--left-at, 0.5)));
+  --right-start: max(var(--right-from), min(var(--view-height, 100dvh) - var(--right-to) - var(--right-icons), var(--pane-top) + (var(--view-height, 100dvh) - var(--pane-top) - var(--pane-bottom) - var(--right-icons)) * var(--right-at, 0.5)));
 }
 /* (on a touch device the number stands beside its slider, which needs the room) */
 html[data-panes="float"]:has(.slider-native) { --pane-width: 300px; }
@@ -1719,14 +1727,40 @@ html[data-panes="float"] .side-panel--right { right: 0; --from: var(--right-from
    fit below its icon takes it, and moves up. */
 html[data-panes="float"] .side-panel::before { position: static; flex: 0 1 calc(var(--start) - var(--from)); min-height: 0; margin-bottom: calc(-1 * var(--pane-gap)); }
 html[data-panes="float"] .side-panel > * { pointer-events: auto; flex: none; width: var(--pane-width); }
-html[data-panes="float"] .side-panel > .panel-section { max-height: calc(100dvh - var(--from) - var(--to)); }
+/* (icons are as strong as in the buttons beside them, and as on the folded pane) */
+html[data-panes="float"] .side-panel .control-heading--icon { opacity: 1; }
+html[data-panes="float"] .side-panel > .panel-section { max-height: calc(var(--view-height, 100dvh) - var(--from) - var(--to)); }
 html[data-panes="float"] .side-panel > .pane-covered { display: none; }
+/* The surface of a pane is a layer of its own in every browser, as the system glass is, so that it can
+   grow out of the icon and shrink back into it (ui-utils.js, movePanes). The rows of a pane that closes
+   (.pane-closing) and the icons that it covers (.pane-leaving) stay for that moment, out of the layout. */
+html[data-panes="float"] .side-panel > .panel-section { position: relative; isolation: isolate; background: transparent; border-color: transparent; backdrop-filter: none; -webkit-backdrop-filter: none; }
+html[data-panes="float"] .side-panel > .panel-section::before { content: ""; position: absolute; inset: -1px; border-radius: inherit; z-index: -1; pointer-events: none; }
+@supports not (-apple-visual-effect: -apple-system-glass-material) {
+  html[data-panes="float"] .side-panel > .panel-section { box-shadow: none; }
+  html[data-panes="float"] .side-panel > .panel-section::before { background: var(--glass-surface); box-shadow: var(--glass-rim); backdrop-filter: blur(var(--control-blur)) saturate(1.5); -webkit-backdrop-filter: blur(var(--control-blur)) saturate(1.5); }
+  .panel-section.glass-bar { border-color: transparent; background: var(--glass-surface) border-box; box-shadow: none; backdrop-filter: blur(var(--control-blur)) saturate(1.5); -webkit-backdrop-filter: blur(var(--control-blur)) saturate(1.5); }
+  .panel-section.glass-bar::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; box-shadow: var(--glass-rim); pointer-events: none; }
+}
+/* A bar of one row over the image, such as a time axis: the same glass, height, and corners as the icons. (The page places it.) */
+.panel-section.glass-bar { flex-direction: row; align-items: center; height: calc(var(--pane-icon-size) + 2 * var(--pane-icon-inset)); padding: 0 12px; }
+/* (a column is as wide as its widest pane, and cuts off what is beside it) */
+html[data-panes="float"] .side-panel:has(> .pane-closing) { min-width: calc(var(--pane-width) + 80px); }
+html[data-panes="float"] .side-panel > .pane-covered.pane-leaving { display: flex; position: absolute; z-index: -1; pointer-events: none; }
+/* An app draws the icons, and the way from one to its pane (ui-utils.js, tellHost). */
+html[data-panes-host] .side-panel > .panel-collapsed { opacity: 0; }
+html[data-panes-host] .side-panel > .pane-held { opacity: 0.002; }      /* (WebKit does not draw all of a pane at 0, and the app shows its rows) */
+/* The shadow comes last. It is a layer of its own: when a transition of the pane's own shadow ends, WebKit moves the rows by a pixel for two pictures. */
+html[data-panes-host] .side-panel > .panel-section:not(.pane-tall) { box-shadow: none; }
+html[data-panes-host] .side-panel > .panel-section:not(.pane-tall)::after { content: ""; position: absolute; inset: -1px; border-radius: inherit; box-shadow: var(--glass-shadow); pointer-events: none; z-index: -2; will-change: opacity; transition: opacity 0.25s; }
+html[data-panes-host] .side-panel > .panel-section:is(.panel-collapsed, .pane-held):not(.pane-tall)::after { opacity: 0; transition: none; }
+html[data-panes-host] .side-panel > .pane-tall.pane-held { box-shadow: none; }
 /* A pane whose rows scroll. The glass (::before) and the first row, with the icon, stay (a sticky offset counts from inside the padding, 12px). */
 html[data-panes="float"] .side-panel > .pane-tall { overflow: hidden auto; overscroll-behavior: contain; scrollbar-width: none; padding-bottom: 0; }
 .pane-tall::after { content: ""; flex: none; }      /* (the gap above it is the padding at the end, which WebKit leaves out) */
 .pane-tall::-webkit-scrollbar { display: none; }
 .pane-tall > * { flex: none; }
-.pane-tall::before { position: sticky !important; flex: none; inset: auto !important; top: -13px !important; height: var(--pane-height); margin: -13px -13px calc(-1 * var(--pane-height) + 1px); }
+.pane-tall:not(.pane-opening)::before { position: sticky !important; flex: none; inset: auto !important; top: -13px !important; height: var(--pane-height); margin: -13px -13px calc(-1 * var(--pane-height) + 1px); }
 .pane-tall > .panel-header { position: sticky; top: 0; z-index: 3; }
 .pane-tall.pane-tall-head > .panel-header { position: relative; top: auto; }      /* (a long list is open in the first row: it scrolls too) */
 /* the other rows end below the first one */
@@ -1747,10 +1781,10 @@ html[data-panes="float"] .side-panel--right > .panel-collapsed { align-self: fle
 /* the first row of a pane at the right runs from the right, with the icon at the edge */
 html[data-panes="float"] .side-panel--right > * > :is(.panel-header, .pane-icon--solo + .control) { direction: rtl; }
 html[data-panes="float"] .side-panel--right > * > :is(.panel-header, .pane-icon--solo + .control) > :not(.pane-icon) { direction: ltr; }
-html[data-panes="float"] .side-panel--right > * > .pane-icon--solo { left: auto; right: var(--pane-icon-inset); }
+html[data-panes="float"] .side-panel--right > * > .pane-icon--solo { left: auto; right: calc(var(--pane-icon-inset) - 1px); }
 html[data-panes="float"] .side-panel--right > .panel-section:has(> .pane-icon--solo) > .history-panel { margin-left: 0; margin-right: var(--unit, 35px); }
 html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header { display: block; }
-html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.pane-icon) { display: none; }
+html[data-panes="float"] .side-panel > .panel-collapsed:not(.pane-closing) > .panel-header > :not(.pane-icon) { display: none; }
 
 /* the Image header: two round buttons at the right end, the theme toggle in unit 4
    and the eye (hide the image) in unit 5 (Home is in the View pane, with the
@@ -1760,7 +1794,7 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
 .image-header-actions > .icon-toggle { flex: 0 0 auto; height: var(--slider-track-height); width: calc(var(--unit, 35px) - 10px); }
 /* (the theme toggle is a <button>: undo the accent button style, so it matches the eye) */
 .image-header-actions > button.icon-toggle,
-.image-header-actions > button.icon-toggle:hover { background: var(--slider-track-bg); color: var(--panel-text-color); border: 0; padding: 0; min-height: 0; border-radius: var(--slider-track-radius); font: inherit; }
+.image-header-actions > button.icon-toggle:hover:not(:where(html[data-touch] *)) { background: var(--slider-track-bg); color: var(--panel-text-color); border: 0; padding: 0; min-height: 0; border-radius: var(--slider-track-radius); font: inherit; }
 /* the View header: units 2 and 3 hold rotate left and right (a 2D image) or the
    3D renderer (a volume in 3D; its rotate pair moves to the axis row); Home is in
    unit 5, like the Image header's eye. Top-aligned, so the renderer's list opening
@@ -1843,7 +1877,7 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
   display: none;
 }
 
-.panel-section.panel-collapsed .panel-body,
+.panel-section.panel-collapsed:not(.pane-closing) .panel-body,
 .panel-body[hidden] {
   display: none;
 }
@@ -2053,7 +2087,7 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
   cursor: pointer;
 }
 
-.omni-context-item:hover:not(:disabled) {
+.omni-context-item:hover:not(:where(html[data-touch] *)):not(:disabled) {
   background: var(--accent-color);
   color: var(--accent-ink, #161616);
 }
@@ -2186,11 +2220,11 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
   padding: 0;
 }
 
-.action-tray > button:hover {
+.action-tray > button:hover:not(:where(html[data-touch] *)) {
   background: transparent;
 }
 
-.label-stepper-buttons.action-tray > button:hover,
+.label-stepper-buttons.action-tray > button:hover:not(:where(html[data-touch] *)),
 .label-stepper-buttons.action-tray > button:active {
   background: var(--accent-color);
   color: var(--accent-ink, #161616);
@@ -2273,11 +2307,6 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
   100% { opacity: 0; }
 }
 
-/* Override global button:hover - only ::before should show hover, not the button itself */
-.view-actions-toggle .kernel-option:hover {
-  background: transparent;
-}
-
 /* Transient: only show hover state, never active state */
 .view-actions-toggle .kernel-option[data-active='true']::before {
   background: transparent;
@@ -2356,12 +2385,12 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
 /* the color fills the swatch inside its border (padding box), so the fill's
    corners follow the border's inner radius exactly, with no gap at the corners */
 #ncolorSwatches .ncolor-swatch,
-#ncolorSwatches .ncolor-swatch:hover,
+#ncolorSwatches .ncolor-swatch:hover:not(:where(html[data-touch] *)),
 #ncolorSwatches .ncolor-swatch:active {   /* (hover keeps the color; the border shows the hover) */
   background: var(--swatch-color, var(--panel-surface));
   background-clip: padding-box;
 }
-#ncolorSwatches .ncolor-swatch:hover { border-color: var(--accent-color); }
+#ncolorSwatches .ncolor-swatch:hover:not(:where(html[data-touch] *)) { border-color: var(--accent-color); }
 
 .ncolor-swatch input[type='color'] {
   position: absolute;
@@ -2552,8 +2581,8 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
 .label-mode-row > .label-clear-toggle { flex: 0 0 calc(var(--unit, 35px) - 3px); width: auto; margin-left: auto; }
 .label-clear-toggle .kernel-option .seg-icon { width: 16px; height: 16px; }
 /* clear is destructive: red, not the accent, on hover */
-.label-clear-toggle .kernel-option:hover::before { background: #e5484d; }
-.label-clear-toggle .kernel-option:hover { color: #fff; }
+.label-clear-toggle .kernel-option:hover:not(:where(html[data-touch] *))::before { background: #e5484d; }
+.label-clear-toggle .kernel-option:hover:not(:where(html[data-touch] *)) { color: #fff; }
 .label-seed-row > .number-field { flex: 0 0 calc(2 * var(--unit, 35px) - 3px); min-width: 0; }
 #ncolorSubsection .label-seed-row { display: none; margin-top: 8px; }
 #ncolorSubsection[data-mode='shuffle'] .label-seed-row { display: flex; }
@@ -2614,7 +2643,7 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
 }
 
 /* Keep gradient on hover and when open */
-.dropdown--gradient-preview.has-gradient .dropdown-toggle:hover,
+.dropdown--gradient-preview.has-gradient .dropdown-toggle:hover:not(:where(html[data-touch] *)),
 .dropdown--gradient-preview.has-gradient[data-open='true'] .dropdown-toggle {
   background: transparent;
 }
@@ -2654,7 +2683,7 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
 .tooltip-edit-mode [data-tooltip] {
   cursor: text;
 }
-.tooltip-edit-mode [data-tooltip]:hover {
+.tooltip-edit-mode [data-tooltip]:hover:not(:where(html[data-touch] *)) {
   outline: 1px dashed var(--accent-color);
   outline-offset: 2px;
 }
@@ -2763,7 +2792,7 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
   border-color: var(--accent-color);
   color: #000;
 }
-.tooltip-edit-popover-buttons button:hover {
+.tooltip-edit-popover-buttons button:hover:not(:where(html[data-touch] *)) {
   filter: brightness(1.08);
 }
 
@@ -2858,8 +2887,8 @@ html[data-panes="float"] .side-panel > .panel-collapsed > .panel-header > :not(.
    fades and it does not light up on hover; the toggle and the 2D segment are unchanged */
 .brush-dim-toggle > .kernel-option:disabled { opacity: 1; cursor: default; }
 .brush-dim-toggle > .kernel-option:disabled > .seg-icon { opacity: 0.3; }
-.brush-dim-toggle > .kernel-option:disabled:hover::before { background: transparent; }
-.brush-dim-toggle > .kernel-option:disabled:hover { color: var(--panel-text-color); }
+.brush-dim-toggle > .kernel-option:disabled:hover:not(:where(html[data-touch] *))::before { background: transparent; }
+.brush-dim-toggle > .kernel-option:disabled:hover:not(:where(html[data-touch] *)) { color: var(--panel-text-color); }
 .brush-options-row .icon-toggle { flex: 0 0 calc(2 * var(--unit, 35px) - 3px); margin-left: auto; }
 .brush-options-row .icon-toggle > svg { width: 18px; height: 18px; }
 /* draw with a finger: only where there is a touch screen, and then it shares the space of Snap */
@@ -3006,25 +3035,25 @@ html[data-local] :is(#systemInfoPanel, .view-mode-row) { display: none !importan
 :root[data-theme="dark"] { --accent-cutout: rgb(47, 47, 47); }
 /* Hover previews the selected look: where a hovered option's background turns to
    the accent, its text / icon takes the accent's ink, as when selected. */
-.segmented-toggle .kernel-option:hover,
-.icon-toggle:hover { color: var(--accent-ink, #161616); }
+.segmented-toggle .kernel-option:hover:not(:where(html[data-touch] *)),
+.icon-toggle:hover:not(:where(html[data-touch] *)) { color: var(--accent-ink, #161616); }
 /* Hover consistency for single toggle chips (alpha, invert, HDR, snap, hide, spin, self dimming).
    An off chip already lit up on hover, but the "on" rule (:has(input:checked)::before) is declared
    earlier with equal specificity and then loses to nothing, so an ON chip showed no hover at all.
    Mirror the segmented toggle: hovering an active chip lightens the accent to --accent-hover, so it
    still reads as on. Disabled or suspended chips (#hdrToggleChip.is-suspended) never light up.
    --accent-hover is defined per theme in layout.css, so this holds in dark and light. */
-.icon-toggle:has(input:checked:not(:disabled)):hover::before { background: var(--accent-hover); }
+.icon-toggle:has(input:checked:not(:disabled)):hover:not(:where(html[data-touch] *))::before { background: var(--accent-hover); }
 .icon-toggle:has(input:disabled) { cursor: default; }
-.icon-toggle:has(input:disabled):hover::before { background: transparent; }
-.icon-toggle:has(input:disabled:checked):hover::before { background: var(--accent-color); }
-#hdrToggleChip.is-suspended:hover::before { background: transparent; }
-#hdrToggleChip.is-suspended:hover { color: var(--panel-text-color); }
+.icon-toggle:has(input:disabled):hover:not(:where(html[data-touch] *))::before { background: transparent; }
+.icon-toggle:has(input:disabled:checked):hover:not(:where(html[data-touch] *))::before { background: var(--accent-color); }
+#hdrToggleChip.is-suspended:hover:not(:where(html[data-touch] *))::before { background: transparent; }
+#hdrToggleChip.is-suspended:hover:not(:where(html[data-touch] *)) { color: var(--panel-text-color); }
 /* the active tool (Draw, Fill, ...) is an "on" option too: its fill (::before) kept the plain accent
    on hover, so only a faint ring changed. Lighten it like a hovered active segmented option. */
-.tool-toggle .kernel-option[data-active='true']:hover::before { background: var(--accent-hover); }
+.tool-toggle .kernel-option[data-active='true']:hover:not(:where(html[data-touch] *))::before { background: var(--accent-hover); }
 /* the spin-axis button: the accent on hover, like the folder headings' indicator */
-.control-heading.spin-axis-button:hover { background: none; color: var(--accent-color); }
+.control-heading.spin-axis-button:hover:not(:where(html[data-touch] *)) { background: none; color: var(--accent-color); }
 
 /* the light / dark theme toggle: in the Image header, Home's pill partner */
 .theme-toggle-button > svg { position: relative; z-index: 1; }   /* (above the hover pill; .icon-toggle sizes it like the eye) */

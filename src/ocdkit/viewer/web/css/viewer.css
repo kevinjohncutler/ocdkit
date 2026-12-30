@@ -137,7 +137,7 @@ canvas.histogram {
   cursor: pointer;
   transition: background 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
-.view-mode-btn:hover { border-color: var(--accent-color); }
+.view-mode-btn:hover:not(:where(html[data-touch] *)) { border-color: var(--accent-color); }
 .view-mode-btn.is-active {
   background: var(--accent-color);
   border-color: var(--accent-color);

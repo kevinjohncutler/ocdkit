@@ -72,7 +72,7 @@
               color var(--accent-transition-duration) ease;
 }
 
-.label-stepper button:hover,
+.label-stepper button:hover:not(:where(html[data-touch] *)),
 .label-stepper button:active {
   background: var(--accent-color);
   color: var(--accent-ink, #161616);
@@ -153,7 +153,7 @@
   transition: border-color 0.18s ease, background 0.18s ease, color 0.18s ease;
 }
 
-.history-button:hover:not([disabled]) {
+.history-button:hover:not(:where(html[data-touch] *)):not([disabled]) {
   box-shadow: inset 0 0 0 1px var(--accent-hover);
   background: var(--control-input-hover-surface);
 }
@@ -254,7 +254,7 @@
   transform: none;
 }
 
-.tool-stop:hover {
+.tool-stop:hover:not(:where(html[data-touch] *)) {
   border-color: var(--accent-hover);
   transform: translateY(-1px);
 }
@@ -372,7 +372,7 @@
   background: transparent;
 }
 
-.panel-actions .history-button:hover:not([disabled]),
+.panel-actions .history-button:hover:not(:where(html[data-touch] *)):not([disabled]),
 .panel-actions .history-button:active {
   background: var(--accent-color);
   border-color: var(--accent-color);

@@ -413,7 +413,7 @@ def webkit(playwright_instance):
 
 def test_panes_on_an_iphone(webkit, html):
     """The panes start as icons. An open one is whole, and its sliders show their values."""
-    context = webkit.new_context(viewport={"width": 381, "height": 670}, has_touch=True, is_mobile=True, user_agent=IPHONE)
+    context = webkit.new_context(viewport={"width": 381, "height": 670}, has_touch=True, is_mobile=True, user_agent=IPHONE, reduced_motion="reduce")
     context.route(re.compile("^http"), lambda route: route.fulfill(body=html, content_type="text/html"))
     page = start(context)
     assert page.locator(".side-panel > .panel-section:visible:not(.panel-collapsed)").count() == 0
@@ -434,6 +434,17 @@ def test_panes_on_an_iphone(webkit, html):
       const i = s.querySelector('input'), k = s.querySelector('.slider-native-knob').getBoundingClientRect(), b = s.getBoundingClientRect();
       return [(i.value - i.min) / (i.max - i.min), (k.left + k.width / 2 - b.left) / b.width]; })""")
     assert knobs and all(abs(value - place) < 0.15 for value, place in knobs)
+    # The row icons are one column, the bars begin on one line, and all icons are as strong as the buttons. It is so when
+    # the pane opens for the first time, although it had no size when the page measured its rows, and it stays so.
+    rows = """() => { const p = document.getElementById('labelStylePanel'), mid = (e) => { const b = e.getBoundingClientRect(); return b.left + b.width / 2; };
+      const icons = [...p.querySelectorAll('.control-heading--icon:not(.pane-icon)')].filter((e) => e.offsetParent);
+      return { icons: icons.map((e) => mid(e.querySelector('svg:not([hidden])'))), strength: icons.map((e) => +getComputedStyle(e).opacity),
+        bars: ['#maskStyleToggle', '.slider-native', '.dropdown', '#labelColorMode'].map((s) => p.querySelector(s).getBoundingClientRect().left) }; }"""
+    first = page.evaluate(rows)
+    assert len(first["icons"]) == 5 and max(first["icons"]) - min(first["icons"]) < 1 and max(first["bars"]) - min(first["bars"]) < 1.5, first
+    assert set(first["strength"]) == {1}
+    page.evaluate("() => { document.body.appendChild(document.createElement('div')); return new Promise((done) => setTimeout(done, 100)); }")      # (the page measures again)
+    assert page.evaluate(rows) == first
     assert page.errors == []
     context.close()
 
